@@ -94,6 +94,38 @@ if(uuidv7_ADDED)
   target_include_directories(centurion_engine_uuidv7 SYSTEM INTERFACE "${uuidv7_SOURCE_DIR}")
 endif()
 
+# Glaze: JSON parsing behind centurion.engine.json (replaces etc.json's
+# simdjson). Header-only; used only in the module's implementation unit.
+CPMAddPackage(
+  NAME glaze
+  VERSION 9.1.0
+  URL "https://codeload.github.com/stephenberry/glaze/tar.gz/refs/tags/v9.1.0"
+  URL_HASH "SHA256=55f8a675397c505f9bee6c160e1c26b0085868f185d04d7a7727531fdbff4bd4"
+  SYSTEM YES
+  OPTIONS
+    "glaze_INSTALL OFF"
+    "glaze_DEVELOPER_MODE OFF"
+    "glaze_BUILD_EXAMPLES OFF")
+if(NOT TARGET glaze::glaze)
+  message(FATAL_ERROR "glaze::glaze was not provided by vendor/.")
+endif()
+
+# Quill: the default stderr sink behind centurion.engine.log (replaces
+# etc.log's spdlog). Used only in the module's implementation unit.
+CPMAddPackage(
+  NAME quill
+  VERSION 13.1.0
+  URL "https://codeload.github.com/odygrd/quill/tar.gz/refs/tags/v13.1.0"
+  URL_HASH "SHA256=a08b93bafc7e712b28eb47e4a1ed9b60fc01ac7fad3ce269f1f100560a506a85"
+  SYSTEM YES
+  OPTIONS
+    "QUILL_BUILD_TESTS OFF"
+    "QUILL_BUILD_EXAMPLES OFF"
+    "QUILL_ENABLE_INSTALL OFF")
+if(NOT TARGET quill::quill)
+  message(FATAL_ERROR "quill::quill was not provided by vendor/.")
+endif()
+
 if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
   CPMAddPackage(
     NAME Catch2

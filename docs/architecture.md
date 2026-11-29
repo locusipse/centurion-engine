@@ -48,9 +48,9 @@ repository.
 | `async` | lib | `centurion.async`, without `io_executor` | P1 | built |
 | `notify` | lib | `centurion.notify` | P1 | built |
 | `crypto` | lib | `centurion.crypto` | P1 | built |
-| `error` | lib | `etc.error` | before P2 | planned |
-| `json` | lib | `etc.json` | before P2 | planned |
-| `log` | lib | `etc.log` | before P2 | planned |
+| `error` | lib | `etc.error` | before P2 | built |
+| `json` | lib | `etc.json` (over Glaze) | before P2 | built |
+| `log` | lib | `etc.log` (over Quill) | before P2 | built |
 | `store` | domain | engine part of `centurion.store` | P2 | planned |
 | `workflow` | domain | `centurion.workflow` | P3 | planned |
 | `activity` | domain | `centurion.activity` | P3 | planned |
@@ -71,6 +71,9 @@ Not moving:
 Each domain module is its own domain directory under `src/` (for example
 `src/store/`), with its allowed edges declared next to it, mirroring the
 imports listed in the [extraction plan](extraction-plan.md#library-modules-srclib).
+
+What each library is for, and how the `etc` replacements differ from `etc`,
+is in [libraries](libs/README.md).
 
 ## Tests
 

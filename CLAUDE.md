@@ -17,6 +17,7 @@ Find the area you're touching and read that source of truth first.
 | Layers, module names, where code goes, the module map | [docs/architecture.md](docs/architecture.md) |
 | Recorded architecture decisions | [docs/adr/README.md](docs/adr/README.md) |
 | C++ style, modules, naming, Doxygen, CMake, tests | [docs/conventions/README.md](docs/conventions/README.md) |
+| The `src/libs/` modules, and how `error`, `json` and `log` differ from `etc` | [docs/libs/README.md](docs/libs/README.md) |
 | Third-party packages and how to add one | [docs/dependencies.md](docs/dependencies.md) + [vendor/README.md](vendor/README.md) |
 | Toolchain, presets, sanitizers, editor setup | [docs/toolchain.md](docs/toolchain.md) |
 | Engine semantics not yet moved (replay, Lua host, activities, schema) | Centurion's `docs/workflow-engine.md` and `docs/data-model.md` at `b98cb4aa` |

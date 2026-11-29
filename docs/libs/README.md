@@ -1,0 +1,55 @@
+# Libraries
+
+The engine's `src/libs/` modules: facilities with no workflow concepts. Each
+module's interface (`*.cppm`) documents its API; this page covers what the
+interfaces don't: why a module exists and how it differs from what it
+replaced. The layers and the module map are in [architecture](../architecture.md).
+
+## `centurion.engine.error`
+
+`basic_error<Code>`: the one classified-error carrier every module aliases
+(`using error = error::basic_error<error_code>;`), carried in
+`std::expected`. Same surface as `etc::basic_error` (`code()`, `message()`,
+`location()`), so moved code changes only its import.
+
+## `centurion.engine.json`
+
+Replaces `etc.json` for the parts the engine uses: `document::parse`,
+`value` (`type`, `get<T>`, `get_object`, `get_array`, `at_pointer`,
+`at_key`), `object` and `array` iteration, and `writer`. Parsing goes
+through Glaze's generic DOM; Glaze stays in the implementation unit.
+
+What it keeps from `etc.json`:
+
+- **Number classification:** an integer is `signed_integer` when it fits
+  `int64_t` and `unsigned_integer` when it fits only `uint64_t`; a number
+  with a fraction or an exponent is `floating`. Glaze alone would read `1e2`
+  as an integer, so a lexical pass gives it `.0` before parsing; otherwise a
+  double the writer prints as `1e+16` would come back as an integer.
+- **Strictness:** UTF-8 only, no comments, nothing after the value, and
+  integers outside 64 bits fail the parse instead of becoming doubles.
+- **Errors:** `parse_failed`, `not_found`, `wrong_type`,
+  `non_finite_number`, `malformed_document`, with the same meaning.
+- **The writer:** automatic separators, RFC 8259 escaping, shortest
+  round-trip doubles, NaN and infinity refused, sticky misuse errors,
+  one-shot `finish()`.
+
+Where it differs, deliberately:
+
+| | `etc.json` (simdjson) | `centurion.engine.json` |
+|---|---|---|
+| Maximum nesting | 1024 | 256 (Glaze's limit) |
+| Duplicate keys | kept; lookups return the first | one entry; the last occurrence wins, as in JavaScript and Python |
+| Big integers (`parse_options::big_integers_`) | opt-in digit strings | not offered; never used by the engine |
+| `parser` reuse, `raw_fragment`, `number(digits)`, `minify` | offered | not offered; never used by the engine |
+
+The tests in `src/libs/json/json.t.cpp` are the contract.
+
+## `centurion.engine.log`
+
+Replaces `etc.log` for the engine: `trace` to `critical` with
+`std::format` strings, a minimum level (`info` by default), and a
+replaceable sink. A consumer calls `set_sink` to route engine messages into
+its own logging; without one, messages go to stderr through Quill's
+background thread, which starts on the first message the default sink
+receives. Messages below the minimum level are never formatted.

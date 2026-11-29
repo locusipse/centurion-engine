@@ -1,4 +1,7 @@
 add_subdirectory(version)
+add_subdirectory(error)
+add_subdirectory(json)
+add_subdirectory(log)
 add_subdirectory(async)
 add_subdirectory(notify)
 add_subdirectory(crypto)
