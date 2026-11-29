@@ -123,6 +123,9 @@ before cutting: list every function in `store.cpp` with the repositories it
 touches, and treat any cross-boundary transaction as a design question, not
 a mechanical move.
 
+The map is [store-split-map.md](store-split-map.md): 453 functions, 25
+cross-boundary items, and decisions D1 to D6 for the owner.
+
 ### 3.3 Splitting the schema
 
 Core tables and the Centurion migrations that create or alter them:
