@@ -19,6 +19,81 @@ set(CPM_LOCAL_PACKAGES_ONLY OFF CACHE BOOL "" FORCE)
 # SHA256 49a3bef91ceb65bb66d57255e12d1ffd22abc2f6408fa9fe4534c544a2f232aa
 include("${CMAKE_CURRENT_LIST_DIR}/CPM.cmake")
 
+# Botan: SHA-256/384, the system CSPRNG, base64 and constant-time comparison,
+# used only through centurion.engine.crypto. https://botan.randombit.net
+#
+# Botan has no CMake build. The pristine release archive is vendored
+# (DOWNLOAD_ONLY), and a minimized amalgamation (only the modules named below
+# and their dependencies) is generated at configure time by upstream's
+# configure.py into the build tree, then compiled as a static library.
+# Generation is per target architecture (hardware SHA-2 on arm64 and x86_64),
+# needs python3, touches no network and never writes into vendor/
+# (Centurion ADR-0024).
+CPMAddPackage(
+  NAME botan
+  VERSION 3.12.0
+  URL "https://github.com/randombit/botan/archive/3.12.0.tar.gz"
+  URL_HASH "SHA256=cf152f47723876a7b8544925fc37183089933b95b9b30f41e79ab2f263ab7995"
+  DOWNLOAD_ONLY YES
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES)
+if(botan_ADDED)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  set(_ce_botan_modules "sha2_32,sha2_64,hex,base64,system_rng")
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+    string(APPEND _ce_botan_modules ",sha2_32_armv8,sha2_64_armv8")
+  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    string(APPEND _ce_botan_modules ",sha2_32_x86,sha2_64_x86")
+  endif()
+  set(_ce_botan_work "${CMAKE_BINARY_DIR}/botan-amalgamation-3.12.0")
+  set(_ce_botan_stamp "${_ce_botan_work}/modules.stamp")
+  set(_ce_botan_regenerate YES)
+  if(EXISTS "${_ce_botan_stamp}" AND EXISTS "${_ce_botan_work}/botan_all.cpp")
+    file(READ "${_ce_botan_stamp}" _ce_botan_previous)
+    if(_ce_botan_previous STREQUAL _ce_botan_modules)
+      set(_ce_botan_regenerate NO)
+    endif()
+  endif()
+  if(_ce_botan_regenerate)
+    file(MAKE_DIRECTORY "${_ce_botan_work}")
+    message(STATUS "Generating Botan amalgamation (modules: ${_ce_botan_modules})")
+    execute_process(
+      COMMAND
+        "${Python3_EXECUTABLE}" "${botan_SOURCE_DIR}/configure.py"
+        --minimized-build "--enable-modules=${_ce_botan_modules}" --amalgamation
+        --without-documentation --build-targets=static --cc=clang
+        "--cc-bin=${CMAKE_CXX_COMPILER}"
+      WORKING_DIRECTORY "${_ce_botan_work}"
+      RESULT_VARIABLE _ce_botan_result
+      OUTPUT_VARIABLE _ce_botan_output
+      ERROR_VARIABLE _ce_botan_output)
+    if(NOT _ce_botan_result EQUAL 0)
+      message(FATAL_ERROR "Botan amalgamation generation failed:\n${_ce_botan_output}")
+    endif()
+    file(WRITE "${_ce_botan_stamp}" "${_ce_botan_modules}")
+  endif()
+  add_library(centurion_engine_botan STATIC "${_ce_botan_work}/botan_all.cpp")
+  add_library(Botan::Botan ALIAS centurion_engine_botan)
+  target_compile_features(centurion_engine_botan PRIVATE cxx_std_20)
+  target_include_directories(centurion_engine_botan SYSTEM PUBLIC "${_ce_botan_work}")
+endif()
+
+# uuidv7-h: a single-header RFC 9562 UUIDv7 primitive; centurion.engine.crypto
+# supplies the clock, CSPRNG bytes and state. https://github.com/LiosK/uuidv7-h
+CPMAddPackage(
+  NAME uuidv7
+  VERSION 0.1.6
+  URL "https://github.com/LiosK/uuidv7-h/archive/refs/tags/v0.1.6.tar.gz"
+  URL_HASH "SHA256=c4daf5690b1959f2f6eb14c5514a979f455a9bf90fb849033ba44cbf8c2973d9"
+  DOWNLOAD_ONLY YES
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES)
+if(uuidv7_ADDED)
+  add_library(centurion_engine_uuidv7 INTERFACE)
+  add_library(Uuidv7::Uuidv7 ALIAS centurion_engine_uuidv7)
+  target_include_directories(centurion_engine_uuidv7 SYSTEM INTERFACE "${uuidv7_SOURCE_DIR}")
+endif()
+
 if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
   CPMAddPackage(
     NAME Catch2

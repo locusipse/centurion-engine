@@ -84,7 +84,7 @@ Vendored in Centurion: spdlog, simdjson, sqlite, lua 5.5.0, libuv, curl,
 ftxui, Catch2, Botan, uuidv7, `etc`, abseil, protobuf, grpc (+ zlib, c-ares,
 re2, BoringSSL).
 
-The engine needs: **sqlite, lua, libuv, Botan (minimised) + uuidv7, Catch2**,
+The engine needs: **sqlite, lua, Botan (minimised) + uuidv7, Catch2** (no libuv: see [dependencies](dependencies.md)),
 plus public replacements for what `etc` provides (JSON, logging, argument
 parsing; see [dependencies](dependencies.md#planned-packages)). It drops gRPC, protobuf,
 abseil, BoringSSL, curl and FTXUI.
@@ -218,7 +218,7 @@ Each phase ends with a green build and green tests on the `debug` and
 | Phase | Work | Exit criteria |
 |---|---|---|
 | P0 Bootstrap | `CLAUDE.md`, `docs/` (imported conventions, architecture, ADR index and ADR-0001, dependencies, toolchain), `CMakeLists.txt`, `CMakePresets.json` (LLVM toolchain file, `import std`, Ninja, CMake 4.5), `cmake/` helpers (targets, architecture check, lint), `Makefile` gates, Catch2 vendored under `vendor/` (each later phase vendors what it uses), CI | an empty library and a test target build on macOS and Linux |
-| P1 Move the leaf modules | `async`, `notify`, `crypto`, `identity` and their tests | their tests pass in the engine |
+| P1 Move the leaf modules | `async` (without `io_executor` and libuv), `notify`, `crypto` and their tests; `identity` is deferred to P2 (see [architecture](architecture.md#module-map)) | their tests pass in the engine |
 | P2 Split `store` | engine repositories and their tests (`workflow_repository_tests`, `activity_repository_tests`, `run_control_repository_tests`, `interaction_repository_tests`, `workflow_bundle_tests`, `activity_contract_tests`, `activity_effect_record_tests`, `store_tests` where they apply); the engine migration series (3.3) | store tests pass against the engine schema |
 | P3 Move the engine modules | `workflow`, `lua`, `activity`, `extension` and their tests (`tests/workflow`, `tests/lua`, `tests/activity`, `tests/extension`) | the replay, nondeterminism, recovery and extension tests pass |
 | P4 Runtime and CLI | the minimal composition (3.4), `centurion_engine::cli`, the `centurion-engine` binary, an end-to-end test: install a bundle, run it, replay it, export it | `script run` completes a sample workflow; `run replay` reports no divergence; a forced edit reports `nondeterministic` |

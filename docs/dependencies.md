@@ -12,7 +12,21 @@ installed. The policy is in the
 | Package | Version | Used by | Archive SHA256 |
 |---|---|---|---|
 | CPM.cmake | 0.43.2 | build | `49a3bef91ceb65bb66d57255e12d1ffd22abc2f6408fa9fe4534c544a2f232aa` (the `cmake/CPM.cmake` file) |
+| [Botan](https://botan.randombit.net) | 3.12.0 | `centurion.engine.crypto` (minimised amalgamation generated at configure time; needs python3) | `cf152f47723876a7b8544925fc37183089933b95b9b30f41e79ab2f263ab7995` |
+| [uuidv7-h](https://github.com/LiosK/uuidv7-h) | 0.1.6 | `centurion.engine.crypto` | `c4daf5690b1959f2f6eb14c5514a979f455a9bf90fb849033ba44cbf8c2973d9` |
 | Catch2 | 3.16.1 | tests only (`BUILD_TESTING`, top-level builds) | `d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d` |
+
+Botan is used only through `centurion.engine.crypto`, which generates a
+minimised amalgamation (SHA-2, hex, base64, the system RNG, and hardware
+SHA-2 on arm64 and x86_64) into the build tree with upstream's
+`configure.py`, as Centurion ADR-0024 describes. Nothing is generated into
+`vendor/`.
+
+**No libuv.** Centurion's `async` used libuv only inside `io_executor`, as a
+loop with a wake-up handle and one timer, and only Centurion's HTTP client
+and gRPC listeners use that executor. The engine's `async` keeps the
+`std`-thread executors and the coroutine primitives and leaves
+`io_executor` (and libuv) in Centurion.
 
 ## Planned packages
 
@@ -23,12 +37,10 @@ versions Tessera pins.
 
 | Package | Phase | Replaces in Centurion | Used by |
 |---|---|---|---|
-| libuv | P1 | — | `centurion.engine.async` |
-| Botan (minimised amalgamation) and uuidv7 | P1 | — | `centurion.engine.crypto` |
 | SQLite | P2 | — | `centurion.engine.store` |
 | Lua 5.5.0 | P3 | — | `centurion.engine.lua` |
-| Glaze | P1 | `etc.json` (simdjson) | `centurion.engine.json` |
-| Quill | P1 | `etc.log` (spdlog) | `centurion.engine.log` |
+| Glaze | before P2 | `etc.json` (simdjson) | `centurion.engine.json` |
+| Quill | before P2 | `etc.log` (spdlog) | `centurion.engine.log` |
 | CLI11 | P4 | `etc.argpcli` | the CLI library |
 | RE2 (and its abseil dependency) | P6 | — | the Lua `regex` host functions (gap G8) |
 
