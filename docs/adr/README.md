@@ -1,0 +1,33 @@
+# Architecture decision records
+
+Use an ADR for a decision that changes ownership, public contracts,
+dependency direction, platform support, or another lasting constraint. In
+this engine that always includes:
+
+- the durability or replay model;
+- the SQLite schema's architectural invariants;
+- the Lua host surface or sandbox policy (every new capability lands on a new
+  engine version);
+- the coroutine, executor or store concurrency topology;
+- the public API consumers build on;
+- a dependency outside the [vendoring convention](../dependencies.md).
+
+Engine ADRs are numbered from 0001 in this repository. Centurion's ADRs
+(0001 to 0057 at `b98cb4aa`) keep their own numbers; when an engine ADR
+carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`.
+
+## Index
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-conventions-naming-and-public-dependencies.md) | Conventions, naming and public dependencies | Proposed |
+
+## Add or supersede a decision
+
+1. Copy the [template](template.md) to the next unused `NNNN-short-title.md`
+   and add it to the index with status **Proposed**.
+2. State the problem, the decision, the important trade-offs, and its
+   consequences. Link the affected modules and the PR.
+3. Mark it **Accepted** once the owner adopts it. Accepted ADRs are not
+   edited: to replace one, add a new record, mark the old one
+   **Superseded by NNNN**, and link the two.

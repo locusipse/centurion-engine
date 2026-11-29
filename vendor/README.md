@@ -1,0 +1,48 @@
+# vendor/
+
+Third-party source trees, committed so the project configures and builds
+offline once the host toolchain is installed. CPM uses this directory as
+`CPM_SOURCE_CACHE` and reads pinned declarations from
+[cmake/dependencies.cmake](../cmake/dependencies.cmake).
+
+The [dependency guide](../docs/dependencies.md) covers adding and updating
+packages and lists what each one is used for.
+
+| Directory | Package | Source archive |
+|---|---|---|
+| `catch2/2535/` | Catch2 3.16.1 | `https://codeload.github.com/catchorg/Catch2/tar.gz/refs/tags/v3.16.1` |
+
+The SHA256 for each archive is pinned in `cmake/dependencies.cmake`. The
+`<hash>.hash` files are CPM's own bookkeeping. The `*.lock` files are
+CPM's run-time state and are ignored by git.
+
+## Never modify vendored sources
+
+Every tree here must be byte-for-byte identical to its pinned upstream archive.
+Don't patch, reformat, prune or "fix" anything in these trees. Adapt a package
+from the outside instead:
+
+- Set its build options in the `CPMAddPackage()` `OPTIONS`.
+- Wrap its API in a first-party module (see [architecture](../docs/architecture.md)).
+- Keep first-party warning and module policy off its targets (`SYSTEM YES`).
+- Report upstream bugs upstream, and take the fix by updating to the release
+  that contains it.
+
+Check a tree with:
+
+```sh
+scripts/verify-vendor.sh <archive-url> <sha256> vendor/<name>/<hash>
+```
+
+The script downloads the archive and checks its SHA256. Then it diffs every
+file and confirms git tracks all of them. Upstream `.gitignore` files can
+otherwise hide files from `git add`.
+
+## Recorded modifications
+
+If a patch ever becomes unavoidable, record it here *before* committing it. Name
+the files changed, the reason, the upstream issue or PR, and the release that
+will let it be dropped. A vendored tree that differs from its archive without
+an entry here is a defect.
+
+None.

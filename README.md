@@ -1,12 +1,13 @@
 # centurion-engine
 
-A durable, deterministic workflow engine for C++23 and later, extracted from
+A durable, deterministic workflow engine for C++26, extracted from
 Centurion. Workflows are sandboxed Lua scripts. Their progress is an
 append-only event history in SQLite, and every effect leaves the script as a
 typed, recorded activity. Any run can be replayed from its history, and a
 replay that diverges from it fails closed as `nondeterministic`.
 
-**Status:** extraction planned. There is no code here yet. See
+**Status:** P0 (bootstrap) is in place: build machinery, conventions and an
+empty `version` module. No engine code has moved yet. See
 [`docs/extraction-plan.md`](docs/extraction-plan.md).
 
 ## What it is
@@ -35,3 +36,8 @@ and TUI stay in Centurion. Centurion becomes a consumer of this engine.
 | Topic | Document |
 |---|---|
 | What moves, in what order, and what has to change | [docs/extraction-plan.md](docs/extraction-plan.md) |
+| Layers, module names and the module map | [docs/architecture.md](docs/architecture.md) |
+| Decisions | [docs/adr/](docs/adr/README.md) |
+| Building: toolchain, presets, gates | [docs/toolchain.md](docs/toolchain.md) |
+| Third-party packages | [docs/dependencies.md](docs/dependencies.md) |
+| Contributor and agent rules | [CLAUDE.md](CLAUDE.md) |
