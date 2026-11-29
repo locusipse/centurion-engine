@@ -44,4 +44,24 @@ if [[ "${tracked}" -ne "${files}" ]]; then
   exit 1
 fi
 
+# Confirm the committed bytes (the index) equal the archive's, not only the
+# working tree. Upstream .gitattributes files inside a vendored tree (for
+# example `* text=auto`) make git rewrite line endings when a file is
+# added, so a fresh clone would differ from the archive.
+prefix="$(cd "${tree}" && pwd -P | sed "s|^$(cd "${root}" && pwd -P)/||")"
+mismatched=0
+while IFS= read -r -d '' file; do
+  rel="${file#./}"
+  expected_blob="$(git -C "${root}" hash-object --no-filters "${work}/src/${rel}")"
+  staged_blob="$(git -C "${root}" ls-files -s -- "${prefix}/${rel}" | awk '{print $2}')"
+  if [[ "${expected_blob}" != "${staged_blob}" ]]; then
+    echo "verify-vendor: ${prefix}/${rel} is committed with different bytes (line endings?)" >&2
+    mismatched=$((mismatched + 1))
+  fi
+done < <(cd "${work}/src" && find . -type f -print0)
+if [[ "${mismatched}" -ne 0 ]]; then
+  echo "verify-vendor: ${mismatched} file(s) differ in the index; stage them with git hash-object -w --no-filters and git update-index --cacheinfo" >&2
+  exit 1
+fi
+
 echo "verify-vendor: ${tree} matches the pinned archive (${files} files, all tracked)"
