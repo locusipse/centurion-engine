@@ -21,18 +21,12 @@ Rules for a new migration:
 - Each migration runs in one transaction, and foreign keys are checked across
   the whole file (consumer tables included) before it commits.
 - A schema change that alters an architectural invariant needs an ADR first.
-- Update this page in the same change.
+- Update this page and the [data model](data-model.md) diagrams in the same change.
 
 ## Tables
 
-| Area | Tables |
-|---|---|
-| Definitions and runs | `workflow_definitions`, `workflow_runs`, `workflow_events` |
-| Activities | `activities`, `activity_attempts`, `activity_contracts`, `activity_effect_records`, `durable_timers` |
-| Budgets | `run_resource_budgets`, `activity_attempt_resource_reservations` |
-| Run control and interactions | `run_control_outcomes`, `interactions` |
-| Bundles | `workflow_bundles`, `workflow_bundle_lifecycle`, `bundle_run_admissions` |
-| Requests and ownership | `engine_requests`, `run_owners` |
+The tables, their relationships and their state machines are in the
+[data model](data-model.md), with diagrams.
 
 What changed from Centurion's core tables:
 
@@ -43,25 +37,6 @@ What changed from Centurion's core tables:
 | `interactions.session_id` → `agent_sessions`, checked by a lineage trigger | `requester_ref`: opaque, nullable, no foreign key | [ADR-0003](adr/0003-generic-run-ownership.md) |
 | A trigger keeping bundle-admitted runs out of `console_run_links` | `run_owners`, whose owners of one run share one `lineage_kind` | ADR-0003 |
 | (none) | `engine_requests`, `run_owners` | ADR-0002, ADR-0003 |
-
-### `engine_requests`
-
-One row per engine operation admitted with an idempotency key: `scope` and
-`request_key` (unique together), the `operation` (`run.start`,
-`bundle.start`, `run.control` or `interaction.answer`), the
-`operation_digest`, and the outcome. `status` is `running` only inside the
-admitting transaction; a committed row is `completed` with an `outcome_ref`
-(and, for `interaction.answer`, an `outcome_kind` of `answered` or
-`achieved`), or `failed` with an `error_code` and `error_message`.
-
-### `run_owners`
-
-Who may control a run and answer its interactions. A row names the run, a
-`principal`, an opaque `lineage_kind` and an optional `lineage_ref`. A
-request that names a `lineage_ref` matches only rows with that ref; a request
-that names none matches only rows without one. The two are never tried one
-after the other. Owners of one run share one `lineage_kind`, and rows are
-immutable.
 
 ## Consumers
 

@@ -38,6 +38,7 @@ and TUI stay in Centurion. Centurion becomes a consumer of this engine.
 | What moves, in what order, and what has to change | [docs/extraction-plan.md](docs/extraction-plan.md) |
 | Layers, module names and the module map | [docs/architecture.md](docs/architecture.md) |
 | Decisions | [docs/adr/](docs/adr/README.md) |
+| Data model: tables, relationships, state machines | [docs/data-model.md](docs/data-model.md) |
 | Building: toolchain, presets, gates | [docs/toolchain.md](docs/toolchain.md) |
 | Third-party packages | [docs/dependencies.md](docs/dependencies.md) |
 | Contributor and agent rules | [CLAUDE.md](CLAUDE.md) |
