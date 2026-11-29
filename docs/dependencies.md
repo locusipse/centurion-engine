@@ -18,7 +18,8 @@ installed. The policy is in the
 
 Each extraction phase vendors only the packages its modules use
 ([extraction plan, section 6](extraction-plan.md#6-phases)). Versions are
-chosen when the package is added.
+chosen when the package is added; Glaze, Quill and CLI11 start from the
+versions Tessera pins.
 
 | Package | Phase | Replaces in Centurion | Used by |
 |---|---|---|---|
@@ -26,9 +27,10 @@ chosen when the package is added.
 | Botan (minimised amalgamation) and uuidv7 | P1 | — | `centurion.engine.crypto` |
 | SQLite | P2 | — | `centurion.engine.store` |
 | Lua 5.5.0 | P3 | — | `centurion.engine.lua` |
-| a JSON library | P1–P3 | `etc.json` (simdjson) | a first-party JSON module |
-| a logging library | P1–P3 | `etc.log` (spdlog) | a first-party logging module |
+| Glaze | P1 | `etc.json` (simdjson) | `centurion.engine.json` |
+| Quill | P1 | `etc.log` (spdlog) | `centurion.engine.log` |
 | CLI11 | P4 | `etc.argpcli` | the CLI library |
+| RE2 (and its abseil dependency) | P6 | — | the Lua `regex` host functions (gap G8) |
 
 `etc.error` becomes a first-party error module with no third-party package.
 Why `etc` is replaced rather than vendored is recorded in

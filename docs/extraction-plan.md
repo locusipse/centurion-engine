@@ -208,6 +208,7 @@ needs an engine ADR.
 | G5 | **One attempt and no timeout for every activity** | Sends must not be retried. Waits are long (up to an hour). | Fine as it is: one attempt is what a send needs, and the handler enforces its own deadline and heartbeats its lease. Check lease and heartbeat behaviour for hour-long activities. |
 | G6 | **No consumer-owned schema** | herdr-prompter keeps chat bindings, operator notes and fixture locks. | Either the consumer gets its own migration series in the same file (the engine's separate version table makes this possible), or it keeps a sidecar file. Decide with 3.3. |
 | G7 | **A failure reason doesn't reach every client surface** (a known Centurion defect in library-consumption.md) | herdr-prompter's stop outcomes (`blocked`, `needs_session` and so on) must be visible to the CLI and the viewer. | The embedded CLI reads the store directly, so it can show the reason. Make the failure payload structured (`{"outcome":..., "reason":...}`). |
+| G8 | **No regular expressions in the sandbox** | Reply rules such as T-071's B4 (`\bsign(ing)?[\s-]*off\b`) need alternation, word boundaries and Unicode classes; Lua patterns have none of them. | Decided: host functions over **RE2** on the same new engine version as G1. RE2 runs in linear time for any pattern, so a script cannot stall the host outside the instruction budget, and a pinned version gives the same answer on every platform. Patterns are compiled and cached per evaluation. Needs an ADR. |
 
 ## 6. Phases
 
@@ -222,7 +223,7 @@ Each phase ends with a green build and green tests on the `debug` and
 | P3 Move the engine modules | `workflow`, `lua`, `activity`, `extension` and their tests (`tests/workflow`, `tests/lua`, `tests/activity`, `tests/extension`) | the replay, nondeterminism, recovery and extension tests pass |
 | P4 Runtime and CLI | the minimal composition (3.4), `centurion_engine::cli`, the `centurion-engine` binary, an end-to-end test: install a bundle, run it, replay it, export it | `script run` completes a sample workflow; `run replay` reports no divergence; a forced edit reports `nondeterministic` |
 | P5 Centurion consumes the engine | a Centurion ADR (next number: **0058**) for depending on the engine and moving Centurion to C++26 (ADR-0001); Centurion's store keeps only its non-core repositories; the schema baseline migration (3.3 step 3); the duplicated modules are deleted | Centurion's full test suite passes against the engine; the existing source-consumer tests still pass |
-| P6 Gaps for herdr-prompter | engine ADRs and implementations for G1 (and G2/G6 as decided) | herdr-prompter's T-071 scenario runs against fake activities |
+| P6 Gaps for herdr-prompter | engine ADRs and implementations for G1 and G8 (and G2/G6 as decided) | herdr-prompter's T-071 scenario runs against fake activities |
 | P7 Public release | resolve the `etc` blocker, add the licence and DCO, documentation | the repository can be made public |
 
 P5 can run in parallel with P6. Nothing in herdr-prompter waits on P5.
