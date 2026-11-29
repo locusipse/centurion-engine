@@ -303,8 +303,8 @@ TEST_CASE("multiple throwing subscribers at first and last positions do not stra
   auto throw_last =
       notifier.subscribe_run("run-multi-throw", [](std::string_view, std::uint64_t) -> void { throw std::logic_error("last"); });
 
-  constexpr int kPublishCount = 25;
-  for (int i = 1; i <= kPublishCount; ++i) {
+  constexpr int publish_count = 25;
+  for (int i = 1; i <= publish_count; ++i) {
     // publish() must never let either throw escape to its own caller, on any
     // of the repeated calls.
     CHECK_NOTHROW(notifier.publish("run-multi-throw", static_cast<std::uint64_t>(i)));
@@ -312,13 +312,13 @@ TEST_CASE("multiple throwing subscribers at first and last positions do not stra
 
   // Both survivors must have been invoked on every one of the 25 publishes,
   // regardless of position relative to the two throwers.
-  CHECK(global_survivor_calls.load(std::memory_order_relaxed) == kPublishCount);
-  CHECK(run_survivor_calls.load(std::memory_order_relaxed) == kPublishCount);
+  CHECK(global_survivor_calls.load(std::memory_order_relaxed) == publish_count);
+  CHECK(run_survivor_calls.load(std::memory_order_relaxed) == publish_count);
 
   std::stop_source ss;
   auto             hwm = notifier.wait("run-multi-throw", 0U, ss.get_token());
   REQUIRE(hwm.has_value());
-  CHECK(*hwm == static_cast<std::uint64_t>(kPublishCount));
+  CHECK(*hwm == static_cast<std::uint64_t>(publish_count));
 
   // Destroy all four registrations concurrently, including both throwing
   // ones.  If any of the 25 throwing publishes had left an in-flight count
@@ -334,10 +334,10 @@ TEST_CASE("multiple throwing subscribers at first and last positions do not stra
   REQUIRE(destroy_all.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
 
   // Notifier remains fully functional after cleanup.
-  notifier.publish("run-multi-throw", static_cast<std::uint64_t>(kPublishCount) + 1U);
-  auto post = notifier.wait("run-multi-throw", static_cast<std::uint64_t>(kPublishCount), ss.get_token());
+  notifier.publish("run-multi-throw", static_cast<std::uint64_t>(publish_count) + 1U);
+  auto post = notifier.wait("run-multi-throw", static_cast<std::uint64_t>(publish_count), ss.get_token());
   REQUIRE(post.has_value());
-  CHECK(*post == static_cast<std::uint64_t>(kPublishCount) + 1U);
+  CHECK(*post == static_cast<std::uint64_t>(publish_count) + 1U);
 }
 
 // ---------------------------------------------------------------------------

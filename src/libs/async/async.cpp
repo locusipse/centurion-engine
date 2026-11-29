@@ -228,7 +228,7 @@ auto thread_executor::run(std::stop_token token) -> void {
   }
 }
 
-blocking_executor::blocking_executor(blocking_executor_config configuration) : _queue_capacity_(configuration.queue_capacity_) {
+blocking_executor::blocking_executor(blocking_executor_config configuration) : _queue_capacity(configuration.queue_capacity_) {
   if (configuration.worker_count_ == 0U || configuration.queue_capacity_ == 0U) {
     throw std::invalid_argument("blocking executor limits must be non-zero");
   }
@@ -252,7 +252,7 @@ auto blocking_executor::try_post(work_item work) -> schedule_status {
     if (_stopping) {
       return schedule_status::stopped;
     }
-    if (_work.size() >= _queue_capacity_) {
+    if (_work.size() >= _queue_capacity) {
       return schedule_status::saturated;
     }
     _work.push_back(std::move(work));

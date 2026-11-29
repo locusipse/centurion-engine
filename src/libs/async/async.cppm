@@ -264,7 +264,7 @@ export class blocking_executor final : public executor {
   std::condition_variable   _ready;
   std::deque<work_item>     _work;
   std::vector<std::jthread> _workers;
-  std::size_t               _queue_capacity_{};
+  std::size_t               _queue_capacity{};
   bool                      _stopping{};
 
   auto run(std::stop_token token) -> void;
