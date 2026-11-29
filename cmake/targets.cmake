@@ -6,7 +6,9 @@
 #   centurion_engine_add_module(<name>
 #     LAYER lib|domain
 #     [DOMAIN <name>]            # required for LAYER domain
-#     INTERFACES <file.cppm>...  # exported module interface units
+#     INTERFACES <file.cppm>...  # exported module interface units and partitions
+#     [PRIVATE_INTERFACES <file.cppm>...]  # internal partitions, importable only
+#                                          # by this module's own units
 #     [SOURCES <file.cpp>...]    # implementation units
 #     [DEPS <target>...]         # PUBLIC: imported by the interface
 #     [PRIVATE_DEPS <target>...] # used only by implementation units
@@ -100,7 +102,7 @@ function(_ce_add_colocated_tests owner)
 endfunction()
 
 function(centurion_engine_add_module name)
-  cmake_parse_arguments(PARSE_ARGV 1 arg "" "LAYER;DOMAIN" "INTERFACES;SOURCES;DEPS;PRIVATE_DEPS;TEST_DEPS")
+  cmake_parse_arguments(PARSE_ARGV 1 arg "" "LAYER;DOMAIN" "INTERFACES;PRIVATE_INTERFACES;SOURCES;DEPS;PRIVATE_DEPS;TEST_DEPS")
   set(target "centurion_engine_${name}")
   if(NOT arg_LAYER STREQUAL "lib" AND NOT arg_LAYER STREQUAL "domain")
     message(FATAL_ERROR "centurion_engine_add_module(${name}): LAYER must be lib or domain")
@@ -121,6 +123,14 @@ function(centurion_engine_add_module name)
       FILES ${arg_INTERFACES}
     PRIVATE
       ${arg_SOURCES})
+  if(arg_PRIVATE_INTERFACES)
+    target_sources("${target}"
+      PRIVATE
+        FILE_SET internal_modules
+        TYPE CXX_MODULES
+        BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}"
+        FILES ${arg_PRIVATE_INTERFACES})
+  endif()
   _ce_apply_policy("${target}")
   target_link_libraries("${target}" PUBLIC ${arg_DEPS} PRIVATE ${arg_PRIVATE_DEPS})
 
