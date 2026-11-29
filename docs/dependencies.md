@@ -15,6 +15,7 @@ installed. The policy is in the
 | [Botan](https://botan.randombit.net) | 3.12.0 | `centurion.engine.crypto` (minimised amalgamation generated at configure time; needs python3) | `cf152f47723876a7b8544925fc37183089933b95b9b30f41e79ab2f263ab7995` |
 | [uuidv7-h](https://github.com/LiosK/uuidv7-h) | 0.1.6 | `centurion.engine.crypto` | `c4daf5690b1959f2f6eb14c5514a979f455a9bf90fb849033ba44cbf8c2973d9` |
 | [SQLite](https://sqlite.org) | 3.53.3 | `centurion.engine.store.sqlite` (amalgamation) | `646421e12aac110282ef8cc68f1a62d4bb15fc7b8f09da0b53e29ee690500431` |
+| [Lua](https://www.lua.org) | 5.5.0 | `centurion.engine.lua` (compiled as a static library; the sandbox opens no standard library) | `57ccc32bbbd005cab75bcc52444052535af691789dba2b9016d5c50640d68b3d` |
 | [Glaze](https://github.com/stephenberry/glaze) | 9.1.0 | `centurion.engine.json` (header-only, implementation unit only) | `55f8a675397c505f9bee6c160e1c26b0085868f185d04d7a7727531fdbff4bd4` |
 | [Quill](https://github.com/odygrd/quill) | 13.1.0 | `centurion.engine.log`'s default sink | `a08b93bafc7e712b28eb47e4a1ed9b60fc01ac7fad3ce269f1f100560a506a85` |
 | Catch2 | 3.16.1 | tests only (`BUILD_TESTING`, top-level builds) | `d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d` |
@@ -40,7 +41,6 @@ versions Tessera pins.
 
 | Package | Phase | Replaces in Centurion | Used by |
 |---|---|---|---|
-| Lua 5.5.0 | P3 | — | `centurion.engine.lua` |
 | CLI11 | P4 | `etc.argpcli` | the CLI library |
 | RE2 (and its abseil dependency) | P6 | — | the Lua `regex` host functions (gap G8) |
 

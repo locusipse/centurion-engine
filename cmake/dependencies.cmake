@@ -114,6 +114,33 @@ if(sqlite_ADDED)
             SQLITE_OMIT_LOAD_EXTENSION=1 SQLITE_USE_URI=1)
 endif()
 
+# Lua 5.5.0: the workflow language, embedded by centurion.engine.lua.
+# https://www.lua.org. The release has no CMake build; it is compiled here as a
+# static library. The sandbox opens no standard library (see the Lua module),
+# so the I/O and OS libraries are compiled but never reachable from scripts.
+CPMAddPackage(
+  NAME lua
+  VERSION 5.5.0
+  URL "https://www.lua.org/ftp/lua-5.5.0.tar.gz"
+  URL_HASH "SHA256=57ccc32bbbd005cab75bcc52444052535af691789dba2b9016d5c50640d68b3d"
+  DOWNLOAD_ONLY YES
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES)
+if(lua_ADDED)
+  set(_ce_lua_sources
+      lapi.c lauxlib.c lbaselib.c lcode.c lcorolib.c lctype.c ldblib.c ldebug.c ldo.c ldump.c lfunc.c lgc.c
+      linit.c liolib.c llex.c lmathlib.c lmem.c loadlib.c lobject.c lopcodes.c loslib.c lparser.c lstate.c
+      lstring.c lstrlib.c ltable.c ltablib.c ltm.c lundump.c lutf8lib.c lvm.c lzio.c)
+  list(TRANSFORM _ce_lua_sources PREPEND "${lua_SOURCE_DIR}/src/")
+  add_library(centurion_engine_lua_c STATIC ${_ce_lua_sources})
+  add_library(Lua::Lua ALIAS centurion_engine_lua_c)
+  target_include_directories(centurion_engine_lua_c SYSTEM PUBLIC "${lua_SOURCE_DIR}/src")
+  target_link_libraries(centurion_engine_lua_c PUBLIC ${CMAKE_DL_LIBS})
+  if(UNIX)
+    target_link_libraries(centurion_engine_lua_c PUBLIC m)
+  endif()
+endif()
+
 # Glaze: JSON parsing behind centurion.engine.json (replaces etc.json's
 # simdjson). Header-only; used only in the module's implementation unit.
 CPMAddPackage(

@@ -23,6 +23,11 @@ export [[nodiscard]] auto embedded_migration_files() -> std::vector<sqlite::migr
 /// @return The migrator, or an error if the embedded scripts are malformed.
 export [[nodiscard]] auto engine_migrations() -> std::expected<migrator, error>;
 
+/// The policy and budget snapshots a root run gets when its admission names
+/// none: bounded defaults, as canonical JSON with a matching fingerprint.
+/// @return The policy snapshot and the budget snapshot.
+export [[nodiscard]] auto default_admission_snapshots() -> std::pair<std::string_view, std::string_view>;
+
 /// Applies every pending engine migration to @p target.
 /// @param target The open database.
 /// @return How many migrations were applied, or an error.
