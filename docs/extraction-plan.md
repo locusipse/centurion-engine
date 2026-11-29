@@ -1,0 +1,249 @@
+# Extraction plan: centurion-engine
+
+Status: proposed. Survey baseline: `rdrsss/centurion` at `b98cb4aa`
+(November 2026). Every module size, dependency and migration fact below was
+read from that checkout. Where this plan goes beyond the code, it says so.
+
+## 1. Decisions already made
+
+- **Scope:** the core engine module(s) and a CLI with workflow and script
+  commands. Nothing else moves.
+- **Language and conventions:** C++23 and later, following Centurion's
+  conventions: modules first with no headers, CPM-vendored release archives
+  committed under `vendor/`, ADRs for architectural contracts, one source of
+  truth per fact, a docs routing table in `CLAUDE.md`, and the Doxygen policy.
+  Copy them from Centurion's `CLAUDE.md`, `docs/coding_style_guide.md` and
+  `docs/documentation-guide.md`.
+- **The CLI runs the engine in-process** against one SQLite file. There is no
+  daemon, no gRPC and no TUI in the engine.
+- **Consumers extend it:** they link the core and CLI libraries, register
+  their own activities (through the existing `centurion.extension` registry)
+  and their own CLI commands, ship their own Lua bundles, and build their own
+  binary. herdr-prompter is the first consumer.
+- **Centurion becomes a consumer** of the engine, so nothing lives in two places.
+- **Later, not now:** Python bindings (nanobind) over the same public API.
+- **Licence:** MIT with DCO sign-off, matching the decision made for Centurion.
+
+## 2. What Centurion has today (verified)
+
+### Library modules (`src/lib/`)
+
+| Module | Lines | Imports (Centurion modules, `etc`) | Engine? |
+|---|---:|---|---|
+| `async` | 1,868 | none (links libuv) | **core** |
+| `notify` | 678 | none | **core** |
+| `crypto` | 181 | none (links Botan, uuidv7) | **core** |
+| `identity` | 34 | none | **core** |
+| `store` | 25,213 | crypto, identity, `etc.error` (links SQLite) | **core, split** (see 3.2) |
+| `workflow` | 1,186 | async, notify, store, `etc.error/json/log` | **core** |
+| `lua` | 855 | async, crypto, extension, store, workflow, `etc.json` (links Lua 5.5.0) | **core** |
+| `activity` | 866 | async, crypto, store, `etc.error` | **core** |
+| `extension` | 1,745 | activity, async, crypto, store, `etc.error/json` | **core** |
+| `host` | 3,000 | config, crypto, extension, store, `etc.json` | later (on-demand shared host; tied to the daemon's socket) |
+| `runtime` | 5,518 | everything, including model, http and daemon.model | **no**: replaced by a minimal composition (3.4) |
+| `config`, `client`, `daemon_model`, `daemon_service`, `http`, `model`, `protocol` | ~26,000 | — | **no**: stay in Centurion |
+| `src/cmd/cli` (FTXUI console over gRPC) | — | — | **no**: the engine gets a new CLI |
+
+The core set's dependencies close over themselves: async, notify, crypto,
+identity, store, workflow, lua, activity and extension import nothing outside
+that set except `etc`.
+
+### Engine semantics (from `docs/workflow-engine.md`)
+
+- **Replay model:** every evaluation is a **fresh Lua state** that loads the
+  frozen source, replays committed history and stops at the first of:
+  complete, fail, wait, or **one new durable command**. No coroutine spans a
+  durable wait. SQLite is the whole continuation.
+- **Nondeterminism detection** happens in Lua (`run_activity`) and again at
+  the worker (`command_order_` against recorded events). A mismatch moves the
+  run to `nondeterministic`.
+- **Sandbox:** no standard libraries at all (not even `string`, `table` or
+  `math`), a 4 MiB memory cap, about 1M instructions, and text-only chunks.
+- **Host surface:** `workflow.complete`, `workflow.input`,
+  `workflow.activity(key, type, input_json)`, `workflow.interact`, and
+  `workflow.hold`/`workflow.release` (`lua-5.5-v4`). Inputs and results are
+  **JSON strings**. Every new capability lands on a new engine version, and
+  each one needs an ADR.
+- **Effects** leave only as activities, run by a separate activity
+  supervisor with leases, effect classes, evidence records (`intent` before
+  effect, `ambiguous_start` on a crash in the window) and reconciliation
+  (ADR-0045/0046). `lua-5.5-v3`+ resolves an activity's effect class and
+  contract from the extension registry (ADR-0052).
+- **Bundles:** `bundle.json` + one `entry` file, installed by the host,
+  published and retired by lifecycle (ADR-0047/0048/0055).
+- **Run control:** durable pause/resume/cancel with safe quiescence (ADR-0018).
+- **Recovery:** `recover_workflows` at start-up (suspend, then auto-resume).
+
+### Third-party dependencies
+
+Vendored in Centurion: spdlog, simdjson, sqlite, lua 5.5.0, libuv, curl,
+ftxui, Catch2, Botan, uuidv7, `etc`, abseil, protobuf, grpc (+ zlib, c-ares,
+re2, BoringSSL).
+
+The engine needs: **sqlite, lua, libuv, Botan (minimised) + uuidv7, Catch2,
+`etc`** (which brings spdlog and simdjson). It drops gRPC, protobuf,
+abseil, BoringSSL, curl and FTXUI.
+
+**Blocker for a public release:** `etc` is a **private** repository
+(ADR-0028). The engine uses `etc.error`, `etc.json`, `etc.log` and (for the
+CLI) `etc.argpcli`. Either publish `etc`, or move those four modules into the
+engine. **Decision needed.**
+
+## 3. The boundary in detail
+
+### 3.1 Modules that move
+
+`async`, `notify`, `crypto`, `identity`, `workflow`, `lua`, `activity`,
+`extension`, plus the core part of `store`. Module names change from
+`centurion.*` to `centurion.engine.*` (or the engine keeps `centurion.*` and
+Centurion renames its own; **decision needed**, and the first is less
+surprising).
+
+### 3.2 Splitting `store` (the largest piece of work)
+
+`store.cpp` is 21,088 lines and `store.cppm` 4,125, holding 14 repositories.
+
+- **Engine:** `workflow_repository`, `activity_repository`,
+  `run_control_repository`, `interaction_repository`, `bundle_repository`,
+  plus the shared connection, transaction and migration-runner code.
+- **Stays in Centurion:** `console_repository`,
+  `model_registry_repository`, `workspace_repository`,
+  `tool_registry_repository`, `tool_call_repository`,
+  `agent_turn_repository`, `rpc_request_repository`,
+  `rpc_audit_repository`, `artifact_repository`.
+
+Expect shared private helpers and cross-repository transactions. Map them
+before cutting: list every function in `store.cpp` with the repositories it
+touches, and treat any cross-boundary transaction as a design question, not
+a mechanical move.
+
+### 3.3 Splitting the schema
+
+Core tables and the Centurion migrations that create or alter them:
+
+| Migration | Core tables | Coupling to non-core tables |
+|---|---|---|
+| 0001 workflow_core | workflow_definitions, workflow_runs, workflow_events | none |
+| 0002 activities | activities, activity_attempts | none |
+| 0003 durable_timers | durable_timers | none |
+| 0009 run_control | run_control_outcomes (+ alters activities, workflow_runs) | **references `rpc_requests`** |
+| 0010 interactions | interactions (+ alters workflow_events) | **references `agent_sessions`** |
+| 0023 run_resource_reservations | run_resource_budgets, activity_attempt_resource_reservations | none |
+| 0024 activity_contract_references | activity_contracts (+ alters activities) | none |
+| 0025 durable_extension_evidence | activity_effect_records | none |
+| 0026 workflow_bundles | workflow_bundles, bundle_run_admissions | **references `rpc_requests`** |
+| 0028 bundle_admission_lifecycle | workflow_bundle_lifecycle | none |
+
+Plan:
+1. The engine starts its **own migration series**: one consolidated `0001`
+   with the final shape of the core tables, with the `rpc_requests` and
+   `agent_sessions` references removed (or turned into consumer-supplied
+   extension points).
+2. The engine records its schema version **separately** from the consumer's
+   (its own version table or a name prefix), so an engine database and a
+   Centurion database can share one file.
+3. For Centurion's existing databases: one Centurion migration marks the
+   engine schema as already at its baseline, so nothing is re-created.
+   Centurion's later migrations keep their non-core tables and their
+   references to core tables.
+4. `run_control_outcomes` and `bundle_run_admissions` reference
+   `rpc_requests` because of Centurion's RPC idempotency ledger. In the
+   engine, the request identity becomes an opaque caller-supplied key.
+   **This needs an engine ADR.**
+
+### 3.4 A minimal runtime composition
+
+Centurion's `runtime` (`centurion.daemon`) composes the model router, HTTP
+and agents. The engine needs a small composition of its own: open the
+store, run migrations, recover, run the workflow supervisor and the activity
+supervisor on one executor, accept an `extension::registry`, and shut down
+in bounded time. Start from `runtime/engine.cppm`'s lifecycle and leave out
+everything that isn't in the core module set.
+
+## 4. The engine CLI
+
+Binary `centurion-engine` (the name is open: Centurion's CLI is already
+`centurion`). It is built from a library target, `centurion_engine::cli`, so
+consumers can add commands.
+
+| Command | Purpose |
+|---|---|
+| `db migrate` / `db status` | apply or report engine migrations |
+| `bundle install <dir>` / `bundle list` / `bundle publish <name@ver>` / `bundle retire <name@ver>` | bundle lifecycle (the host-side capability from ADR-0047/0055) |
+| `script check <file.lua>` | load in the sandbox, report syntax errors and the engine version |
+| `script run <file.lua> [--input JSON] [--wait]` | install as a `generated` definition, start, and optionally wait |
+| `run start <name@ver> [--input JSON] [--wait]` | start a bundle run |
+| `run list` / `run show <id>` | runs and their status |
+| `run history <id> [--follow] [--json]` | the event history |
+| `run pause` / `run resume` / `run cancel <id>` | durable run control |
+| `run replay <id>` | re-evaluate against the frozen source and report any divergence (read-only) |
+| `run export <id>` | the history, activities and evidence records as JSONL |
+
+How it's used: one process runs the supervisors for as long as there's work
+(`run start --wait` and `script run --wait` stay in the foreground), and the
+read-only commands work against the same file at any time (WAL mode).
+
+**Extension API** (for consumers): register activity handlers on the
+`extension::registry`, register extra CLI subcommands, embed bundles in the
+binary or point at a bundle directory, and declare the consumer's own schema
+(see gap G6).
+
+## 5. Gaps found for the first consumer (herdr-prompter)
+
+Each item that changes the Lua host surface, the replay model or the schema
+needs an engine ADR.
+
+| ID | Gap | Why herdr-prompter needs it | Proposed direction |
+|---|---|---|---|
+| G1 | **No standard library in the sandbox, and JSON only as strings** | Scenarios read activity results (turn kind, timestamps, reply text) and branch on them. Without `string`/`table` and JSON there is no practical way to do that. | A new engine version (`lua-5.5-v5`) that opens a safe subset (`string`, `table`, `utf8`, `math` without `random`) and adds host `json.decode`/`json.encode` with canonical output. Deterministic by construction. |
+| G2 | **One file per bundle**, and no `require` | herdr-prompter ships a Lua helper library (`continue_while_running` and so on) next to scenarios. | Either (a) a consumer build step concatenates the library and the scenario into the bundle's frozen entry, with no engine change, or (b) bundles become multi-file, frozen as a set, with a sandboxed `require` restricted to them (ADR). Start with (a). |
+| G3 | **One new durable command per evaluation**, so one outstanding activity per run | T-071's chat groups run concurrently, but each group is sequential inside. | Run each group as its own run (enough for T-071). Fan-out (child workflows or several outstanding commands) is already `Planned` in Centurion; take it up only when a scenario needs parallel steps inside one run. |
+| G4 | **No timers in Lua** (`timer.sleep` is `Planned`) | Windows such as "within 15 s of a turn end" and "5 min after a send". | Not needed: deadlines are absolute times computed in Lua from recorded timestamps, and passed to activities (`not_before`, `deadline`). The activity handler waits. History stays deterministic. |
+| G5 | **One attempt and no timeout for every activity** | Sends must not be retried. Waits are long (up to an hour). | Fine as it is: one attempt is what a send needs, and the handler enforces its own deadline and heartbeats its lease. Check lease and heartbeat behaviour for hour-long activities. |
+| G6 | **No consumer-owned schema** | herdr-prompter keeps chat bindings, operator notes and fixture locks. | Either the consumer gets its own migration series in the same file (the engine's separate version table makes this possible), or it keeps a sidecar file. Decide with 3.3. |
+| G7 | **A failure reason doesn't reach every client surface** (a known Centurion defect in library-consumption.md) | herdr-prompter's stop outcomes (`blocked`, `needs_session` and so on) must be visible to the CLI and the viewer. | The embedded CLI reads the store directly, so it can show the reason. Make the failure payload structured (`{"outcome":..., "reason":...}`). |
+
+## 6. Phases
+
+Each phase ends with a green build and green tests on the `debug` and
+`asan` presets.
+
+| Phase | Work | Exit criteria |
+|---|---|---|
+| P0 Bootstrap | `CLAUDE.md` (adapted from Centurion's), `docs/` (coding style, documentation guide, ADR index), `CMakeLists.txt`, `CMakePresets.json` (Homebrew LLVM, `import std`, Ninja), `cmake/CPM.cmake`, `cmake/dependencies.cmake` with the engine's dependencies only, vendored under `vendor/`, CI | an empty library and a test target build on macOS and Linux |
+| P1 Move the leaf modules | `async`, `notify`, `crypto`, `identity` and their tests | their tests pass in the engine |
+| P2 Split `store` | engine repositories and their tests (`workflow_repository_tests`, `activity_repository_tests`, `run_control_repository_tests`, `interaction_repository_tests`, `workflow_bundle_tests`, `activity_contract_tests`, `activity_effect_record_tests`, `store_tests` where they apply); the engine migration series (3.3) | store tests pass against the engine schema |
+| P3 Move the engine modules | `workflow`, `lua`, `activity`, `extension` and their tests (`tests/workflow`, `tests/lua`, `tests/activity`, `tests/extension`) | the replay, nondeterminism, recovery and extension tests pass |
+| P4 Runtime and CLI | the minimal composition (3.4), `centurion_engine::cli`, the `centurion-engine` binary, an end-to-end test: install a bundle, run it, replay it, export it | `script run` completes a sample workflow; `run replay` reports no divergence; a forced edit reports `nondeterministic` |
+| P5 Centurion consumes the engine | a Centurion ADR (next number: **0058**) for depending on the engine; Centurion's store keeps only its non-core repositories; the schema baseline migration (3.3 step 3); the duplicated modules are deleted | Centurion's full test suite passes against the engine; the existing source-consumer tests still pass |
+| P6 Gaps for herdr-prompter | engine ADRs and implementations for G1 (and G2/G6 as decided) | herdr-prompter's T-071 scenario runs against fake activities |
+| P7 Public release | resolve the `etc` blocker, add the licence and DCO, documentation | the repository can be made public |
+
+P5 can run in parallel with P6. Nothing in herdr-prompter waits on P5.
+
+## 7. Risks
+
+- **The store split is bigger than it looks:** 21k lines in one
+  implementation unit, with transactions that may cross repositories. Do
+  P2's mapping before moving anything.
+- **Schema identity across two projects.** Getting the baseline wrong
+  corrupts existing Centurion databases. Test the P5 migration on a copy of a
+  real database first.
+- **`etc` is private**, which blocks a public release (P7) but nothing
+  before it.
+- **Toolchain:** the build needs Homebrew LLVM with libc++ modules and
+  CMake 4.3+ (see Centurion's `docs/toolchain-parity.md`). Consumers inherit
+  that requirement.
+- **Engine versions are frozen per definition.** New host functions (G1) go
+  on a new engine version. Existing definitions keep theirs.
+
+## 8. Open decisions (for the owner)
+
+1. Publish `etc`, or move `etc.error/json/log/argpcli` into the engine?
+2. Module names: `centurion.engine.*`, or keep `centurion.*` and rename in
+   Centurion?
+3. CLI binary name: `centurion-engine` or something shorter?
+4. Consumer schema (G6): a migration series in the same file, or a sidecar
+   file?
+5. Multi-file bundles (G2): concatenate at build time (no engine change), or
+   frozen multi-file bundles with a sandboxed `require`?
