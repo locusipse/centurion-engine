@@ -18,6 +18,7 @@ installed. The policy is in the
 | [Lua](https://www.lua.org) | 5.5.0 | `centurion.engine.lua` (compiled as a static library; the sandbox opens no standard library) | `57ccc32bbbd005cab75bcc52444052535af691789dba2b9016d5c50640d68b3d` |
 | [Glaze](https://github.com/stephenberry/glaze) | 9.1.0 | `centurion.engine.json` (header-only, implementation unit only) | `55f8a675397c505f9bee6c160e1c26b0085868f185d04d7a7727531fdbff4bd4` |
 | [Quill](https://github.com/odygrd/quill) | 13.1.0 | `centurion.engine.log`'s default sink | `a08b93bafc7e712b28eb47e4a1ed9b60fc01ac7fad3ce269f1f100560a506a85` |
+| [CLI11](https://github.com/CLIUtils/CLI11) | 2.7.2 | `centurion.engine.cli` (header-only, `cli.cpp` only) | `46eef3101da70852ec7af026e09d485ccee81813331c8c6052d39344443b83da` |
 | Catch2 | 3.16.1 | tests only (`BUILD_TESTING`, top-level builds) | `d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d` |
 
 Botan is used only through `centurion.engine.crypto`, which generates a
@@ -41,7 +42,6 @@ versions Tessera pins.
 
 | Package | Phase | Replaces in Centurion | Used by |
 |---|---|---|---|
-| CLI11 | P4 | `etc.argpcli` | the CLI library |
 | RE2 (and its abseil dependency) | P6 | — | the Lua `regex` host functions (gap G8) |
 
 `etc.error`, `etc.json` and `etc.log` are replaced by `centurion.engine.error`,
