@@ -348,6 +348,15 @@ public:
   [[nodiscard]] auto non_terminal_runs() const -> std::expected<std::vector<workflow_run>, error>;
 
   /**
+   * @brief Read a bounded stable page of every run, newest first.
+   * @param before_id Optional exclusive cursor: the last run of the previous page.
+   * @param limit Maximum rows, from one through 1000.
+   * @return Runs ordered by creation time and identifier, descending, or a store error.
+   */
+  [[nodiscard]] auto runs_page(std::optional<std::string_view> before_id, std::size_t limit) const
+      -> std::expected<std::vector<workflow_run>, error>;
+
+  /**
    * @brief List runnable workflow projections for deterministic worker admission.
    * @return Runnable runs ordered by creation time and identifier, or a store error.
    */
