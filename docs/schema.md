@@ -39,7 +39,7 @@ What changed from Centurion's core tables:
 | Centurion | Engine | Why |
 |---|---|---|
 | `run_control_outcomes.rpc_request_id` → `rpc_requests` | `engine_request_id` → `engine_requests` | [ADR-0002](adr/0002-engine-owned-request-idempotency.md) |
-| `bundle_run_admissions.rpc_request_id`, and a trigger matching the ledger's principal | `engine_request_id`, and a trigger matching `engine_requests.scope` with operation `bundle.start` | ADR-0002 |
+| `bundle_run_admissions.rpc_request_id`, and a trigger matching the ledger's principal | `engine_request_id`, and a trigger matching `engine_requests.scope` | ADR-0002 |
 | `interactions.session_id` → `agent_sessions`, checked by a lineage trigger | `requester_ref`: opaque, nullable, no foreign key | [ADR-0003](adr/0003-generic-run-ownership.md) |
 | A trigger keeping bundle-admitted runs out of `console_run_links` | `run_owners`, whose owners of one run share one `lineage_kind` | ADR-0003 |
 | (none) | `engine_requests`, `run_owners` | ADR-0002, ADR-0003 |
@@ -50,8 +50,9 @@ One row per engine operation admitted with an idempotency key: `scope` and
 `request_key` (unique together), the `operation` (`run.start`,
 `bundle.start`, `run.control` or `interaction.answer`), the
 `operation_digest`, and the outcome. `status` is `running` only inside the
-admitting transaction; a committed row is `completed` with an `outcome_ref`,
-or `failed` with an `error_code` and `error_message`.
+admitting transaction; a committed row is `completed` with an `outcome_ref`
+(and, for `interaction.answer`, an `outcome_kind` of `answered` or
+`achieved`), or `failed` with an `error_code` and `error_message`.
 
 ### `run_owners`
 

@@ -684,6 +684,10 @@ CREATE TABLE engine_requests (
   ),
   status text not null check (status in ('running', 'completed', 'failed')),
   outcome_ref text,
+  -- What a completed operation achieved, when the operation distinguishes
+  -- outcomes a replay must reproduce (interaction.answer: 'answered' or
+  -- 'achieved', an identical answer already committed).
+  outcome_kind text check (outcome_kind is null or length(cast(outcome_kind as blob)) between 1 and 64),
   error_code text,
   error_message text,
   created_at integer not null,
@@ -691,7 +695,7 @@ CREATE TABLE engine_requests (
   unique (scope, request_key),
   check (
     (
-      status = 'running' and completed_at is null and outcome_ref is null
+      status = 'running' and completed_at is null and outcome_ref is null and outcome_kind is null
       and error_code is null and error_message is null
     )
     or (
@@ -699,7 +703,7 @@ CREATE TABLE engine_requests (
       and error_code is null and error_message is null
     )
     or (
-      status = 'failed' and completed_at is not null and outcome_ref is null
+      status = 'failed' and completed_at is not null and outcome_ref is null and outcome_kind is null
       and error_code is not null and error_message is not null
     )
   )
@@ -1106,7 +1110,6 @@ when
     where
       engine_requests.id = new.engine_request_id
       and engine_requests.scope = new.principal
-      and engine_requests.operation = 'bundle.start'
   )
 begin
   select raise(abort, 'a bundle run admission must match its request scope');
