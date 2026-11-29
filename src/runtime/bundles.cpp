@@ -1,0 +1,672 @@
+/// @file
+/// @brief Implements bundle loading (moved from Centurion's daemon, ADR-0055) and starting bundle and script runs.
+module centurion.engine.runtime;
+
+import std;
+import centurion.engine.crypto;
+import centurion.engine.json;
+import centurion.engine.async;
+
+namespace centurion::engine::runtime {
+
+namespace {
+
+constexpr std::string_view manifest_file            = "bundle.json";
+constexpr std::int64_t     supported_schema_version = 1;
+
+auto invalid(std::string message) -> std::unexpected<error> {
+  return std::unexpected(error(error_code::invalid, std::move(message)));
+}
+
+auto read_file(std::filesystem::path const& path) -> std::expected<std::string, error> {
+  std::ifstream input(path, std::ios::binary);
+  if (!input) {
+    return std::unexpected(error(error_code::not_found, std::format("cannot open {}", path.string())));
+  }
+  std::string contents{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+  if (input.bad()) {
+    return std::unexpected(error(error_code::not_found, std::format("cannot read {}", path.string())));
+  }
+  return contents;
+}
+
+// Whether `entry` stays inside `directory` once resolved.
+auto stays_within(std::filesystem::path const& directory, std::filesystem::path const& entry) -> bool {
+  std::error_code failure;
+  auto const      base   = std::filesystem::weakly_canonical(directory, failure);
+  auto const      target = std::filesystem::weakly_canonical(entry, failure);
+  if (failure) {
+    return false;
+  }
+  auto target_part = target.begin();
+  for (auto const& base_part : base) {
+    if (target_part == target.end() || base_part != *target_part) {
+      return false;
+    }
+    ++target_part;
+  }
+  return true;
+}
+
+auto from_store(store::error const& failure) -> error {
+  auto const code = failure.code() == store::error_code::invalid_state  ? error_code::refused
+                    : failure.code() == store::error_code::conflict     ? error_code::conflict
+                    : failure.code() == store::error_code::not_found    ? error_code::not_found
+                    : failure.code() == store::error_code::invalid_data ? error_code::invalid
+                                                                        : error_code::store;
+  return error(code, std::string(failure.message()));
+}
+
+// The JSON type names an input contract may declare, as a value has them.
+auto declared_type_name(json::value const& element) -> std::string_view {
+  switch (element.type()) {
+  case json::value_type::object:
+    return "object";
+  case json::value_type::array:
+    return "array";
+  case json::value_type::string:
+    return "string";
+  case json::value_type::signed_integer:
+  case json::value_type::unsigned_integer:
+  case json::value_type::floating:
+    return "number";
+  case json::value_type::boolean:
+    return "boolean";
+  case json::value_type::null:
+    return "null";
+  }
+  return "unknown";
+}
+
+auto is_declarable_type(std::string_view name) noexcept -> bool {
+  return name == "null" || name == "number" || name == "string" || name == "boolean" || name == "object" || name == "array" ||
+         name == "any";
+}
+
+// A host-installed contract that is not usable is a host defect, reported rather than guessed past.
+auto validate_contract(json::document const& contract) -> std::optional<std::string> {
+  auto const version = contract.at_key("schema_version").and_then([](json::value v) { return v.get<std::int64_t>(); });
+  if (!version || *version != 1) {
+    return "input contract requires schema_version 1";
+  }
+  if (!contract.at_key("additional_properties").and_then([](json::value v) { return v.get<bool>(); })) {
+    return "input contract requires a boolean additional_properties";
+  }
+  auto const required = contract.at_key("required").and_then([](json::value v) { return v.get_object(); });
+  if (!required) {
+    return "input contract requires a required object";
+  }
+  for (auto const [name, declared] : *required) {
+    auto const type = declared.get<std::string_view>();
+    if (!type || !is_declarable_type(*type)) {
+      return std::format("input contract declares an unknown type for field {}", name);
+    }
+  }
+  return std::nullopt;
+}
+
+// Checks a caller's input against a contract: required top-level fields and their types, and whether
+// undeclared fields are admitted. Returns the refusal, deterministic so it can be recorded and replayed.
+auto check_input(json::document const& contract, json::value const& input) -> std::optional<std::string> {
+  auto const fields = input.get_object();
+  if (!fields) {
+    return "input must be a JSON object";
+  }
+  auto const required = contract.at_key("required").and_then([](json::value v) { return v.get_object(); });
+  for (auto const [name, declared] : *required) {
+    auto const supplied = input.at_key(name);
+    if (!supplied) {
+      return std::format("input is missing required field {}", name);
+    }
+    auto const expected = declared.get<std::string_view>().value_or("any");
+    if (expected != "any" && declared_type_name(*supplied) != expected) {
+      return std::format("input field {} must be a {}", name, expected);
+    }
+  }
+  auto const additional = contract.at_key("additional_properties").and_then([](json::value v) { return v.get<bool>(); });
+  if (additional && !*additional) {
+    auto const declared = contract.at_key("required");
+    for (auto const [name, ignored] : *fields) {
+      static_cast<void>(ignored);
+      if (!declared->at_key(name)) {
+        // The name is the caller's, so its echo is bounded.
+        auto const shown = name.size() > 64 ? std::format("{}...", name.substr(0, 64)) : std::string{name};
+        return std::format("input field {} is not declared by the bundle", shown);
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+// The admitted input byte ceiling from a budget snapshot.
+auto input_byte_ceiling(std::string_view budget_snapshot) -> std::optional<std::uint64_t> {
+  auto document = json::document::parse(budget_snapshot);
+  if (!document) {
+    return std::nullopt;
+  }
+  auto const bytes = document->at_key("input_bytes").and_then([](json::value v) { return v.get<std::uint64_t>(); });
+  return bytes ? std::optional{*bytes} : std::nullopt;
+}
+
+auto canonical(std::string_view input_json) -> std::expected<std::string, std::string> {
+  auto document = json::document::parse(input_json);
+  if (!document) {
+    return std::unexpected(std::format("input is not JSON: {}", document.error().message()));
+  }
+  auto compact = json::minify(document->root());
+  if (!compact) {
+    return std::unexpected(std::string(compact.error().message()));
+  }
+  return std::move(*compact);
+}
+
+auto started_payload(store::workflow_definition const& definition, std::string_view input_json) -> std::string {
+  json::writer payload;
+  payload.begin_object()
+      .key("schema_version")
+      .value(1)
+      .key("workflow")
+      .begin_object()
+      .key("id")
+      .value(definition.id_)
+      .key("name")
+      .value(definition.name_)
+      .key("version")
+      .value(definition.version_)
+      .key("engine_version")
+      .value(definition.engine_version_)
+      .key("source_sha256")
+      .value(definition.source_sha256_)
+      .end_object();
+  auto input = json::document::parse(input_json);
+  payload.key("input");
+  if (input) {
+    payload.value(input->root());
+  } else {
+    payload.null();
+  }
+  payload.end_object();
+  return payload.finish().value_or("{}");
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// manifests and installation
+
+auto parse_bundle_manifest(std::string_view text) -> std::expected<bundle_manifest, error> {
+  auto document = json::document::parse(text);
+  if (!document) {
+    return invalid(std::format("manifest is not JSON: {}", document.error().message()));
+  }
+  auto root = document->root().get_object();
+  if (!root) {
+    return invalid("manifest is not a JSON object");
+  }
+  bundle_manifest          manifest;
+  bool                     saw_schema_version = false;
+  bool                     saw_input_contract = false;
+  std::vector<std::string> missing;
+  // The manifest is closed: an unknown key is refused, never ignored, so a misspelled
+  // `authorized_principals` is a spelling error rather than an inert bundle.
+  for (auto const [key, element] : *root) {
+    auto const non_empty_text = [&](std::string_view field) -> std::expected<std::string, error> {
+      auto text_value = element.get<std::string>();
+      if (!text_value || text_value->empty()) {
+        return invalid(std::format("{} must be a non-empty string", field));
+      }
+      return std::move(*text_value);
+    };
+    if (key == "schema_version") {
+      auto const value = element.get<std::int64_t>();
+      if (!value || *value != supported_schema_version) {
+        return invalid(std::format("schema_version must be {}", supported_schema_version));
+      }
+      saw_schema_version = true;
+    } else if (key == "name") {
+      auto value = non_empty_text("name");
+      if (!value) {
+        return std::unexpected(std::move(value.error()));
+      }
+      manifest.name_ = std::move(*value);
+    } else if (key == "version") {
+      auto const value = element.get<std::uint64_t>();
+      if (!value || *value == 0) {
+        return invalid("version must be an integer greater than zero");
+      }
+      manifest.version_ = *value;
+    } else if (key == "entry") {
+      auto value = non_empty_text("entry");
+      if (!value) {
+        return std::unexpected(std::move(value.error()));
+      }
+      manifest.entry_ = std::move(*value);
+    } else if (key == "lua_version") {
+      auto value = non_empty_text("lua_version");
+      if (!value) {
+        return std::unexpected(std::move(value.error()));
+      }
+      manifest.lua_version_ = std::move(*value);
+    } else if (key == "engine_version") {
+      auto value = non_empty_text("engine_version");
+      if (!value) {
+        return std::unexpected(std::move(value.error()));
+      }
+      manifest.engine_version_ = std::move(*value);
+    } else if (key == "input_contract") {
+      if (element.type() != json::value_type::object) {
+        return invalid("input_contract must be a JSON object");
+      }
+      // Minified so the frozen contract and its digest are the host's canonical rendering.
+      auto contract = json::minify(element);
+      if (!contract) {
+        return invalid(std::format("input_contract cannot be canonicalized: {}", contract.error().message()));
+      }
+      manifest.input_contract_json_ = std::move(*contract);
+      saw_input_contract            = true;
+    } else if (key == "authorized_principals") {
+      auto principals = element.get_array();
+      if (!principals) {
+        return invalid("authorized_principals must be an array of strings");
+      }
+      for (auto const principal : *principals) {
+        auto value = principal.get<std::string>();
+        if (!value || value->empty()) {
+          return invalid("authorized_principals must hold non-empty strings");
+        }
+        manifest.authorized_principals_.push_back(std::move(*value));
+      }
+    } else {
+      return invalid(std::format("unknown manifest key '{}'", key));
+    }
+  }
+  for (auto const& [present, name] : std::array{
+           std::pair{saw_schema_version, "schema_version"},
+           std::pair{!manifest.name_.empty(), "name"},
+           std::pair{manifest.version_ != 0, "version"},
+           std::pair{!manifest.entry_.empty(), "entry"},
+           std::pair{!manifest.lua_version_.empty(), "lua_version"},
+           std::pair{!manifest.engine_version_.empty(), "engine_version"},
+           std::pair{saw_input_contract, "input_contract"},
+       }) {
+    if (!present) {
+      missing.emplace_back(name);
+    }
+  }
+  if (!missing.empty()) {
+    std::string joined;
+    for (auto const& name : missing) {
+      joined += joined.empty() ? name : std::format(", {}", name);
+    }
+    return invalid(std::format("manifest is missing required key(s): {}", joined));
+  }
+  return manifest;
+}
+
+auto read_bundle(std::filesystem::path const& directory) -> std::expected<bundle_manifest, error> {
+  auto text = read_file(directory / manifest_file);
+  if (!text) {
+    return std::unexpected(std::move(text.error()));
+  }
+  auto manifest = parse_bundle_manifest(*text);
+  if (!manifest) {
+    return std::unexpected(std::move(manifest.error()));
+  }
+  auto const entry = directory / manifest->entry_;
+  if (!stays_within(directory, entry)) {
+    return invalid(std::format("entry '{}' resolves outside the bundle directory", manifest->entry_));
+  }
+  auto source = read_file(entry);
+  if (!source) {
+    return std::unexpected(std::move(source.error()));
+  }
+  manifest->source_                = std::move(*source);
+  manifest->source_sha256_         = crypto::sha256_hex(manifest->source_);
+  manifest->input_contract_sha256_ = crypto::sha256_hex(manifest->input_contract_json_);
+  return manifest;
+}
+
+auto install_bundles(store::bundle_repository& bundles, std::filesystem::path const& directory,
+                     const std::function<std::string()>& identifiers, store::timestamp installed_at)
+    -> std::expected<std::vector<installed_bundle_report>, error> {
+  std::error_code failure;
+  if (!std::filesystem::is_directory(directory, failure)) {
+    return std::unexpected(error(error_code::not_found, std::format("{} is not a directory", directory.string())));
+  }
+  // One bundle, or a directory of bundles, in sorted order so the first failure reported does not
+  // depend on the order the file system lists them in.
+  std::vector<std::filesystem::path> candidates;
+  if (std::filesystem::exists(directory / manifest_file, failure)) {
+    candidates.push_back(directory);
+  } else {
+    for (auto const& entry : std::filesystem::directory_iterator(directory, failure)) {
+      if (entry.is_directory(failure) && std::filesystem::exists(entry.path() / manifest_file, failure)) {
+        candidates.push_back(entry.path());
+      }
+    }
+    std::ranges::sort(candidates);
+  }
+  if (failure) {
+    return std::unexpected(
+        error(error_code::not_found, std::format("cannot read {}: {}", directory.string(), failure.message())));
+  }
+  std::vector<installed_bundle_report> reports;
+  for (auto const& bundle_directory : candidates) {
+    auto const named = [&bundle_directory](error const& failed) {
+      return std::unexpected(
+          error(failed.code(), std::format("bundle '{}': {}", bundle_directory.filename().string(), failed.message())));
+    };
+    auto manifest = read_bundle(bundle_directory);
+    if (!manifest) {
+      return named(manifest.error());
+    }
+    auto installed = bundles.install(store::install_workflow_bundle_request{
+        .id_           = identifiers(),
+        .identity_     = store::workflow_bundle_identity{.name_                  = manifest->name_,
+                                                         .version_               = manifest->version_,
+                                                         .input_contract_json_   = manifest->input_contract_json_,
+                                                         .input_contract_sha256_ = manifest->input_contract_sha256_,
+                                                         .authorized_principals_ = manifest->authorized_principals_},
+        .definition_   = store::workflow_definition{.id_                    = identifiers(),
+                                                    .name_                  = manifest->name_,
+                                                    .version_               = manifest->version_,
+                                                    .source_                = manifest->source_,
+                                                    .source_sha256_         = manifest->source_sha256_,
+                                                    .lua_version_           = manifest->lua_version_,
+                                                    .engine_version_        = manifest->engine_version_,
+                                                    .capabilities_json_     = "{}",
+                                                    .default_policy_json_   = "{}",
+                                                    .origin_                = store::workflow_origin::file,
+                                                    .created_by_session_id_ = std::nullopt,
+                                                    .created_at_            = installed_at},
+        .installed_at_ = installed_at,
+    });
+    if (!installed) {
+      // A changed bundle under an installed name@version lands here as a redefinition refusal:
+      // the "edited the Lua, forgot to bump the version" mistake.
+      return named(from_store(installed.error()));
+    }
+    if (auto published = bundles.publish(manifest->name_, manifest->version_, installed_at); !published) {
+      return named(from_store(published.error()));
+    }
+    reports.push_back(installed_bundle_report{.qualified_name_ = installed->bundle_.qualified_name_,
+                                              .source_sha256_  = manifest->source_sha256_,
+                                              .reinstalled_    = installed->reinstalled_});
+  }
+  return reports;
+}
+
+// ---------------------------------------------------------------------------
+// starting runs
+
+auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expected<store::workflow_run, error> {
+  if (request.principal_.empty() || request.request_key_.empty() || request.name_.empty()) {
+    return invalid("a bundle start needs a bundle name, a principal and a request key");
+  }
+  auto const canonical_input = canonical(request.input_json_);
+  // The digest covers the whole request, so reusing the key for a different start conflicts.
+  auto const digest = crypto::sha256_hex(std::format("bundle.start\n{}\n{}\n{}\n{}", request.name_,
+                                                     request.version_ ? std::to_string(*request.version_) : "published",
+                                                     canonical_input.value_or(request.input_json_), request.auto_resume_));
+  auto const identity =
+      store::request_identity{.scope_ = request.principal_, .key_ = request.request_key_, .operation_digest_ = digest};
+  auto const refuse = [&](std::string_view code, std::string message) -> std::expected<store::workflow_run, error> {
+    auto refused = host.bundles().fail_request(
+        identity, store::request_failure{.error_code_ = std::string{code}, .error_message_ = std::move(message)}, utc_now());
+    if (refused) {
+      return std::unexpected(error(error_code::store, "a recorded bundle refusal did not report its outcome"));
+    }
+    return std::unexpected(from_store(refused.error()));
+  };
+
+  // A retry of a request that already succeeded returns its run without re-deciding anything.
+  auto replayed = host.bundles().replay_start(identity);
+  if (!replayed) {
+    return std::unexpected(from_store(replayed.error()));
+  }
+  if (*replayed) {
+    auto run = host.workflows().run(**replayed);
+    if (!run || !*run) {
+      return std::unexpected(error(error_code::store, "a replayed bundle start names a missing run"));
+    }
+    return std::move(**run);
+  }
+
+  auto resolved =
+      request.version_ ? host.bundles().find(request.name_, *request.version_) : host.bundles().published(request.name_);
+  if (!resolved) {
+    return std::unexpected(from_store(resolved.error()));
+  }
+  // Unknown, unauthorized and retired are one answer, so a start cannot discover what is installed.
+  if (!*resolved || !std::ranges::contains((**resolved).identity_.authorized_principals_, request.principal_)) {
+    return refuse("not_found", "host-installed workflow bundle does not exist");
+  }
+  auto const& bundle = **resolved;
+  auto        state  = host.bundles().admission_state(bundle.id_);
+  if (!state || !*state) {
+    return std::unexpected(error(error_code::store, "the bundle has no admission lifecycle record"));
+  }
+  if (**state == store::bundle_admission_state::retired) {
+    return refuse("not_found", "host-installed workflow bundle does not exist");
+  }
+  auto contract = json::document::parse(bundle.identity_.input_contract_json_);
+  if (!contract) {
+    return std::unexpected(error(error_code::invalid, "the bundle's input contract is not JSON"));
+  }
+  if (auto unusable = validate_contract(*contract)) {
+    return std::unexpected(error(error_code::invalid, std::format("the bundle's input contract is unusable: {}", *unusable)));
+  }
+  if (!canonical_input) {
+    return refuse("invalid_argument", canonical_input.error());
+  }
+  auto input = json::document::parse(*canonical_input);
+  if (auto rejected = check_input(*contract, input->root())) {
+    return refuse("invalid_argument", std::move(*rejected));
+  }
+  auto const [policy, budget] = store::default_admission_snapshots();
+  if (auto const ceiling = input_byte_ceiling(budget); ceiling && canonical_input->size() > *ceiling) {
+    return refuse("resource_exhausted", "input exceeds the admitted input byte ceiling");
+  }
+
+  auto const run_id  = host.new_identifier();
+  auto       created = host.workflows().create_run(
+      store::new_workflow_run{.id_                    = run_id,
+                              .definition_id_         = bundle.definition_id_,
+                              .parent_run_id_         = std::nullopt,
+                              .root_run_id_           = std::nullopt,
+                              .continued_from_run_id_ = std::nullopt,
+                              .history_generation_    = 0,
+                              .parent_command_key_    = std::nullopt,
+                              .input_json_            = *canonical_input,
+                              .policy_snapshot_json_  = std::string{policy},
+                              .budget_snapshot_json_  = std::string{budget},
+                              .auto_resume_           = request.auto_resume_,
+                              .event_id_              = host.new_identifier(),
+                              .correlation_id_        = run_id,
+                              .started_payload_json_  = {},
+                              .created_at_            = utc_now()},
+      identity,
+      [&canonical_input](store::workflow_definition const& definition) -> std::expected<std::string, store::error> {
+        return started_payload(definition, *canonical_input);
+      },
+      std::nullopt, store::new_bundle_admission{.bundle_id_ = bundle.id_, .principal_ = request.principal_});
+  if (!created) {
+    return std::unexpected(from_store(created.error()));
+  }
+  return std::move(*created);
+}
+
+auto start_script_run(runtime& host, script_start const& request) -> std::expected<store::workflow_run, error> {
+  if (request.source_.empty() || request.name_.empty() || request.principal_.empty()) {
+    return invalid("a script run needs a source, a name and a principal");
+  }
+  auto const canonical_input = canonical(request.input_json_);
+  if (!canonical_input) {
+    return invalid(canonical_input.error());
+  }
+  auto const engine_version = request.engine_version_.empty() ? host.default_engine_version() : request.engine_version_;
+  if (!host.evaluators().find(engine_version)) {
+    return invalid(std::format("this runtime serves no engine version {}", engine_version));
+  }
+  auto const source_sha256 = crypto::sha256_hex(request.source_);
+  auto const name          = std::format("script:{}", request.name_);
+
+  // Reuse a generated definition with the same name, source and engine version; otherwise add the
+  // next version of the name. Definitions are immutable, so an edited script is a new version.
+  std::optional<std::string> definition_id;
+  std::uint64_t              next_version = 1;
+  std::optional<std::string> cursor;
+  while (true) {
+    auto page = host.workflows().definitions_page(cursor ? std::optional<std::string_view>{*cursor} : std::nullopt, 101);
+    if (!page) {
+      return std::unexpected(from_store(page.error()));
+    }
+    for (auto const& summary : *page) {
+      if (summary.name_ != name) {
+        continue;
+      }
+      next_version = std::max(next_version, summary.version_ + 1);
+      if (summary.source_sha256_ == source_sha256 && summary.engine_version_ == engine_version) {
+        definition_id = summary.id_;
+      }
+    }
+    if (page->size() < 101) {
+      break;
+    }
+    cursor = page->back().id_;
+  }
+  auto const now = utc_now();
+  if (!definition_id) {
+    auto const id = host.new_identifier();
+    auto inserted = host.workflows().insert_definition(store::workflow_definition{.id_                  = id,
+                                                                                  .name_                = name,
+                                                                                  .version_             = next_version,
+                                                                                  .source_              = request.source_,
+                                                                                  .source_sha256_       = source_sha256,
+                                                                                  .lua_version_         = "5.5",
+                                                                                  .engine_version_      = engine_version,
+                                                                                  .capabilities_json_   = "{}",
+                                                                                  .default_policy_json_ = "{}",
+                                                                                  .origin_ = store::workflow_origin::generated,
+                                                                                  .created_by_session_id_ = std::nullopt,
+                                                                                  .created_at_            = now});
+    if (!inserted) {
+      return std::unexpected(from_store(inserted.error()));
+    }
+    definition_id = id;
+  }
+  auto definition = host.workflows().definition(*definition_id);
+  if (!definition || !*definition) {
+    return std::unexpected(error(error_code::store, "the script's definition cannot be read back"));
+  }
+
+  // The run and its owner commit together: both operations join this transaction (ADR-0004).
+  auto const                        run_id = host.new_identifier();
+  store::sqlite::writer_transaction transaction(host.database().native_handle());
+  if (auto begun = transaction.begin("begin script run"); !begun) {
+    return std::unexpected(from_store(begun.error()));
+  }
+  auto created = host.workflows().create_run(
+      store::new_workflow_run{.id_                    = run_id,
+                              .definition_id_         = *definition_id,
+                              .parent_run_id_         = std::nullopt,
+                              .root_run_id_           = std::nullopt,
+                              .continued_from_run_id_ = std::nullopt,
+                              .history_generation_    = 0,
+                              .parent_command_key_    = std::nullopt,
+                              .input_json_            = *canonical_input,
+                              .policy_snapshot_json_  = "{}",
+                              .budget_snapshot_json_  = "{}",
+                              .auto_resume_           = request.auto_resume_,
+                              .event_id_              = host.new_identifier(),
+                              .correlation_id_        = run_id,
+                              .started_payload_json_  = started_payload(**definition, *canonical_input),
+                              .created_at_            = now});
+  if (!created) {
+    return std::unexpected(from_store(created.error()));
+  }
+  if (auto owned = host.controls().add_owner(store::new_run_owner{.run_id_       = run_id,
+                                                                  .principal_    = request.principal_,
+                                                                  .lineage_kind_ = "direct",
+                                                                  .lineage_ref_  = std::nullopt,
+                                                                  .created_at_   = now});
+      !owned) {
+    return std::unexpected(from_store(owned.error()));
+  }
+  if (auto committed = transaction.commit("commit script run"); !committed) {
+    return std::unexpected(from_store(committed.error()));
+  }
+  return std::move(*created);
+}
+
+auto check_script(runtime& host, std::string_view source, std::string_view engine_version, std::string_view input_json)
+    -> std::expected<workflow::evaluation_result, error> {
+  auto const version      = engine_version.empty() ? host.default_engine_version() : std::string{engine_version};
+  auto const registration = host.evaluators().find(version);
+  if (!registration) {
+    return invalid(std::format("this runtime serves no engine version {}", version));
+  }
+  auto const now     = utc_now();
+  auto const context = workflow::evaluation_context{
+      .definition_ = store::workflow_definition{.id_                    = "00000000-0000-7000-8000-000000000000",
+                                                .name_                  = "script:check",
+                                                .version_               = 1,
+                                                .source_                = std::string{source},
+                                                .source_sha256_         = crypto::sha256_hex(source),
+                                                .lua_version_           = "5.5",
+                                                .engine_version_        = version,
+                                                .capabilities_json_     = "{}",
+                                                .default_policy_json_   = "{}",
+                                                .origin_                = store::workflow_origin::generated,
+                                                .created_by_session_id_ = std::nullopt,
+                                                .created_at_            = now},
+      .run_        = store::workflow_run{.id_                      = "00000000-0000-7000-8000-000000000001",
+                                         .definition_id_           = "00000000-0000-7000-8000-000000000000",
+                                         .parent_run_id_           = std::nullopt,
+                                         .root_run_id_             = "00000000-0000-7000-8000-000000000001",
+                                         .continued_from_run_id_   = std::nullopt,
+                                         .history_generation_      = 0,
+                                         .parent_command_key_      = std::nullopt,
+                                         .status_                  = store::run_status::running,
+                                         .input_json_              = std::string{input_json},
+                                         .result_json_             = std::nullopt,
+                                         .error_json_              = std::nullopt,
+                                         .policy_snapshot_json_    = "{}",
+                                         .budget_snapshot_json_    = "{}",
+                                         .auto_resume_             = false,
+                                         .control_intent_          = std::nullopt,
+                                         .control_generation_      = 0,
+                                         .control_origin_run_id_   = std::nullopt,
+                                         .control_requested_at_    = std::nullopt,
+                                         .cancellation_generation_ = 0,
+                                         .replay_count_            = 0,
+                                         .resume_count_            = 0,
+                                         .last_event_sequence_     = 1,
+                                         .started_at_              = now,
+                                         .suspended_at_            = std::nullopt,
+                                         .completed_at_            = std::nullopt,
+                                         .created_at_              = now,
+                                         .updated_at_              = now},
+      .history_    = {},
+      .activities_ = {},
+  };
+  std::optional<workflow::evaluation_result> result;
+  async::manual_executor                     executor;
+  {
+    async::task_scope scope(executor);
+    auto              body = [&]() -> async::task<void> { result = co_await registration->handler_(context); };
+    if (!scope.spawn(body())) {
+      return std::unexpected(error(error_code::execution, "the check scope refused the evaluation"));
+    }
+    executor.run_until_idle();
+    if (auto joined = scope.join(); !joined.failures_.empty()) {
+      return std::unexpected(error(error_code::execution, "the script evaluation ended with an exception"));
+    }
+  }
+  if (!result) {
+    return std::unexpected(error(error_code::execution, "the script evaluation did not finish"));
+  }
+  return std::move(*result);
+}
+
+} // namespace centurion::engine::runtime
