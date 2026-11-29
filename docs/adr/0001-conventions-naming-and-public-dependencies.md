@@ -37,7 +37,9 @@ decides how every later phase lays out code:
    `centurion::engine::<name>`, targets `centurion_engine_<name>` with alias
    `centurion_engine::<name>`. Centurion keeps `centurion.*` for what stays
    there, so the two never collide while Centurion consumes the engine (P5).
-3. **The CLI binary is `centurion-engine`.**
+3. **The CLI binary is `centurion-workflow`**; `centurion-engine` names the
+   library and the repository. (Revised by the owner on 2026-11-29, before
+   this ADR was accepted: the binary was first named `centurion-engine`.)
 4. **`etc` is replaced with public libraries**, not vendored and not copied
    in. `etc.error` becomes a first-party module; `etc.json`, `etc.log` and
    `etc.argpcli` become first-party modules over public packages, chosen

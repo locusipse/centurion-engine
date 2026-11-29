@@ -17,7 +17,7 @@ empty `version` module. No engine code has moved yet. See
   with leases and effect-evidence reconciliation, the extension registry for
   consumer-supplied activities, workflow bundles, run control
   (pause/resume/cancel), and recovery after a crash.
-- **A CLI**, `centurion-engine`. It runs the engine in-process against one
+- **A CLI**, `centurion-workflow`. It runs the engine in-process against one
   SQLite file, with no daemon. Commands cover migrating the database,
   installing bundles, starting and following runs, controlling runs, and
   replaying and exporting history.

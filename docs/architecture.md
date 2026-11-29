@@ -13,21 +13,21 @@ then, Centurion's `docs/workflow-engine.md` at `b98cb4aa` is the reference.
   The directory names `libs/` and `cmds/` do not appear in module names.
 - A module's CMake target is `centurion_engine_<name>` with the alias
   `centurion_engine::<name>`. Consumers link the alias.
-- The CLI binary is `centurion-engine`.
+- The library is `centurion-engine`; its CLI binary is `centurion-workflow`.
 
 Recorded in [ADR-0001](adr/0001-conventions-naming-and-public-dependencies.md).
 
 ## Layers
 
 ```text
-src/cmds/centurion-engine ──► src/<domain> ──► src/libs/<library> ──► vendor/
+src/cmds/centurion-workflow ──► src/<domain> ──► src/libs/<library> ──► vendor/
 ```
 
 | Layer | Directory | Holds |
 |---|---|---|
 | lib | `src/libs/<library>/` | facilities with no workflow concepts: version, error, JSON, logging, async, notify, crypto |
 | domain | `src/<domain>/` | the engine itself: store, workflow, lua, activity, extension, and the runtime composition |
-| cmd | `src/cmds/<command>/` | the `centurion-engine` entry point; the reusable CLI library is a domain module so consumers can extend it |
+| cmd | `src/cmds/<command>/` | the `centurion-workflow` entry point; the reusable CLI library is a domain module so consumers can extend it |
 
 `cmake/architecture.cmake` enforces this at configure time: libraries depend
 only on libraries, a domain module depends on libraries and on domains it is

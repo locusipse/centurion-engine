@@ -1,7 +1,7 @@
 # centurion-engine
 
 A durable, deterministic Lua workflow engine and its in-process CLI
-(`centurion-engine`), extracted from Centurion. C++26 with named modules and
+(`centurion-workflow`), extracted from Centurion. C++26 with named modules and
 `import std`, built with CMake presets. Follow the
 [imported C++ conventions](docs/conventions/README.md) for layout, naming,
 comments, CMake and tests.
