@@ -323,8 +323,7 @@ public:
    * @tparam Promise Coroutine promise exposing its executor.
    * @param continuation Suspended coroutine continuation.
    */
-  template <typename Promise>
-  auto await_suspend(std::coroutine_handle<Promise> continuation) const -> void {
+  template <typename Promise> auto await_suspend(std::coroutine_handle<Promise> continuation) const -> void {
     continuation.promise().current_executor().post([continuation] { continuation.resume(); });
   }
 
@@ -360,8 +359,7 @@ public:
    * @param continuation Current coroutine handle.
    * @return `false` so execution continues without suspension.
    */
-  template <typename Promise>
-  auto await_suspend(std::coroutine_handle<Promise> continuation) noexcept -> bool {
+  template <typename Promise> auto await_suspend(std::coroutine_handle<Promise> continuation) noexcept -> bool {
     _token = continuation.promise().stop_token();
     return false;
   }
@@ -453,8 +451,7 @@ public:
    * @tparam Promise Coroutine promise exposing executor and cancellation context.
    * @param continuation Suspended task continuation.
    */
-  template <typename Promise>
-  auto await_suspend(std::coroutine_handle<Promise> continuation) -> void {
+  template <typename Promise> auto await_suspend(std::coroutine_handle<Promise> continuation) -> void {
     auto& target          = continuation.promise().current_executor();
     _state->executor_     = std::addressof(target);
     _state->continuation_ = continuation;
@@ -480,8 +477,7 @@ public:
  * @param delay Non-negative relative delay.
  * @return Cancellation-aware executor timer awaiter.
  */
-export template <typename Rep, typename Period>
-auto sleep_for(std::chrono::duration<Rep, Period> delay) -> sleep_awaitable {
+export template <typename Rep, typename Period> auto sleep_for(std::chrono::duration<Rep, Period> delay) -> sleep_awaitable {
   return sleep_awaitable(std::chrono::duration_cast<std::chrono::steady_clock::duration>(delay));
 }
 
@@ -519,8 +515,7 @@ export class task_scope;
  * @brief Lazy, move-only coroutine producing one typed value.
  * @tparam T Produced value type.
  */
-export template <typename T>
-class task {
+export template <typename T> class task {
   static_assert(!std::is_void_v<T>);
 
 public:
@@ -629,8 +624,7 @@ public:
      * @tparam ParentPromise Parent promise exposing executor and cancellation context.
      * @param continuation Suspended parent coroutine.
      */
-    template <typename ParentPromise>
-    auto await_suspend(std::coroutine_handle<ParentPromise> continuation) -> void {
+    template <typename ParentPromise> auto await_suspend(std::coroutine_handle<ParentPromise> continuation) -> void {
       auto& parent          = continuation.promise();
       auto& promise         = _handle.promise();
       promise._executor     = std::addressof(parent.current_executor());
@@ -767,8 +761,7 @@ public:
 };
 
 /** @brief Lazy, move-only coroutine producing no value. */
-export template <>
-class task<void> {
+export template <> class task<void> {
 public:
   /** @brief Coroutine promise carrying executor, cancellation, and completion state. */
   class promise_type;
@@ -846,8 +839,7 @@ public:
      * @tparam ParentPromise Parent promise exposing executor and cancellation context.
      * @param continuation Suspended parent coroutine.
      */
-    template <typename ParentPromise>
-    auto await_suspend(std::coroutine_handle<ParentPromise> continuation) -> void {
+    template <typename ParentPromise> auto await_suspend(std::coroutine_handle<ParentPromise> continuation) -> void {
       auto& parent          = continuation.promise();
       auto& promise         = _handle.promise();
       promise._executor     = std::addressof(parent.current_executor());

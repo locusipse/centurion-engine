@@ -54,8 +54,8 @@ auto wait_for_timer(std::optional<centurion::engine::async::wait_status>& result
   result = co_await centurion::engine::async::sleep_for(std::chrono::milliseconds(10));
 }
 
-auto wait_until_timer(std::chrono::steady_clock::time_point deadline, std::optional<centurion::engine::async::wait_status>& result)
-    -> centurion::engine::async::task<void> {
+auto wait_until_timer(std::chrono::steady_clock::time_point                 deadline,
+                      std::optional<centurion::engine::async::wait_status>& result) -> centurion::engine::async::task<void> {
   result = co_await centurion::engine::async::sleep_until(deadline);
 }
 
@@ -75,7 +75,7 @@ auto wait_for_cancellation(centurion::engine::async::wait_status& status) -> cen
 TEST_CASE("typed tasks and continuations are always deferred", "[async][task][executor]") {
   centurion::engine::async::manual_executor executor;
   centurion::engine::async::task_scope      scope(executor);
-  int                               result = 0;
+  int                                       result = 0;
 
   REQUIRE(scope.spawn(consume_value(result)));
   CHECK(result == 0);
@@ -94,8 +94,8 @@ TEST_CASE("typed tasks and continuations are always deferred", "[async][task][ex
 
 TEST_CASE("scope cancellation reaches children and destruction drains suspended frames", "[async][scope][cancellation]") {
   centurion::engine::async::manual_executor executor;
-  bool                              observed    = false;
-  int                               live_locals = 0;
+  bool                                      observed    = false;
+  int                                       live_locals = 0;
 
   {
     centurion::engine::async::task_scope scope(executor);
@@ -203,12 +203,12 @@ TEST_CASE("scope destruction cancels and drains a sleeping child", "[async][time
 
 TEST_CASE("thread executor keeps callbacks serialized on one event-loop thread", "[async][executor][thread]") {
   centurion::engine::async::thread_executor executor;
-  constexpr auto                    work_count = 16;
-  std::latch                        completed(work_count);
-  std::atomic_int                   active{};
-  std::atomic_int                   maximum{};
-  std::mutex                        threads_mutex;
-  std::vector<std::thread::id>      threads;
+  constexpr auto                            work_count = 16;
+  std::latch                                completed(work_count);
+  std::atomic_int                           active{};
+  std::atomic_int                           maximum{};
+  std::mutex                                threads_mutex;
+  std::vector<std::thread::id>              threads;
 
   for (auto index = 0; index < work_count; ++index) {
     executor.post([&] {
@@ -234,8 +234,8 @@ TEST_CASE("thread executor keeps callbacks serialized on one event-loop thread",
 TEST_CASE("thread executor resumes timed tasks on its event-loop thread", "[async][executor][thread][timer]") {
   centurion::engine::async::thread_executor executor;
   centurion::engine::async::task_scope      scope(executor);
-  std::array<std::thread::id, 2>    threads;
-  auto                              status = centurion::engine::async::wait_status::cancelled;
+  std::array<std::thread::id, 2>            threads;
+  auto                                      status = centurion::engine::async::wait_status::cancelled;
 
   REQUIRE(scope.spawn(record_threaded_timer(threads, status)));
   auto joined = scope.join();
@@ -248,7 +248,7 @@ TEST_CASE("thread executor resumes timed tasks on its event-loop thread", "[asyn
 TEST_CASE("thread executor wakes a cancelled long timer for scope drain", "[async][executor][thread][cancellation]") {
   centurion::engine::async::thread_executor executor;
   centurion::engine::async::task_scope      scope(executor);
-  auto                              status = centurion::engine::async::wait_status::elapsed;
+  auto                                      status = centurion::engine::async::wait_status::elapsed;
 
   REQUIRE(scope.spawn(wait_for_cancellation(status)));
   REQUIRE(scope.request_stop());
@@ -322,4 +322,3 @@ TEST_CASE("blocking executor preserves FIFO admission on a fixed worker", "[asyn
   REQUIRE(threads.size() == 3U);
   CHECK(std::ranges::all_of(threads, [&threads](std::thread::id thread) { return thread == threads.front(); }));
 }
-

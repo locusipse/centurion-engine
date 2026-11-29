@@ -48,9 +48,7 @@ TEST_CASE("wait returns the coalesced high-water mark not an intermediate value"
   // A waiter asking "after sequence 50" must block (the HWM is already 50).
   // Cancel it and verify the return is nullopt.
   std::stop_source cancel;
-  auto             future = std::async(std::launch::async, [&] {
-    return notifier.wait("run-coal", 50U, cancel.get_token());
-  });
+  auto             future = std::async(std::launch::async, [&] { return notifier.wait("run-coal", 50U, cancel.get_token()); });
   std::this_thread::sleep_for(std::chrono::milliseconds(30));
   cancel.request_stop();
   auto blocked = future.get();
@@ -62,12 +60,10 @@ TEST_CASE("wait returns the coalesced high-water mark not an intermediate value"
 // ---------------------------------------------------------------------------
 TEST_CASE("quiesce wakes blocked waiters and causes new waits to return cancelled", "[notify][quiesce]") {
   centurion::engine::notify::run_notifier notifier;
-  std::stop_source                ss;
+  std::stop_source                        ss;
 
   // Start a background thread that will block on a hint that never arrives.
-  auto future = std::async(std::launch::async, [&] {
-    return notifier.wait("run-q", 0U, ss.get_token());
-  });
+  auto future = std::async(std::launch::async, [&] { return notifier.wait("run-q", 0U, ss.get_token()); });
   std::this_thread::sleep_for(std::chrono::milliseconds(30));
 
   // Quiescing must unblock the waiter and return nullopt.
@@ -140,9 +136,8 @@ TEST_CASE("tracked_runs stays zero with only global subscribers", "[notify][hwm]
 
   // Register a global subscriber only — no per-run subscriptions, no waiters.
   std::atomic<std::size_t> call_count{0};
-  auto                     global_reg = notifier.subscribe([&](std::string_view, std::uint64_t) {
-    call_count.fetch_add(1, std::memory_order_relaxed);
-  });
+  auto                     global_reg =
+      notifier.subscribe([&](std::string_view, std::uint64_t) { call_count.fetch_add(1, std::memory_order_relaxed); });
 
   // Publish for many distinct runs.  Under the production-path fix, none of
   // these should insert an entry into the HWM table.
@@ -161,8 +156,7 @@ TEST_CASE("tracked_runs stays zero with only global subscribers", "[notify][hwm]
   CHECK(notifier.tracked_runs() == 0U);
 }
 
-TEST_CASE("tracked_runs is exactly one while subscribe_run is active and pruned on unsubscribe",
-          "[notify][hwm][bounded]") {
+TEST_CASE("tracked_runs is exactly one while subscribe_run is active and pruned on unsubscribe", "[notify][hwm][bounded]") {
   centurion::engine::notify::run_notifier notifier;
 
   // No subscriptions initially — nothing tracked.
@@ -195,12 +189,10 @@ TEST_CASE("global subscribe receives all hints; subscribe_run filters by run", "
   std::vector<std::pair<std::string, std::uint64_t>> global_calls;
   std::vector<std::pair<std::string, std::uint64_t>> per_run_calls;
 
-  auto global_reg = notifier.subscribe([&](std::string_view run_id, std::uint64_t seq) {
-    global_calls.emplace_back(std::string(run_id), seq);
-  });
-  auto run_reg = notifier.subscribe_run("run-x", [&](std::string_view run_id, std::uint64_t seq) {
-    per_run_calls.emplace_back(std::string(run_id), seq);
-  });
+  auto global_reg = notifier.subscribe(
+      [&](std::string_view run_id, std::uint64_t seq) { global_calls.emplace_back(std::string(run_id), seq); });
+  auto run_reg = notifier.subscribe_run(
+      "run-x", [&](std::string_view run_id, std::uint64_t seq) { per_run_calls.emplace_back(std::string(run_id), seq); });
 
   notifier.publish("run-x", 1U);
   notifier.publish("run-y", 2U);
@@ -230,8 +222,7 @@ TEST_CASE("global subscribe receives all hints; subscribe_run filters by run", "
 // strand a later subscription's in-flight count, nor prevent that later
 // subscription from receiving the hint, nor propagate out of publish().
 // ---------------------------------------------------------------------------
-TEST_CASE("throwing subscriber callback does not strand later subscriptions' in-flight counts",
-          "[notify][publish][exception]") {
+TEST_CASE("throwing subscriber callback does not strand later subscriptions' in-flight counts", "[notify][publish][exception]") {
   centurion::engine::notify::run_notifier notifier;
 
   std::atomic<int> later_global_calls{0};
@@ -243,15 +234,11 @@ TEST_CASE("throwing subscriber callback does not strand later subscriptions' in-
   // throw would unwind straight out of the invocation loop and skip the
   // in-flight decrement — and the invocation — for every subscriber after
   // it.
-  auto throwing_reg = notifier.subscribe([](std::string_view, std::uint64_t) -> void {
-    throw std::runtime_error("boom");
-  });
-  auto later_global_reg = notifier.subscribe([&](std::string_view, std::uint64_t) {
-    later_global_calls.fetch_add(1, std::memory_order_relaxed);
-  });
-  auto later_run_reg = notifier.subscribe_run("run-throw", [&](std::string_view, std::uint64_t) {
-    later_run_calls.fetch_add(1, std::memory_order_relaxed);
-  });
+  auto throwing_reg = notifier.subscribe([](std::string_view, std::uint64_t) -> void { throw std::runtime_error("boom"); });
+  auto later_global_reg =
+      notifier.subscribe([&](std::string_view, std::uint64_t) { later_global_calls.fetch_add(1, std::memory_order_relaxed); });
+  auto later_run_reg = notifier.subscribe_run(
+      "run-throw", [&](std::string_view, std::uint64_t) { later_run_calls.fetch_add(1, std::memory_order_relaxed); });
 
   // The later global subscriber and the later per-run subscriber must both
   // still have been invoked despite the earlier throw.
@@ -308,18 +295,13 @@ TEST_CASE("multiple throwing subscribers at first and last positions do not stra
   // to_invoke order is: all globals (registration order), then all per-run
   // subscribers for this run_id (registration order).  So throw_first is the
   // very first entry fired and throw_last is the very last.
-  auto throw_first = notifier.subscribe([](std::string_view, std::uint64_t) -> void {
-    throw std::runtime_error("first");
-  });
-  auto global_survivor = notifier.subscribe([&](std::string_view, std::uint64_t) {
-    global_survivor_calls.fetch_add(1, std::memory_order_relaxed);
-  });
-  auto run_survivor = notifier.subscribe_run("run-multi-throw", [&](std::string_view, std::uint64_t) {
-    run_survivor_calls.fetch_add(1, std::memory_order_relaxed);
-  });
-  auto throw_last = notifier.subscribe_run("run-multi-throw", [](std::string_view, std::uint64_t) -> void {
-    throw std::logic_error("last");
-  });
+  auto throw_first = notifier.subscribe([](std::string_view, std::uint64_t) -> void { throw std::runtime_error("first"); });
+  auto global_survivor =
+      notifier.subscribe([&](std::string_view, std::uint64_t) { global_survivor_calls.fetch_add(1, std::memory_order_relaxed); });
+  auto run_survivor = notifier.subscribe_run(
+      "run-multi-throw", [&](std::string_view, std::uint64_t) { run_survivor_calls.fetch_add(1, std::memory_order_relaxed); });
+  auto throw_last =
+      notifier.subscribe_run("run-multi-throw", [](std::string_view, std::uint64_t) -> void { throw std::logic_error("last"); });
 
   constexpr int kPublishCount = 25;
   for (int i = 1; i <= kPublishCount; ++i) {
@@ -375,7 +357,7 @@ TEST_CASE("publish contains a throw of a non-std::exception type", "[notify][pub
   auto thrower = notifier.subscribe([](std::string_view, std::uint64_t) -> void {
     throw 42; // NOLINT — deliberately not std::exception-derived.
   });
-  auto after = notifier.subscribe([&](std::string_view, std::uint64_t) { after_called = true; });
+  auto after   = notifier.subscribe([&](std::string_view, std::uint64_t) { after_called = true; });
 
   CHECK_NOTHROW(notifier.publish("run-nonstd-throw", 1U));
   CHECK(after_called);
@@ -386,8 +368,7 @@ TEST_CASE("publish contains a throw of a non-std::exception type", "[notify][pub
 // (catches and discards) a throwing callback rather than propagating it, and
 // keeps delivering the hint to every remaining subscriber.
 // ---------------------------------------------------------------------------
-TEST_CASE("publish contains a throwing subscriber callback and keeps delivering to the rest",
-          "[notify][publish][exception]") {
+TEST_CASE("publish contains a throwing subscriber callback and keeps delivering to the rest", "[notify][publish][exception]") {
   centurion::engine::notify::run_notifier notifier;
 
   std::vector<int> invoked_in_order;
@@ -397,7 +378,7 @@ TEST_CASE("publish contains a throwing subscriber callback and keeps delivering 
     invoked_in_order.push_back(2);
     throw std::logic_error("subscriber failure");
   });
-  auto third = notifier.subscribe([&](std::string_view, std::uint64_t) { invoked_in_order.push_back(3); });
+  auto third  = notifier.subscribe([&](std::string_view, std::uint64_t) { invoked_in_order.push_back(3); });
 
   // The exception disposition is observable here: publish() must not let the
   // second subscriber's exception escape to its own caller.
