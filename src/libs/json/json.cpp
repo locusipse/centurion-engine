@@ -757,4 +757,10 @@ auto writer::finish() -> std::expected<std::string, error> {
   return std::move(_out);
 }
 
+auto minify(json::value const& element) -> std::expected<std::string, error> {
+  writer compact;
+  compact.value(element);
+  return compact.finish();
+}
+
 } // namespace centurion::engine::json

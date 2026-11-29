@@ -291,3 +291,9 @@ TEST_CASE("parsed values re-emit, members in order", "[json][writer]") {
   writer.begin_object().key("embedded").value(document.root()).end_object();
   CHECK(writer.finish().value() == R"({"embedded":{"z":[1,-2,18446744073709551615,2.5,"s",true,null],"a":{"k":{}}}})");
 }
+
+TEST_CASE("minify renders a parsed value compactly, members in order", "[json][writer]") {
+  auto const document = parse("{ \"z\" : [ 1 , 2.5 , \"s\" ] ,\n  \"a\" : { } }");
+  CHECK(json::minify(document.root()).value() == R"({"z":[1,2.5,"s"],"a":{}})");
+  CHECK(json::minify(document.at_key("z").value()).value() == "[1,2.5,\"s\"]");
+}

@@ -326,4 +326,10 @@ public:
   [[nodiscard]] auto finish() -> std::expected<std::string, error>;
 };
 
+/// Renders a parsed value as compact JSON: members in document order, no
+/// insignificant whitespace, doubles in shortest round-trip form.
+/// @param element The value (a root or any subtree).
+/// @return The JSON text, or the writer's error.
+export [[nodiscard]] auto minify(json::value const& element) -> std::expected<std::string, error>;
+
 } // namespace centurion::engine::json
