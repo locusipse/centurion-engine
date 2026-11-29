@@ -33,6 +33,15 @@ only through engine operations.
 - The `friend` access ends. The transaction handle gives consumer
   repositories their connection.
 
+**Clarified while implementing (P2a, 2026-11-29).** The transaction handle
+is `centurion::engine::store::sqlite::writer_transaction`, which already
+nests: opened inside a transaction it is a savepoint. An engine operation
+that a consumer calls inside its own writer transaction therefore commits or
+rolls back with it, on the same connection, without a transaction parameter.
+Composable operations must use `writer_transaction` rather than a bare
+`BEGIN IMMEDIATE` (P2b and P2c convert the ones that do). The connection
+itself is reachable through `database::native_handle()`.
+
 ## Consequences
 
 - Centurion's console admission becomes one transaction that calls
