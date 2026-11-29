@@ -10,10 +10,10 @@
 module;
 
 #include <cstdlib>
-extern "C" {
+// Lua is compiled as C++ (see cmake/dependencies.cmake), so its API has C++ linkage
+// and lua_error unwinds with an exception.
 #include <lauxlib.h>
 #include <lua.h>
-}
 
 module centurion.engine.lua;
 

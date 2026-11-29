@@ -64,7 +64,13 @@
       "execution": { "noTestsAction": "error", "timeout": 120 }
     },
     { "name": "debug", "inherits": "base", "configurePreset": "debug" },
-    { "name": "asan", "inherits": "base", "configurePreset": "asan" },
+    {
+      "name": "asan",
+      "inherits": "base",
+      "configurePreset": "asan",
+      "environment": { "ASAN_OPTIONS": "detect_leaks=1" },
+      "description": "Leak detection is on by default on Linux but not on macOS; enable it everywhere."
+    },
     { "name": "tsan", "inherits": "base", "configurePreset": "tsan" },
     { "name": "release", "inherits": "base", "configurePreset": "release" }
   ]

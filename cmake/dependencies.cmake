@@ -118,6 +118,11 @@ endif()
 # https://www.lua.org. The release has no CMake build; it is compiled here as a
 # static library. The sandbox opens no standard library (see the Lua module),
 # so the I/O and OS libraries are compiled but never reachable from scripts.
+#
+# Lua is compiled as C++, which Lua supports: lua_error then throws instead of
+# calling longjmp, so the destructors of C++ objects in host functions run when
+# a script error unwinds through them. Compiled as C, every script error raised
+# from a host function holding a std::string leaked it.
 CPMAddPackage(
   NAME lua
   VERSION 5.5.0
@@ -132,7 +137,9 @@ if(lua_ADDED)
       linit.c liolib.c llex.c lmathlib.c lmem.c loadlib.c lobject.c lopcodes.c loslib.c lparser.c lstate.c
       lstring.c lstrlib.c ltable.c ltablib.c ltm.c lundump.c lutf8lib.c lvm.c lzio.c)
   list(TRANSFORM _ce_lua_sources PREPEND "${lua_SOURCE_DIR}/src/")
+  set_source_files_properties(${_ce_lua_sources} PROPERTIES LANGUAGE CXX)
   add_library(centurion_engine_lua_c STATIC ${_ce_lua_sources})
+  set_target_properties(centurion_engine_lua_c PROPERTIES CXX_STANDARD 20 CXX_SCAN_FOR_MODULES OFF)
   add_library(Lua::Lua ALIAS centurion_engine_lua_c)
   target_include_directories(centurion_engine_lua_c SYSTEM PUBLIC "${lua_SOURCE_DIR}/src")
   target_link_libraries(centurion_engine_lua_c PUBLIC ${CMAKE_DL_LIBS})
