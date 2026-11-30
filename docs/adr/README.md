@@ -30,6 +30,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0008](0008-regular-expressions-over-re2.md) | Regular expressions in the sandbox, over RE2 | Accepted |
 | [0009](0009-runtime-scheduling-policies.md) | Scheduling policies in the engine | Accepted |
 | [0010](0010-claim-only-served-activities.md) | Workers claim only the activities they serve | Accepted |
+| [0011](0011-deterministic-table-iteration-on-v5.md) | Deterministic table iteration on `lua-5.5-v5` | Accepted |
 
 ## Add or supersede a decision
 
