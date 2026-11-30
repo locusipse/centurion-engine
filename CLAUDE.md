@@ -19,7 +19,8 @@ Find the area you're touching and read that source of truth first.
 | C++ style, modules, naming, Doxygen, CMake, tests | [docs/conventions/README.md](docs/conventions/README.md) |
 | The `src/libs/` modules, and how `error`, `json` and `log` differ from `etc` | [docs/libs/README.md](docs/libs/README.md) |
 | Third-party packages and how to add one | [docs/dependencies.md](docs/dependencies.md) + [vendor/README.md](vendor/README.md) |
-| The engine schema, its migrations, and what consumers may do with it | [docs/schema.md](docs/schema.md) |
+| Tables, relationships and state machines (with diagrams) | [docs/data-model.md](docs/data-model.md) |
+| The engine schema's migrations, and what consumers may do with it | [docs/schema.md](docs/schema.md) |
 | Toolchain, presets, sanitizers, editor setup | [docs/toolchain.md](docs/toolchain.md) |
 | Engine semantics not yet moved (replay, Lua host, activities, schema) | Centurion's `docs/workflow-engine.md` and `docs/data-model.md` at `b98cb4aa` |
 
@@ -52,7 +53,8 @@ change as the code they describe.
   capability lands on a new engine version), the concurrency topology, the
   public consumer API, or the dependency policy. See [docs/adr/](docs/adr/README.md).
 - Schema changes add a reversible migration pair under `migrations/` and
-  update [docs/schema.md](docs/schema.md) in the same change.
+  update [docs/schema.md](docs/schema.md) and the diagrams in
+  [docs/data-model.md](docs/data-model.md) in the same change.
 - Moving code from Centurion must not change behaviour: move its tests with
   it and keep them green.
 

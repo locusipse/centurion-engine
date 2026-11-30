@@ -1,0 +1,454 @@
+# Data model
+
+The engine's durable state: what each table holds, how the tables relate, and
+the state machines the store enforces on them. The schema itself is
+[`migrations/0001_engine_core.up.sql`](../migrations/0001_engine_core.up.sql);
+how it is versioned, migrated and shared with consumers is in
+[schema](schema.md). The decisions behind the shape are ADR-0002 (requests),
+ADR-0003 (ownership), ADR-0004 (composition) and ADR-0005 (schema ownership)
+in [docs/adr/](adr/README.md).
+
+Every diagram on this page was checked against the schema's foreign keys and
+the store's transition rules; when either changes, update the diagram in the
+same change.
+
+## Overview
+
+Seventeen tables in five areas. Arrows point from a table to the table it
+references.
+
+```mermaid
+flowchart LR
+  subgraph definitions [Definitions and bundles]
+    workflow_definitions
+    workflow_bundles
+    workflow_bundle_lifecycle
+  end
+  subgraph runs [Runs and history]
+    workflow_runs
+    workflow_events
+    run_resource_budgets
+  end
+  subgraph activities [Activities]
+    activities_t[activities]
+    activity_attempts
+    activity_contracts
+    activity_effect_records
+    durable_timers
+    activity_attempt_resource_reservations
+  end
+  subgraph control [Control and interactions]
+    run_control_outcomes
+    interactions
+  end
+  subgraph requests [Requests and ownership]
+    engine_requests
+    run_owners
+    bundle_run_admissions
+  end
+
+  workflow_runs --> workflow_definitions
+  workflow_events --> workflow_runs
+  workflow_events --> interactions
+  run_resource_budgets --> workflow_runs
+  activities_t --> workflow_runs
+  activities_t --> activity_contracts
+  activity_attempts --> activities_t
+  activity_effect_records --> activity_attempts
+  durable_timers --> activities_t
+  activity_attempt_resource_reservations --> activity_attempts
+  run_control_outcomes --> workflow_runs
+  run_control_outcomes --> engine_requests
+  interactions --> workflow_runs
+  interactions --> activities_t
+  workflow_bundles --> workflow_definitions
+  workflow_bundle_lifecycle --> workflow_bundles
+  bundle_run_admissions --> workflow_runs
+  bundle_run_admissions --> workflow_bundles
+  bundle_run_admissions --> engine_requests
+  run_owners --> workflow_runs
+```
+
+## Definitions, runs and bundles
+
+```mermaid
+erDiagram
+  workflow_definitions ||--o{ workflow_runs : "is run as"
+  workflow_definitions ||--o| workflow_bundles : "is frozen into"
+  workflow_bundles ||--|| workflow_bundle_lifecycle : "has admission state"
+  workflow_runs ||--o{ workflow_runs : "parent, root, continuation, control origin"
+  workflow_runs ||--|{ workflow_events : "records"
+  workflow_events ||--o{ workflow_events : "causes"
+  workflow_runs ||--o| run_resource_budgets : "root run is bounded by"
+
+  workflow_definitions {
+    text id PK "UUIDv7"
+    text name "unique with version"
+    integer version
+    text source "frozen Lua"
+    text source_sha256
+    text lua_version
+    text engine_version "host surface, e.g. lua-5.5-v4"
+    text origin "builtin, file, generated, imported"
+  }
+  workflow_runs {
+    text id PK "UUIDv7"
+    text definition_id FK
+    text parent_run_id FK "child runs"
+    text root_run_id FK "own id for a root"
+    text continued_from_run_id FK "history generations"
+    text status "see run states"
+    text control_intent "pause, cancel, or null"
+    integer control_generation
+    integer cancellation_generation
+    integer last_event_sequence
+  }
+  workflow_events {
+    text id PK
+    text run_id FK "unique with sequence"
+    integer sequence "1, 2, 3 ... per run"
+    text event_type "e.g. workflow.started"
+    text command_key
+    text interaction_id FK
+    text causation_event_id FK
+    text payload_json
+  }
+  run_resource_budgets {
+    text run_id PK, FK "root runs only"
+    integer input_bytes_ceiling
+    integer result_bytes_ceiling
+    integer evidence_bytes_ceiling
+    integer activity_concurrency_ceiling
+    integer attempt_ceiling
+    integer run_deadline_at
+  }
+  workflow_bundles {
+    text id PK
+    text definition_id FK
+    text bundle_name "unique with version"
+    integer bundle_version
+    text authorized_principals_json "sorted, de-duplicated"
+  }
+  workflow_bundle_lifecycle {
+    text bundle_id PK, FK
+    text bundle_name "one published per name"
+    text admission_state "installed, published, retired"
+  }
+```
+
+| Table | Holds | Key invariants |
+|---|---|---|
+| `workflow_definitions` | Immutable, versioned workflow source and the host surface it was frozen against | `(name, version)` unique; rows are never updated or deleted (schema triggers). Built-ins are reconciled, never rewritten ([ADR-0006](adr/0006-consumer-registered-builtin-workflows.md)) |
+| `workflow_runs` | The current projection of each run: status, lineage, control intent and fences, counters | Status moves only along the [run state machine](#runs); a child or continuation shares its root's policy and budget |
+| `workflow_events` | The append-only history replay reads | `(run_id, sequence)` unique; each insert must take the next sequence, and events are never updated or deleted (schema triggers); the projection's `last_event_sequence` is the latest one |
+| `run_resource_budgets` | The frozen resource ceilings of a root run and what has been used | One row per root run, written at creation |
+| `workflow_bundles` | A host-installed bundle: its frozen definition, input contract and authorized principals | Immutable once installed; reinstalling identical content is idempotent |
+| `workflow_bundle_lifecycle` | Whether new starts may use a bundle version | At most one `published` version per name; `retired` is terminal |
+
+## Activities
+
+```mermaid
+erDiagram
+  workflow_runs ||--o{ activities : "schedules"
+  activity_contracts ||--o{ activities : "pins"
+  activities ||--o{ activity_attempts : "is tried by"
+  activities ||--o{ durable_timers : "waits on"
+  activity_attempts ||--o| activity_attempt_resource_reservations : "reserves"
+  activity_attempts ||--o{ activity_effect_records : "records evidence of"
+  activities ||--o{ activity_effect_records : "owns evidence"
+
+  activities {
+    text id PK
+    text run_id FK "unique with command_key"
+    text command_key "the replay identity"
+    text activity_type
+    text effect_class "pure, idempotent, reconcilable, at_most_once, unsafe"
+    text status "see activity states"
+    integer lease_generation
+    text lease_owner
+    text contract_id FK "pinned contract, lua-5.5-v3+"
+    text result_json
+  }
+  activity_attempts {
+    text id PK
+    text activity_id FK "unique with ordinal and with lease_generation"
+    integer ordinal
+    integer lease_generation
+    text worker_id
+    text status "see attempt states"
+  }
+  activity_contracts {
+    text id PK
+    text qualified_name "namespace.name@version"
+    text input_schema_digest
+    text result_schema_digest
+    text effect_class
+  }
+  activity_effect_records {
+    text id PK
+    text activity_id FK
+    text attempt_id FK "unique with operation_key"
+    text operation_key
+    text record_kind "intent, checkpoint, evidence"
+    text content_json
+  }
+  durable_timers {
+    text id PK
+    text activity_id FK "at most one pending per activity"
+    text timer_type "activity_retry"
+    integer fire_at
+    text status "pending, fired, cancelled"
+  }
+  activity_attempt_resource_reservations {
+    text attempt_id PK, FK
+    text run_id FK
+    integer input_bytes_reserved
+    integer result_bytes_reserved
+    integer evidence_bytes_reserved
+    text status "reserved, settled, uncertain"
+  }
+```
+
+| Table | Holds | Key invariants |
+|---|---|---|
+| `activities` | Each effect a workflow requested, its effect class, lease and result | `(run_id, command_key)` unique, so a replayed command finds its activity instead of scheduling another; status moves along the [activity state machine](#activities-1) |
+| `activity_attempts` | Each try at an activity, under one lease generation | Ordinals and lease generations are unique per activity; a late result from an old generation is fenced out |
+| `activity_contracts` | The frozen contract an extension activity was registered with | Immutable; an activity pinned to a contract must agree with its effect class |
+| `activity_effect_records` | Evidence of external effects: the intent before an effect, checkpoints while it runs, and evidence of what happened (Centurion ADR-0045/0046) | One record per `(attempt_id, operation_key)`; repeating identical content is idempotent; changed content is refused |
+| `durable_timers` | Retry timers that survive restarts | At most one pending timer per activity |
+| `activity_attempt_resource_reservations` | The bytes an attempt reserved against its root's budget, and how they settled | Settled exactly once; an attempt whose usage is unknown stays `uncertain` until reconciled |
+
+## Requests, ownership, control and interactions
+
+```mermaid
+erDiagram
+  engine_requests ||--o| run_control_outcomes : "first delivery of"
+  engine_requests ||--o| bundle_run_admissions : "admitted"
+  workflow_runs ||--o{ run_control_outcomes : "is controlled by"
+  workflow_runs ||--o| bundle_run_admissions : "was admitted by"
+  workflow_bundles ||--o{ bundle_run_admissions : "admits"
+  workflow_runs ||--o{ run_owners : "is owned by"
+  workflow_runs ||--o{ interactions : "asks"
+  activities ||--o{ interactions : "may originate"
+
+  engine_requests {
+    integer id PK
+    text scope "unique with request_key; the acting principal"
+    text request_key
+    text operation "run.start, bundle.start, run.control, interaction.answer"
+    text operation_digest "SHA-256 of the canonical request"
+    text status "running, completed, failed"
+    text outcome_ref "e.g. the run id"
+    text outcome_kind "answered or achieved, for interaction.answer"
+    text error_code
+    text error_message
+  }
+  run_owners {
+    integer id PK
+    text run_id FK
+    text principal
+    text lineage_kind "one kind per run, e.g. console or bundle"
+    text lineage_ref "null for a direct owner"
+  }
+  run_control_outcomes {
+    integer engine_request_id PK, FK
+    text run_id FK
+    text operation "pause, resume, cancel"
+    integer achieved_state "no new event was needed"
+    integer quiesced
+  }
+  bundle_run_admissions {
+    text run_id PK, FK
+    text bundle_id FK
+    text principal "equals the request scope"
+    integer engine_request_id FK
+  }
+  interactions {
+    text id PK
+    text run_id FK "at most one pending per run"
+    text command_key "unique per run"
+    text activity_id FK
+    text requester_ref "opaque, e.g. an agent session"
+    text interaction_type "question, approval, choice"
+    text status "pending, answered, expired, cancelled"
+    text response_json
+  }
+```
+
+| Table | Holds | Key invariants |
+|---|---|---|
+| `engine_requests` | One row per operation admitted with an idempotency key ([ADR-0002](adr/0002-engine-owned-request-idempotency.md)) | `(scope, request_key)` unique; a retry replays the recorded outcome; another operation or digest under the same key is a conflict; `running` exists only inside the admitting transaction |
+| `run_owners` | Who may control a run and answer its interactions ([ADR-0003](adr/0003-generic-run-ownership.md)) | One `lineage_kind` per run; unique per `(run, principal, ref)` and per `(run, principal)` without a ref; immutable |
+| `run_control_outcomes` | The first-delivery result of each pause, resume or cancel, so a replay returns it unchanged (Centurion ADR-0018) | Keyed by the request row it answered |
+| `bundle_run_admissions` | Which bundle admitted a run, for whom, under which request | The principal must equal the request's scope (schema trigger) |
+| `interactions` | Questions, approvals and choices a workflow asked, and their answers (Centurion ADR-0019) | `(run_id, command_key)` unique; one pending per run; answered once; an answer releases a `waiting_user` run |
+
+### Who may act on a run
+
+Run control, interaction answers and interaction paging all authorize with
+one predicate over `run_owners`. The request's scope is the principal, and
+its optional `lineage_ref` selects the arm:
+
+```mermaid
+flowchart TD
+  request["Request: principal = request scope, optional lineage_ref"]
+  request --> names{"Names a lineage_ref?"}
+  names -- yes --> with["Match owner rows with<br/>run_id, principal and that exact lineage_ref<br/>(e.g. Centurion's console arm)"]
+  names -- no --> without["Match owner rows with<br/>run_id, principal and no lineage_ref<br/>(e.g. a bundle admission)"]
+  with --> found{"A row matches?"}
+  without --> found
+  found -- yes --> allow["Authorized"]
+  found -- no --> deny["not_found<br/>(the other arm is never tried)"]
+```
+
+In SQL this is `run_owners.lineage_ref IS ?`: binding NULL matches only rows
+without a ref, binding a ref matches only that ref.
+
+## State machines
+
+### Runs
+
+`workflow_repository::transition_run` refuses any other edge; run control,
+activity results and interaction answers move runs along the same edges.
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending: create_run
+  pending --> runnable
+  pending --> cancelled
+  runnable --> running
+  runnable --> paused
+  runnable --> cancelled
+  running --> waiting_activity
+  running --> waiting_retry
+  running --> waiting_user
+  running --> paused
+  running --> suspended
+  running --> completed
+  running --> failed
+  running --> cancelled
+  running --> nondeterministic: replay diverged
+  waiting_activity --> runnable: activity result
+  waiting_activity --> paused
+  waiting_activity --> suspended
+  waiting_activity --> failed
+  waiting_activity --> cancelled
+  waiting_retry --> runnable
+  waiting_retry --> paused
+  waiting_retry --> cancelled
+  waiting_user --> runnable: interaction answered
+  waiting_user --> paused
+  waiting_user --> cancelled
+  paused --> runnable: resume
+  paused --> cancelled
+  suspended --> runnable: recovery
+  suspended --> failed
+  suspended --> cancelled
+  completed --> [*]
+  failed --> [*]
+  cancelled --> [*]
+  nondeterministic --> [*]
+```
+
+Durable operator intent (`control_intent`: pause or cancel) is held apart
+from the status, with its own generations, so a pause can be requested while
+a run is mid-evaluation and applied at the next safe point.
+
+### Activities
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending: schedule
+  pending --> running: claim (new lease generation)
+  running --> completed: complete
+  running --> failed: non-retryable failure
+  running --> waiting_retry: retryable failure, safe effect
+  running --> reconciliation_required: unresolved failure, unsafe effect
+  running --> pending: lease expired, safe to repeat
+  running --> reconciliation_required: lease expired, unsafe to repeat
+  waiting_retry --> pending: retry timer fires
+  reconciliation_required --> completed: reconciled outcome accepted
+  pending --> cancelled
+  running --> cancelled
+  waiting_retry --> cancelled
+  completed --> [*]
+  failed --> [*]
+  cancelled --> [*]
+```
+
+The schema also allows `waiting_user` and `abandoned` for an activity; the
+store does not enter them today.
+
+### Attempts, timers and reservations
+
+```mermaid
+stateDiagram-v2
+  state "Attempt" as attempt {
+    [*] --> a_running
+    a_running --> a_completed
+    a_running --> a_failed
+    a_running --> a_cancelled
+    a_running --> a_abandoned: lease expired
+  }
+  state "Retry timer" as timer {
+    [*] --> t_pending
+    t_pending --> t_fired
+    t_pending --> t_cancelled
+  }
+  state "Resource reservation" as reservation {
+    [*] --> r_reserved
+    r_reserved --> r_settled: usage known
+    r_reserved --> r_uncertain: usage unknown
+    r_uncertain --> r_settled: reconciled
+  }
+```
+
+(The `a_`, `t_` and `r_` prefixes only keep the diagram's state names apart;
+the stored values are the plain names.)
+
+### Interactions, bundles and requests
+
+```mermaid
+stateDiagram-v2
+  state "Interaction" as interaction {
+    [*] --> i_pending: admit
+    i_pending --> i_answered: answer (releases the run)
+    i_pending --> i_expired: deadline passed
+    i_pending --> i_cancelled: run cancelled
+  }
+  state "Bundle version" as bundle {
+    [*] --> b_installed: install
+    b_installed --> b_published: publish
+    b_published --> b_installed: another version published
+    b_installed --> b_retired: retire, uninstall
+    b_published --> b_retired: retire, uninstall
+  }
+  state "Engine request" as request {
+    [*] --> q_running: admit (inside the transaction)
+    q_running --> q_completed
+    q_running --> q_failed: recorded refusal
+  }
+```
+
+## Consumers
+
+A consumer's own tables live in the same file and may reference engine
+tables; engine tables never reference consumer tables
+([ADR-0005](adr/0005-engine-schema-ownership-and-sqlite-layer.md)). For
+example, Centurion's console links a run and records its owner in the same
+transaction:
+
+```mermaid
+erDiagram
+  workflow_runs ||--o{ console_run_links : "consumer table references"
+  workflow_runs ||--o{ run_owners : "engine table"
+  console_run_links {
+    text run_id FK "Centurion's table"
+    text console_session_id
+  }
+  run_owners {
+    text run_id FK
+    text lineage_kind "console"
+    text lineage_ref "the console session"
+  }
+```
