@@ -18,6 +18,21 @@ namespace centurion::engine::store::detail {
 
 using namespace centurion::engine::store::sqlite;
 
+// One run of a controlled tree, with its depth from the controlled root.
+struct control_tree_entry {
+  workflow_run run;
+  std::size_t  depth;
+};
+
+// The admission decision for one engine request (ADR-0002): a new running row,
+// or a replay of a recorded outcome.
+struct engine_request_admission {
+  std::optional<std::string> replay_ref;
+  std::optional<std::string> replay_kind;
+  std::optional<error>       replay_failure;
+  std::int64_t               row_id{};
+};
+
 // One engine_requests row, as a replay reads it (ADR-0002).
 struct recorded_request {
   std::int64_t               id;
@@ -76,7 +91,56 @@ auto validate_admission_snapshots(sqlite3* connection, std::string_view policy_s
 auto validate_canonical_json_value(sqlite3* connection, std::string_view value, std::size_t maximum_bytes, std::string_view field)
     -> std::expected<void, error>;
 
+auto control_intent_name(run_control_intent intent) noexcept -> std::string_view;
+auto interaction_type_name(interaction_type value) noexcept -> std::string_view;
+auto parse_interaction_type(std::string_view value) -> std::expected<interaction_type, error>;
+auto interaction_status_name(interaction_status value) noexcept -> std::string_view;
+auto parse_interaction_status(std::string_view value) -> std::expected<interaction_status, error>;
+auto read_interaction_row(sqlite3_stmt* row) -> std::expected<interaction, error>;
+auto find_interaction(sqlite3* connection, std::string_view id) -> std::expected<std::optional<interaction>, error>;
+auto json_string_literal(std::string_view value) -> std::string;
+auto control_operation_name(run_control_operation operation) noexcept -> std::string_view;
+auto load_control_tree(sqlite3* connection, std::string_view root_id) -> std::expected<std::vector<control_tree_entry>, error>;
+auto store_control_outcome(sqlite3* connection, std::int64_t ledger_id, run_control_operation operation,
+                           const run_control_result& result) -> std::expected<void, error>;
+auto replay_control_outcome(database&, sqlite3* connection, std::int64_t ledger_id) -> std::expected<run_control_result, error>;
+auto validate_interaction_spec(sqlite3* connection, const interaction& value) -> std::expected<void, error>;
+auto insert_interaction(sqlite3* connection, const interaction& value) -> std::expected<void, error>;
+auto interaction_event_payload(const interaction& value, std::string_view event_type) -> std::string;
+auto append_interaction_event(sqlite3* connection, const interaction& value, std::string_view event_id,
+                              std::string_view event_type, std::string_view correlation_id, timestamp created_at,
+                              std::uint64_t sequence) -> std::expected<void, error>;
+auto same_interaction_command(const interaction& left, const interaction& right) noexcept -> bool;
+auto validate_interaction_answer(sqlite3* connection, const interaction& value, std::string_view response_json,
+                                 std::string_view response_sha256) -> std::expected<void, error>;
+constexpr auto admission_state_name(bundle_admission_state state) noexcept -> std::string_view;
+auto           parse_admission_state(std::string_view value) -> std::expected<bundle_admission_state, error>;
+constexpr auto is_lowercase_sha256(std::string_view value) noexcept -> bool;
+auto           canonical_principals_json(std::vector<std::string> principals) -> std::string;
+auto           read_principals(sqlite3* connection, std::string_view canonical) -> std::expected<std::vector<std::string>, error>;
+auto           read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<workflow_bundle, error>;
+auto read_definition_by_id(sqlite3* connection, std::string_view id) -> std::expected<std::optional<workflow_definition>, error>;
+auto read_definition_by_name(sqlite3* connection, std::string_view name, std::int64_t version)
+    -> std::expected<std::optional<workflow_definition>, error>;
+auto insert_bundle_definition(sqlite3* connection, const workflow_definition& definition, std::int64_t version)
+    -> std::expected<void, error>;
+auto read_bundle_by_selector(sqlite3* connection, std::string_view name, std::int64_t version)
+    -> std::expected<std::optional<workflow_bundle>, error>;
+auto read_admission_state(sqlite3* connection, std::string_view id)
+    -> std::expected<std::optional<bundle_admission_state>, error>;
+auto write_admission_state(sqlite3* connection, std::string_view id, bundle_admission_state state, timestamp updated_at)
+    -> std::expected<int, error>;
 auto valid_request_identity(const request_identity& identity) -> bool;
+auto admit_engine_request(sqlite3* connection, const request_identity& identity, std::string_view operation, timestamp created_at,
+                          bool preserve_failure_type = false, bool defer_replay_failure = false)
+    -> std::expected<engine_request_admission, error>;
+auto complete_engine_request(sqlite3* connection, std::int64_t row_id, std::string_view outcome_ref,
+                             std::optional<std::string_view> outcome_kind, timestamp completed_at) -> std::expected<void, error>;
+auto fail_engine_request(sqlite3* connection, std::int64_t row_id, const request_failure& failure, timestamp completed_at)
+    -> std::expected<void, error>;
+auto authorized_control_target(sqlite3* connection, const run_control_request& request) -> std::expected<bool, error>;
+auto authorized_interaction(sqlite3* connection, std::string_view principal, const std::optional<std::string>& lineage_ref,
+                            std::string_view interaction_id) -> std::expected<std::optional<interaction>, error>;
 auto same_definition_content(const workflow_definition& left, const workflow_definition& right) -> bool;
 auto find_request(sqlite3* connection, const request_identity& identity) -> std::expected<std::optional<recorded_request>, error>;
 auto record_completed_request(sqlite3* connection, const request_identity& identity, std::string_view operation,
@@ -1178,6 +1242,1037 @@ auto record_failed_request(sqlite3* connection, const request_identity& identity
     return std::unexpected(error(error_code::invalid_data, "a recorded refusal needs a stable code and a message"));
   }
   return insert_request(connection, identity, operation, "failed", std::nullopt, std::pair{code, message}, at);
+}
+
+// ---------------------------------------------------------------------------
+// run control, interactions and bundles (P2c)
+
+constexpr std::string_view interaction_columns =
+    "id, run_id, command_key, activity_id, requester_ref, interaction_version, interaction_type, status, prompt, "
+    "options_json, spec_json, spec_sha256, response_json, response_sha256, requested_event_sequence, "
+    "terminal_event_sequence, requested_at, resolved_at, expires_at";
+
+// ---------------------------------------------------------------------------
+// Immutable host-installed workflow bundles and non-console run admission
+// (ADR-0047, migration 0026).
+// ---------------------------------------------------------------------------
+
+constexpr std::string_view bundle_columns =
+    "id, bundle_name, bundle_version, qualified_name, definition_id, "
+    "input_contract_json, input_contract_sha256, authorized_principals_json, installed_at";
+
+/** The same projection qualified for a join, where `bundle_name` and `bundle_version` are otherwise ambiguous. */
+constexpr std::string_view qualified_bundle_columns =
+    "workflow_bundles.id, workflow_bundles.bundle_name, workflow_bundles.bundle_version, workflow_bundles.qualified_name, "
+    "workflow_bundles.definition_id, workflow_bundles.input_contract_json, workflow_bundles.input_contract_sha256, "
+    "workflow_bundles.authorized_principals_json, workflow_bundles.installed_at";
+
+/** The durable spelling of one admission lifecycle state, which is the only vocabulary the schema check admits. */
+
+auto control_intent_name(run_control_intent intent) noexcept -> std::string_view {
+  return intent == run_control_intent::pause ? "pause" : "cancel";
+}
+
+auto interaction_type_name(interaction_type value) noexcept -> std::string_view {
+  switch (value) {
+  case interaction_type::question:
+    return "question";
+  case interaction_type::approval:
+    return "approval";
+  case interaction_type::choice:
+    return "choice";
+  }
+  std::unreachable();
+}
+
+auto parse_interaction_type(std::string_view value) -> std::expected<interaction_type, error> {
+  if (value == "question")
+    return interaction_type::question;
+  if (value == "approval")
+    return interaction_type::approval;
+  if (value == "choice")
+    return interaction_type::choice;
+  return std::unexpected(error(error_code::sqlite, "interaction type is invalid"));
+}
+
+auto interaction_status_name(interaction_status value) noexcept -> std::string_view {
+  switch (value) {
+  case interaction_status::pending:
+    return "pending";
+  case interaction_status::answered:
+    return "answered";
+  case interaction_status::expired:
+    return "expired";
+  case interaction_status::cancelled:
+    return "cancelled";
+  }
+  std::unreachable();
+}
+
+auto parse_interaction_status(std::string_view value) -> std::expected<interaction_status, error> {
+  if (value == "pending")
+    return interaction_status::pending;
+  if (value == "answered")
+    return interaction_status::answered;
+  if (value == "expired")
+    return interaction_status::expired;
+  if (value == "cancelled")
+    return interaction_status::cancelled;
+  return std::unexpected(error(error_code::sqlite, "interaction status is invalid"));
+}
+
+auto read_interaction_row(sqlite3_stmt* row) -> std::expected<interaction, error> {
+  auto id          = required_text(row, 0, "interactions.id");
+  auto run_id      = required_text(row, 1, "interactions.run_id");
+  auto command_key = required_text(row, 2, "interactions.command_key");
+  auto type_text   = required_text(row, 6, "interactions.interaction_type");
+  auto status_text = required_text(row, 7, "interactions.status");
+  auto prompt      = required_text(row, 8, "interactions.prompt");
+  auto spec_json   = required_text(row, 10, "interactions.spec_json");
+  auto spec_hash   = required_text(row, 11, "interactions.spec_sha256");
+  if (!id || !run_id || !command_key || !type_text || !status_text || !prompt || !spec_json || !spec_hash)
+    return std::unexpected(error(error_code::sqlite, "interaction row is malformed"));
+  auto type   = parse_interaction_type(*type_text);
+  auto status = parse_interaction_status(*status_text);
+  if (!type || !status)
+    return std::unexpected(error(error_code::sqlite, "interaction row has invalid enum state"));
+  const auto terminal_sequence = sqlite3_column_type(row, 15) == SQLITE_NULL
+                                     ? std::optional<std::uint64_t>{}
+                                     : std::optional<std::uint64_t>{static_cast<std::uint64_t>(sqlite3_column_int64(row, 15))};
+  const auto resolved_at       = sqlite3_column_type(row, 17) == SQLITE_NULL
+                                     ? std::optional<timestamp>{}
+                                     : std::optional<timestamp>{from_milliseconds(sqlite3_column_int64(row, 17))};
+  const auto expires_at        = sqlite3_column_type(row, 18) == SQLITE_NULL
+                                     ? std::optional<timestamp>{}
+                                     : std::optional<timestamp>{from_milliseconds(sqlite3_column_int64(row, 18))};
+  return interaction{.id_                       = std::move(*id),
+                     .run_id_                   = std::move(*run_id),
+                     .command_key_              = std::move(*command_key),
+                     .activity_id_              = optional_text(row, 3),
+                     .requester_ref_            = optional_text(row, 4),
+                     .interaction_version_      = static_cast<std::uint64_t>(sqlite3_column_int64(row, 5)),
+                     .type_                     = *type,
+                     .status_                   = *status,
+                     .prompt_                   = std::move(*prompt),
+                     .options_json_             = optional_text(row, 9),
+                     .spec_json_                = std::move(*spec_json),
+                     .spec_sha256_              = std::move(*spec_hash),
+                     .response_json_            = optional_text(row, 12),
+                     .response_sha256_          = optional_text(row, 13),
+                     .requested_event_sequence_ = static_cast<std::uint64_t>(sqlite3_column_int64(row, 14)),
+                     .terminal_event_sequence_  = terminal_sequence,
+                     .requested_at_             = from_milliseconds(sqlite3_column_int64(row, 16)),
+                     .resolved_at_              = resolved_at,
+                     .expires_at_               = expires_at};
+}
+
+auto find_interaction(sqlite3* connection, std::string_view id) -> std::expected<std::optional<interaction>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, std::format("SELECT {} FROM interactions WHERE id = ?1", interaction_columns));
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind interaction id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::optional<interaction>{};
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read interaction"));
+  auto value = read_interaction_row(query.get());
+  if (!value)
+    return std::unexpected(std::move(value.error()));
+  return std::optional<interaction>{std::move(*value)};
+}
+
+auto json_string_literal(std::string_view value) -> std::string {
+  constexpr std::array digits{'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
+  std::string          result;
+  result.reserve(value.size() + 2U);
+  result.push_back('"');
+  for (const auto character : value) {
+    const auto byte = static_cast<unsigned char>(character);
+    switch (character) {
+    case '"':
+      result += "\\\"";
+      break;
+    case '\\':
+      result += "\\\\";
+      break;
+    case '\b':
+      result += "\\b";
+      break;
+    case '\f':
+      result += "\\f";
+      break;
+    case '\n':
+      result += "\\n";
+      break;
+    case '\r':
+      result += "\\r";
+      break;
+    case '\t':
+      result += "\\t";
+      break;
+    default:
+      if (byte < 0x20U) {
+        result += "\\u00";
+        result.push_back(digits[byte >> 4U]);
+        result.push_back(digits[byte & 0x0fU]);
+      } else {
+        result.push_back(character);
+      }
+    }
+  }
+  result.push_back('"');
+  return result;
+}
+
+auto control_operation_name(run_control_operation operation) noexcept -> std::string_view {
+  switch (operation) {
+  case run_control_operation::pause:
+    return "pause";
+  case run_control_operation::resume:
+    return "resume";
+  case run_control_operation::cancel:
+    return "cancel";
+  }
+  std::unreachable();
+}
+
+auto load_control_tree(sqlite3* connection, std::string_view root_id) -> std::expected<std::vector<control_tree_entry>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+WITH RECURSIVE tree(id, depth) AS (
+  SELECT id, 0 FROM workflow_runs WHERE id = ?1
+  UNION ALL
+  SELECT child.id, tree.depth + 1
+  FROM workflow_runs AS child
+  INNER JOIN tree ON child.parent_run_id = tree.id
+)
+SELECT run.id, run.definition_id, run.parent_run_id, run.root_run_id,
+       run.continued_from_run_id, run.history_generation,
+       run.parent_command_key, run.status, run.input_json, run.result_json,
+       run.error_json, run.policy_snapshot_json, run.budget_snapshot_json,
+       run.auto_resume, run.control_intent, run.control_generation,
+       run.control_origin_run_id, run.control_requested_at,
+       run.cancellation_generation, run.replay_count, run.resume_count,
+       run.last_event_sequence, run.started_at, run.suspended_at,
+       run.completed_at, run.created_at, run.updated_at, tree.depth
+FROM tree
+INNER JOIN workflow_runs AS run ON run.id = tree.id
+ORDER BY tree.depth, run.id
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, root_id, "bind controlled tree root"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  std::vector<control_tree_entry> result;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE)
+      return result;
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "read controlled workflow tree"));
+    auto run = read_run_row(query.get());
+    if (!run)
+      return std::unexpected(std::move(run.error()));
+    result.push_back({.run = std::move(*run), .depth = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 27))});
+  }
+}
+
+auto store_control_outcome(sqlite3* connection, std::int64_t ledger_id, run_control_operation operation,
+                           const run_control_result& result) -> std::expected<void, error> {
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO run_control_outcomes (
+    engine_request_id, run_id, operation, definition_id, parent_run_id,
+    root_run_id, continued_from_run_id, history_generation, parent_command_key,
+    run_status, input_json, result_json, error_json, policy_snapshot_json,
+    budget_snapshot_json, auto_resume, control_intent, control_generation,
+    control_origin_run_id, control_requested_at, cancellation_generation,
+    replay_count, resume_count, event_sequence, started_at, suspended_at,
+    completed_at, created_at, updated_at, achieved_state, quiesced
+) VALUES (
+    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+    ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26,
+    ?27, ?28, ?29, ?30, ?31
+)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (sqlite3_bind_int64(insert.get(), 1, ledger_id) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind control outcome ledger"));
+  const std::array values{
+      std::tuple{2, std::string_view(result.run_.id_), std::string_view("bind control outcome run")},
+      std::tuple{3, control_operation_name(operation), std::string_view("bind control outcome operation")},
+      std::tuple{4, std::string_view(result.run_.definition_id_), std::string_view("bind control outcome definition")},
+      std::tuple{6, std::string_view(result.run_.root_run_id_), std::string_view("bind control outcome root")},
+      std::tuple{10, status_name(result.run_.status_), std::string_view("bind control outcome status")},
+      std::tuple{11, std::string_view(result.run_.input_json_), std::string_view("bind control outcome input")},
+      std::tuple{14, std::string_view(result.run_.policy_snapshot_json_), std::string_view("bind control outcome policy")},
+      std::tuple{15, std::string_view(result.run_.budget_snapshot_json_), std::string_view("bind control outcome budget")},
+  };
+  for (const auto& [index, value, context] : values)
+    if (auto bound = bind_text(connection, insert.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  const auto       intent = result.intent_ ? std::optional<std::string>{control_intent_name(*result.intent_)} : std::nullopt;
+  const std::array optional_values{
+      std::tuple{5, result.run_.parent_run_id_, std::string_view("bind control outcome parent")},
+      std::tuple{7, result.run_.continued_from_run_id_, std::string_view("bind control outcome continuation")},
+      std::tuple{9, result.run_.parent_command_key_, std::string_view("bind control outcome parent command")},
+      std::tuple{12, result.run_.result_json_, std::string_view("bind control outcome result")},
+      std::tuple{13, result.run_.error_json_, std::string_view("bind control outcome error")},
+      std::tuple{17, intent, std::string_view("bind control outcome intent")},
+      std::tuple{19, result.run_.control_origin_run_id_, std::string_view("bind control outcome origin")},
+  };
+  for (const auto& [index, value, context] : optional_values)
+    if (auto bound = bind_optional_text(connection, insert.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  const std::array optional_timestamps{
+      std::tuple{20, result.run_.control_requested_at_, std::string_view("bind control outcome requested time")},
+      std::tuple{25, result.run_.started_at_, std::string_view("bind control outcome started time")},
+      std::tuple{26, result.run_.suspended_at_, std::string_view("bind control outcome suspended time")},
+      std::tuple{27, result.run_.completed_at_, std::string_view("bind control outcome completed time")},
+  };
+  for (const auto& [index, value, context] : optional_timestamps)
+    if (auto bound = bind_optional_timestamp(connection, insert.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  const std::array integers{
+      std::tuple{8, result.run_.history_generation_, std::string_view("control outcome history generation")},
+      std::tuple{18, result.control_generation_, std::string_view("control outcome generation")},
+      std::tuple{21, result.cancellation_generation_, std::string_view("control outcome cancellation generation")},
+      std::tuple{22, result.run_.replay_count_, std::string_view("control outcome replay count")},
+      std::tuple{23, result.run_.resume_count_, std::string_view("control outcome resume count")},
+      std::tuple{24, result.run_.last_event_sequence_, std::string_view("control outcome sequence")},
+  };
+  for (const auto& [index, value, context] : integers) {
+    auto converted = sqlite_integer(value, context);
+    if (!converted)
+      return std::unexpected(std::move(converted.error()));
+    if (sqlite3_bind_int64(insert.get(), index, *converted) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, context));
+  }
+  if (sqlite3_bind_int(insert.get(), 16, result.run_.auto_resume_ ? 1 : 0) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 28, to_milliseconds(result.run_.created_at_)) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 29, to_milliseconds(result.run_.updated_at_)) != SQLITE_OK ||
+      sqlite3_bind_int(insert.get(), 30, result.achieved_state_ ? 1 : 0) != SQLITE_OK ||
+      sqlite3_bind_int(insert.get(), 31, result.quiesced_ ? 1 : 0) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind control outcome values"));
+  if (sqlite3_step(insert.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert durable control outcome"));
+  return {};
+}
+
+auto replay_control_outcome(database&, sqlite3* connection, std::int64_t ledger_id) -> std::expected<run_control_result, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT run_id, definition_id, parent_run_id, root_run_id, continued_from_run_id,
+       history_generation, parent_command_key, run_status, input_json, result_json,
+       error_json, policy_snapshot_json, budget_snapshot_json, auto_resume,
+       control_intent, control_generation, control_origin_run_id,
+       control_requested_at, cancellation_generation, replay_count, resume_count,
+       event_sequence, started_at, suspended_at, completed_at, created_at, updated_at,
+       achieved_state, quiesced
+FROM run_control_outcomes
+WHERE engine_request_id = ?1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (sqlite3_bind_int64(query.get(), 1, ledger_id) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind replayed control ledger"));
+  if (sqlite3_step(query.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::sqlite, "durable control outcome is missing"));
+  auto snapshot = read_run_row(query.get());
+  if (!snapshot)
+    return std::unexpected(std::move(snapshot.error()));
+  const auto intent = snapshot->control_intent_;
+  return run_control_result{.run_                     = std::move(*snapshot),
+                            .intent_                  = intent,
+                            .control_generation_      = static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 15)),
+                            .cancellation_generation_ = static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 18)),
+                            .replayed_                = true,
+                            .achieved_state_          = sqlite3_column_int(query.get(), 27) != 0,
+                            .quiesced_                = sqlite3_column_int(query.get(), 28) != 0};
+}
+
+auto validate_interaction_spec(sqlite3* connection, const interaction& value) -> std::expected<void, error> {
+  if (value.interaction_version_ != 1U || value.status_ != interaction_status::pending || value.command_key_.empty() ||
+      value.command_key_.size() > 256U || value.prompt_.empty() || value.prompt_.size() > 16U * 1024U ||
+      value.spec_json_.empty() || value.spec_json_.size() > 64U * 1024U || !valid_utf8(value.command_key_) ||
+      !valid_utf8(value.prompt_) || !valid_utf8(value.spec_json_) || value.spec_sha256_ != crypto::sha256_hex(value.spec_json_) ||
+      value.response_json_ || value.response_sha256_ || value.terminal_event_sequence_ || value.resolved_at_) {
+    return std::unexpected(error(error_code::invalid_data, "interaction specification is invalid or exceeds its bounds"));
+  }
+  if ((value.type_ == interaction_type::choice) != value.options_json_.has_value())
+    return std::unexpected(error(error_code::invalid_data, "interaction options do not match its type"));
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT json_extract(?1, '$.version'), json_extract(?1, '$.type'),
+       json_extract(?1, '$.prompt'), json_type(?1, '$.options'),
+       json_extract(?1, '$.options'), json_type(?1, '$.expires_at'),
+       json_extract(?1, '$.expires_at'),
+       (SELECT count(*) FROM json_each(?1)),
+       (SELECT count(*) FROM json_each(?1)
+        WHERE key NOT IN ('version', 'type', 'prompt', 'options', 'expires_at')),
+       (SELECT count(*) FROM json_each(?1) WHERE key = 'options'),
+       (SELECT count(*) FROM json_each(?1) WHERE key = 'expires_at')
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, value.spec_json_, "bind interaction specification"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(query.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::invalid_data, "interaction specification must be a JSON object"));
+  auto type   = required_text(query.get(), 1, "interaction specification type");
+  auto prompt = required_text(query.get(), 2, "interaction specification prompt");
+  if (!type || !prompt || sqlite3_column_int64(query.get(), 0) != 1 || *type != interaction_type_name(value.type_) ||
+      *prompt != value.prompt_ || sqlite3_column_int64(query.get(), 8) != 0)
+    return std::unexpected(error(error_code::invalid_data, "interaction specification fields are invalid"));
+  const auto options_count = sqlite3_column_int64(query.get(), 9);
+  if (value.options_json_) {
+    auto extracted = required_text(query.get(), 4, "interaction specification options");
+    if (!extracted || optional_text(query.get(), 3) != "array" || options_count != 1 || *extracted != *value.options_json_)
+      return std::unexpected(error(error_code::invalid_data, "interaction choice options are invalid"));
+    statement choices;
+    if (auto prepared = choices.prepare(connection, R"sql(
+SELECT count(*), count(DISTINCT value),
+       count(*) FILTER (WHERE type <> 'text' OR length(cast(value AS blob)) NOT BETWEEN 1 AND 1024)
+FROM json_each(?1)
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, choices.get(), 1, *value.options_json_, "bind interaction choices"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(choices.get()) != SQLITE_ROW || sqlite3_column_int64(choices.get(), 0) < 1 ||
+        sqlite3_column_int64(choices.get(), 0) > 64 ||
+        sqlite3_column_int64(choices.get(), 0) != sqlite3_column_int64(choices.get(), 1) ||
+        sqlite3_column_int64(choices.get(), 2) != 0)
+      return std::unexpected(error(error_code::invalid_data, "interaction choices are invalid or exceed their bounds"));
+  } else if (options_count != 0) {
+    return std::unexpected(error(error_code::invalid_data, "interaction options must be absent"));
+  }
+  const auto expiry_count = sqlite3_column_int64(query.get(), 10);
+  if (value.expires_at_) {
+    if (expiry_count != 1 || optional_text(query.get(), 5) != "integer" ||
+        sqlite3_column_int64(query.get(), 6) != to_milliseconds(*value.expires_at_))
+      return std::unexpected(error(error_code::invalid_data, "interaction expiry is invalid"));
+  } else if (expiry_count != 0) {
+    return std::unexpected(error(error_code::invalid_data, "interaction expiry must be absent"));
+  }
+  const auto expected_fields = 3 + (value.options_json_ ? 1 : 0) + (value.expires_at_ ? 1 : 0);
+  if (sqlite3_column_int64(query.get(), 7) != expected_fields)
+    return std::unexpected(error(error_code::invalid_data, "interaction specification has unexpected fields"));
+  return {};
+}
+
+auto insert_interaction(sqlite3* connection, const interaction& value) -> std::expected<void, error> {
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO interactions (
+    id, run_id, command_key, activity_id, requester_ref, interaction_version,
+    interaction_type, status, prompt, options_json, spec_json, spec_sha256,
+    response_json, response_sha256, requested_event_sequence,
+    terminal_event_sequence, requested_at, resolved_at, expires_at
+) VALUES (
+    ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10, ?11,
+    NULL, NULL, ?12, NULL, ?13, NULL, ?14
+)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const std::array text_values{
+      std::tuple{1, std::string_view(value.id_), std::string_view("bind interaction id")},
+      std::tuple{2, std::string_view(value.run_id_), std::string_view("bind interaction run")},
+      std::tuple{3, std::string_view(value.command_key_), std::string_view("bind interaction command")},
+      std::tuple{7, interaction_type_name(value.type_), std::string_view("bind interaction type")},
+      std::tuple{8, std::string_view(value.prompt_), std::string_view("bind interaction prompt")},
+      std::tuple{10, std::string_view(value.spec_json_), std::string_view("bind interaction specification")},
+      std::tuple{11, std::string_view(value.spec_sha256_), std::string_view("bind interaction specification hash")},
+  };
+  for (const auto& [index, text, context] : text_values)
+    if (auto bound = bind_text(connection, insert.get(), index, text, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  for (const auto& [index, text, context] : std::array{
+           std::tuple{4, value.activity_id_, std::string_view("bind interaction activity")},
+           std::tuple{5, value.requester_ref_, std::string_view("bind interaction requester")},
+           std::tuple{9, value.options_json_, std::string_view("bind interaction options")},
+       })
+    if (auto bound = bind_optional_text(connection, insert.get(), index, text, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  const auto version  = sqlite_integer(value.interaction_version_, "interaction version");
+  const auto sequence = sqlite_integer(value.requested_event_sequence_, "interaction requested sequence");
+  if (!version || !sequence)
+    return std::unexpected(error(error_code::invalid_data, "interaction integer exceeds SQLite range"));
+  if (sqlite3_bind_int64(insert.get(), 6, *version) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 12, *sequence) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 13, to_milliseconds(value.requested_at_)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind interaction values"));
+  if (value.expires_at_) {
+    if (sqlite3_bind_int64(insert.get(), 14, to_milliseconds(*value.expires_at_)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind interaction expiry"));
+  } else if (sqlite3_bind_null(insert.get(), 14) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind null interaction expiry"));
+  }
+  if (sqlite3_step(insert.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert interaction"));
+  return {};
+}
+
+auto interaction_event_payload(const interaction& value, std::string_view event_type) -> std::string {
+  const auto response = value.response_sha256_ ? std::format("\"{}\"", *value.response_sha256_) : "null";
+  const auto expiry   = value.expires_at_ ? std::to_string(to_milliseconds(*value.expires_at_)) : "null";
+  return std::format(
+      R"json({{"event_type":"{}","expires_at":{},"interaction_id":"{}","interaction_type":"{}","response_sha256":{},"schema_version":1,"spec_sha256":"{}"}})json",
+      event_type, expiry, value.id_, interaction_type_name(value.type_), response, value.spec_sha256_);
+}
+
+auto append_interaction_event(sqlite3* connection, const interaction& value, std::string_view event_id,
+                              std::string_view event_type, std::string_view correlation_id, timestamp created_at,
+                              std::uint64_t sequence) -> std::expected<void, error> {
+  return insert_event(connection, {.id_                 = std::string(event_id),
+                                   .run_id_             = value.run_id_,
+                                   .sequence_           = sequence,
+                                   .event_type_         = std::string(event_type),
+                                   .command_key_        = value.command_key_,
+                                   .activity_id_        = value.activity_id_,
+                                   .interaction_id_     = value.id_,
+                                   .causation_event_id_ = std::nullopt,
+                                   .correlation_id_     = std::string(correlation_id),
+                                   .payload_json_       = interaction_event_payload(value, event_type),
+                                   .created_at_         = created_at});
+}
+
+auto same_interaction_command(const interaction& left, const interaction& right) noexcept -> bool {
+  return left.run_id_ == right.run_id_ && left.command_key_ == right.command_key_ && left.activity_id_ == right.activity_id_ &&
+         left.requester_ref_ == right.requester_ref_ && left.interaction_version_ == right.interaction_version_ &&
+         left.type_ == right.type_ && left.prompt_ == right.prompt_ && left.options_json_ == right.options_json_ &&
+         left.spec_json_ == right.spec_json_ && left.spec_sha256_ == right.spec_sha256_ &&
+         left.requested_event_sequence_ == right.requested_event_sequence_ && left.expires_at_ == right.expires_at_;
+}
+
+auto validate_interaction_answer(sqlite3* connection, const interaction& value, std::string_view response_json,
+                                 std::string_view response_sha256) -> std::expected<void, error> {
+  if (response_json.empty() || response_json.size() > 16U * 1024U || !valid_utf8(response_json) ||
+      response_sha256 != crypto::sha256_hex(response_json))
+    return std::unexpected(error(error_code::invalid_data, "interaction answer is invalid or exceeds its bounds"));
+  statement query;
+  if (auto prepared = query.prepare(connection, "SELECT json_type(?1), json_extract(?1, '$')"); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, response_json, "bind interaction answer"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(query.get()) != SQLITE_ROW || optional_text(query.get(), 0) != "text")
+    return std::unexpected(error(error_code::invalid_data, "interaction answer must be a JSON string"));
+  auto decoded = required_text(query.get(), 1, "decoded interaction answer");
+  if (!decoded || decoded->empty() || decoded->size() > 16U * 1024U || !valid_utf8(*decoded))
+    return std::unexpected(error(error_code::invalid_data, "interaction answer text is invalid or exceeds its bounds"));
+  if (value.type_ == interaction_type::approval && *decoded != "approve" && *decoded != "reject")
+    return std::unexpected(error(error_code::invalid_data, "interaction approval answer is invalid"));
+  if (value.type_ == interaction_type::choice) {
+    statement choice;
+    if (auto prepared = choice.prepare(connection, "SELECT 1 FROM json_each(?1) WHERE type = 'text' AND value = ?2 LIMIT 1");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, choice.get(), 1, *value.options_json_, "bind answer choices"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, choice.get(), 2, *decoded, "bind decoded choice"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(choice.get()) != SQLITE_ROW)
+      return std::unexpected(error(error_code::invalid_data, "interaction choice answer is invalid"));
+  }
+  return {};
+}
+
+/** The durable spelling of one admission lifecycle state, which is the only vocabulary the schema check admits. */
+constexpr auto admission_state_name(bundle_admission_state state) noexcept -> std::string_view {
+  switch (state) {
+  case bundle_admission_state::installed:
+    return "installed";
+  case bundle_admission_state::published:
+    return "published";
+  case bundle_admission_state::retired:
+    return "retired";
+  }
+  std::unreachable();
+}
+
+auto parse_admission_state(std::string_view value) -> std::expected<bundle_admission_state, error> {
+  if (value == "installed")
+    return bundle_admission_state::installed;
+  if (value == "published")
+    return bundle_admission_state::published;
+  if (value == "retired")
+    return bundle_admission_state::retired;
+  return std::unexpected(error(error_code::sqlite, "workflow bundle lifecycle row carries an unknown admission state"));
+}
+
+constexpr auto is_lowercase_sha256(std::string_view value) noexcept -> bool {
+  return value.size() == 64U && std::ranges::all_of(value, [](char character) {
+           return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');
+         });
+}
+
+/** Canonicalize an authorized-principal set into the sorted, de-duplicated JSON array frozen on the row. */
+auto canonical_principals_json(std::vector<std::string> principals) -> std::string {
+  std::ranges::sort(principals);
+  const auto duplicates = std::ranges::unique(principals);
+  principals.erase(duplicates.begin(), duplicates.end());
+  std::string canonical{"["};
+  for (std::size_t index = 0; index < principals.size(); ++index) {
+    if (index != 0) {
+      canonical.push_back(',');
+    }
+    canonical += json_string_literal(principals[index]);
+  }
+  canonical.push_back(']');
+  return canonical;
+}
+
+/** Read a frozen principal array back through SQLite's own JSON reader rather than a hand-rolled parser. */
+auto read_principals(sqlite3* connection, std::string_view canonical) -> std::expected<std::vector<std::string>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, "SELECT value FROM json_each(?1) ORDER BY key"); !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, canonical, "bind bundle principals"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  std::vector<std::string> principals;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      break;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read bundle authorized principals"));
+    }
+    auto value = required_text(query.get(), 0, "workflow_bundles.authorized_principals_json");
+    if (!value) {
+      return std::unexpected(std::move(value.error()));
+    }
+    principals.push_back(std::move(*value));
+  }
+  return principals;
+}
+
+auto read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<workflow_bundle, error> {
+  auto id             = required_text(row, 0, "workflow_bundles.id");
+  auto name           = required_text(row, 1, "workflow_bundles.bundle_name");
+  auto qualified_name = required_text(row, 3, "workflow_bundles.qualified_name");
+  auto definition_id  = required_text(row, 4, "workflow_bundles.definition_id");
+  auto contract       = required_text(row, 5, "workflow_bundles.input_contract_json");
+  auto digest         = required_text(row, 6, "workflow_bundles.input_contract_sha256");
+  auto principals     = required_text(row, 7, "workflow_bundles.authorized_principals_json");
+  if (!id || !name || !qualified_name || !definition_id || !contract || !digest || !principals) {
+    return std::unexpected(error(error_code::sqlite, "workflow bundle row is malformed"));
+  }
+  auto parsed_principals = read_principals(connection, *principals);
+  if (!parsed_principals) {
+    return std::unexpected(std::move(parsed_principals.error()));
+  }
+  return workflow_bundle{
+      .id_ = std::move(*id),
+      .identity_ =
+          workflow_bundle_identity{
+              .name_                  = std::move(*name),
+              .version_               = static_cast<std::uint64_t>(sqlite3_column_int64(row, 2)),
+              .input_contract_json_   = std::move(*contract),
+              .input_contract_sha256_ = std::move(*digest),
+              .authorized_principals_ = std::move(*parsed_principals),
+          },
+      .qualified_name_ = std::move(*qualified_name),
+      .definition_id_  = std::move(*definition_id),
+      .installed_at_   = from_milliseconds(sqlite3_column_int64(row, 8)),
+  };
+}
+
+auto read_definition_by_id(sqlite3* connection, std::string_view id) -> std::expected<std::optional<workflow_definition>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT id, name, version, source, source_sha256, lua_version, engine_version,
+       capabilities_json, default_policy_json, origin, created_by_session_id, created_at
+FROM workflow_definitions
+WHERE id = ?1
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind bundle definition id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<workflow_definition>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read bundle workflow definition"));
+  }
+  auto record = read_definition_row(query.get());
+  if (!record) {
+    return std::unexpected(std::move(record.error()));
+  }
+  return std::optional<workflow_definition>{std::move(*record)};
+}
+
+auto read_definition_by_name(sqlite3* connection, std::string_view name, std::int64_t version)
+    -> std::expected<std::optional<workflow_definition>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT id, name, version, source, source_sha256, lua_version, engine_version,
+       capabilities_json, default_policy_json, origin, created_by_session_id, created_at
+FROM workflow_definitions
+WHERE name = ?1 AND version = ?2
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, name, "bind bundle definition name"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(query.get(), 2, version) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind bundle definition version"));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<workflow_definition>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read bundle workflow definition"));
+  }
+  auto record = read_definition_row(query.get());
+  if (!record) {
+    return std::unexpected(std::move(record.error()));
+  }
+  return std::optional<workflow_definition>{std::move(*record)};
+}
+
+auto insert_bundle_definition(sqlite3* connection, const workflow_definition& definition, std::int64_t version)
+    -> std::expected<void, error> {
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO workflow_definitions (
+    id, name, version, source, source_sha256, lua_version, engine_version,
+    capabilities_json, default_policy_json, origin, created_by_session_id, created_at
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+)sql");
+      !prepared) {
+    return prepared;
+  }
+  const std::array bindings{
+      std::tuple{1, std::string_view(definition.id_), std::string_view("bind bundle definition id")},
+      std::tuple{2, std::string_view(definition.name_), std::string_view("bind bundle definition name")},
+      std::tuple{4, std::string_view(definition.source_), std::string_view("bind bundle definition source")},
+      std::tuple{5, std::string_view(definition.source_sha256_), std::string_view("bind bundle definition hash")},
+      std::tuple{6, std::string_view(definition.lua_version_), std::string_view("bind bundle definition Lua version")},
+      std::tuple{7, std::string_view(definition.engine_version_), std::string_view("bind bundle definition engine version")},
+      std::tuple{8, std::string_view(definition.capabilities_json_), std::string_view("bind bundle definition capabilities")},
+      std::tuple{9, std::string_view(definition.default_policy_json_), std::string_view("bind bundle definition policy")},
+      std::tuple{10, origin_name(definition.origin_), std::string_view("bind bundle definition origin")},
+  };
+  for (const auto& [index, text, context] : bindings) {
+    if (auto bound = bind_text(connection, insert.get(), index, text, context); !bound) {
+      return bound;
+    }
+  }
+  if (auto bound =
+          bind_optional_text(connection, insert.get(), 11, definition.created_by_session_id_, "bind bundle definition author");
+      !bound) {
+    return bound;
+  }
+  if (sqlite3_bind_int64(insert.get(), 3, version) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 12, to_milliseconds(definition.created_at_)) != SQLITE_OK ||
+      sqlite3_step(insert.get()) != SQLITE_DONE) {
+    return std::unexpected(constraint_error(connection, "insert bundle workflow definition"));
+  }
+  return {};
+}
+
+/** Resolve one installed bundle by its `name`/`version` selector on an already-open connection. */
+auto read_bundle_by_selector(sqlite3* connection, std::string_view name, std::int64_t version)
+    -> std::expected<std::optional<workflow_bundle>, error> {
+  statement query;
+  if (auto prepared =
+          query.prepare(connection, std::format("SELECT {} FROM workflow_bundles WHERE bundle_name = ?1 AND bundle_version = ?2",
+                                                bundle_columns));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, name, "bind bundle selector name"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(query.get(), 2, version) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind bundle selector version"));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<workflow_bundle>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read workflow bundle by selector"));
+  }
+  auto record = read_bundle_row(connection, query.get());
+  if (!record) {
+    return std::unexpected(std::move(record.error()));
+  }
+  return std::optional<workflow_bundle>{std::move(*record)};
+}
+
+/** Read one bundle's mutable lifecycle state on an already-open connection. */
+auto read_admission_state(sqlite3* connection, std::string_view id)
+    -> std::expected<std::optional<bundle_admission_state>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, "SELECT admission_state FROM workflow_bundle_lifecycle WHERE bundle_id = ?1");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind bundle lifecycle id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<bundle_admission_state>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read workflow bundle lifecycle state"));
+  }
+  auto value = required_text(query.get(), 0, "workflow_bundle_lifecycle.admission_state");
+  if (!value) {
+    return std::unexpected(std::move(value.error()));
+  }
+  auto parsed = parse_admission_state(*value);
+  if (!parsed) {
+    return std::unexpected(std::move(parsed.error()));
+  }
+  return std::optional<bundle_admission_state>{*parsed};
+}
+
+/** Move one bundle's lifecycle row to @p state, reporting how many rows the update actually changed. */
+auto write_admission_state(sqlite3* connection, std::string_view id, bundle_admission_state state, timestamp updated_at)
+    -> std::expected<int, error> {
+  statement update;
+  if (auto prepared = update.prepare(
+          connection, "UPDATE workflow_bundle_lifecycle SET admission_state = ?1, updated_at = ?2 WHERE bundle_id = ?3");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, update.get(), 1, admission_state_name(state), "bind bundle lifecycle state"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, update.get(), 3, id, "bind bundle lifecycle id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(update.get(), 2, to_milliseconds(updated_at)) != SQLITE_OK ||
+      sqlite3_step(update.get()) != SQLITE_DONE) {
+    return std::unexpected(constraint_error(connection, "update workflow bundle lifecycle state"));
+  }
+  return sqlite3_changes(connection);
+}
+
+// ---------------------------------------------------------------------------
+// engine request admission (ADR-0002): the same decisions Centurion's request
+// ledger made, keyed by scope and key, with the operation named by the engine.
+
+auto admit_engine_request(sqlite3* connection, const request_identity& identity, std::string_view operation, timestamp created_at,
+                          bool preserve_failure_type, bool defer_replay_failure)
+    -> std::expected<engine_request_admission, error> {
+  if (!valid_request_identity(identity)) {
+    return std::unexpected(error(error_code::invalid_data, "request identity is incomplete or malformed"));
+  }
+  auto existing = find_request(connection, identity);
+  if (!existing) {
+    return std::unexpected(std::move(existing.error()));
+  }
+  if (*existing) {
+    auto& recorded = **existing;
+    if (recorded.operation != operation || recorded.operation_digest != identity.operation_digest_) {
+      return std::unexpected(error(error_code::conflict, "request key was already used for a different operation"));
+    }
+    if (recorded.status == "failed") {
+      if (!recorded.error_code || !recorded.error_message) {
+        return std::unexpected(error(error_code::sqlite, "recorded request refusal is malformed"));
+      }
+      if (preserve_failure_type) {
+        auto const& code        = *recorded.error_code;
+        auto const  stored_code = code == "not_found"             ? error_code::not_found
+                                  : code == "conflict"            ? error_code::conflict
+                                  : code == "invalid_argument"    ? error_code::invalid_data
+                                  : code == "failed_precondition" ? error_code::invalid_state
+                                                                  : error_code::invalid_state;
+        if (defer_replay_failure) {
+          return engine_request_admission{.replay_ref     = std::nullopt,
+                                          .replay_kind    = std::nullopt,
+                                          .replay_failure = error(stored_code, std::move(*recorded.error_message)),
+                                          .row_id         = recorded.id};
+        }
+        return std::unexpected(error(stored_code, std::move(*recorded.error_message)));
+      }
+      return std::unexpected(
+          error(error_code::invalid_state, std::format("{}\n{}", *recorded.error_code, *recorded.error_message)));
+    }
+    if (recorded.status != "completed" || !recorded.outcome_ref) {
+      return std::unexpected(error(error_code::invalid_state, "recorded request outcome is not replayable"));
+    }
+    statement kind;
+    if (auto prepared = kind.prepare(connection, "SELECT outcome_kind FROM engine_requests WHERE id = ?1"); !prepared) {
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (sqlite3_bind_int64(kind.get(), 1, recorded.id) != SQLITE_OK || sqlite3_step(kind.get()) != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read recorded request outcome kind"));
+    }
+    return engine_request_admission{.replay_ref     = std::move(recorded.outcome_ref),
+                                    .replay_kind    = optional_text(kind.get(), 0),
+                                    .replay_failure = std::nullopt,
+                                    .row_id         = recorded.id};
+  }
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO engine_requests (scope, request_key, operation, operation_digest, status, created_at)
+VALUES (?1, ?2, ?3, ?4, 'running', ?5)
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  for (auto const& [index, text] : std::array{
+           std::pair{1, std::string_view{identity.scope_}},
+           std::pair{2, std::string_view{identity.key_}},
+           std::pair{3, operation},
+           std::pair{4, std::string_view{identity.operation_digest_}},
+       }) {
+    if (auto bound = bind_text(connection, insert.get(), index, text, "bind engine request"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+  }
+  if (sqlite3_bind_int64(insert.get(), 5, to_milliseconds(created_at)) != SQLITE_OK ||
+      sqlite3_step(insert.get()) != SQLITE_DONE) {
+    return std::unexpected(constraint_error(connection, "admit engine request"));
+  }
+  return engine_request_admission{.replay_ref     = std::nullopt,
+                                  .replay_kind    = std::nullopt,
+                                  .replay_failure = std::nullopt,
+                                  .row_id         = sqlite3_last_insert_rowid(connection)};
+}
+
+auto complete_engine_request(sqlite3* connection, std::int64_t row_id, std::string_view outcome_ref,
+                             std::optional<std::string_view> outcome_kind, timestamp completed_at) -> std::expected<void, error> {
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE engine_requests
+SET status = 'completed', outcome_ref = ?1, outcome_kind = ?2, completed_at = ?3
+WHERE id = ?4 AND status = 'running'
+)sql");
+      !prepared) {
+    return prepared;
+  }
+  if (auto bound = bind_text(connection, update.get(), 1, outcome_ref, "bind request outcome"); !bound) {
+    return bound;
+  }
+  auto const kind_bound = outcome_kind ? sqlite3_bind_text64(update.get(), 2, outcome_kind->data(), outcome_kind->size(),
+                                                             SQLITE_TRANSIENT, SQLITE_UTF8)
+                                       : sqlite3_bind_null(update.get(), 2);
+  if (kind_bound != SQLITE_OK || sqlite3_bind_int64(update.get(), 3, to_milliseconds(completed_at)) != SQLITE_OK ||
+      sqlite3_bind_int64(update.get(), 4, row_id) != SQLITE_OK || sqlite3_step(update.get()) != SQLITE_DONE ||
+      sqlite3_changes(connection) != 1) {
+    return std::unexpected(error(error_code::conflict, "engine request changed before completion"));
+  }
+  return {};
+}
+
+auto fail_engine_request(sqlite3* connection, std::int64_t row_id, const request_failure& failure, timestamp completed_at)
+    -> std::expected<void, error> {
+  if (failure.error_code_.empty() || failure.error_message_.empty()) {
+    return std::unexpected(error(error_code::invalid_data, "a recorded refusal needs a stable code and a message"));
+  }
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE engine_requests
+SET status = 'failed', error_code = ?1, error_message = ?2, completed_at = ?3
+WHERE id = ?4 AND status = 'running'
+)sql");
+      !prepared) {
+    return prepared;
+  }
+  if (auto bound = bind_text(connection, update.get(), 1, failure.error_code_, "bind request failure code"); !bound) {
+    return bound;
+  }
+  if (auto bound = bind_text(connection, update.get(), 2, failure.error_message_, "bind request failure message"); !bound) {
+    return bound;
+  }
+  if (sqlite3_bind_int64(update.get(), 3, to_milliseconds(completed_at)) != SQLITE_OK ||
+      sqlite3_bind_int64(update.get(), 4, row_id) != SQLITE_OK || sqlite3_step(update.get()) != SQLITE_DONE ||
+      sqlite3_changes(connection) != 1) {
+    return std::unexpected(error(error_code::conflict, "engine request changed before its refusal was recorded"));
+  }
+  return {};
+}
+
+// ---------------------------------------------------------------------------
+// run ownership (ADR-0003)
+
+// One rule for both arms Centurion had (ADR-0057): a request that names a
+// lineage_ref matches only owner rows with that ref; a request that names
+// none matches only rows without one. `IS` compares NULL to NULL, so a
+// single predicate expresses both, and neither arm can fall back to the other.
+auto authorized_control_target(sqlite3* connection, const run_control_request& request) -> std::expected<bool, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT 1 FROM run_owners
+WHERE run_id = ?1 AND principal = ?2 AND lineage_ref IS ?3
+LIMIT 1
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, request.run_id_, "bind control run"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 2, request.request_.scope_, "bind control principal"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_optional_text(connection, query.get(), 3, request.lineage_ref_, "bind control lineage"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  auto const step = sqlite3_step(query.get());
+  if (step == SQLITE_ROW) {
+    return true;
+  }
+  if (step == SQLITE_DONE) {
+    return false;
+  }
+  return std::unexpected(sqlite_error(connection, "authorize controlled workflow run"));
+}
+
+auto authorized_interaction(sqlite3* connection, std::string_view principal, const std::optional<std::string>& lineage_ref,
+                            std::string_view interaction_id) -> std::expected<std::optional<interaction>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, std::format(R"sql(
+SELECT {}
+FROM interactions
+WHERE interactions.id = ?1 AND EXISTS (
+  SELECT 1 FROM run_owners
+  WHERE run_owners.run_id = interactions.run_id
+    AND run_owners.principal = ?2 AND run_owners.lineage_ref IS ?3
+)
+)sql",
+                                                            interaction_columns));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, interaction_id, "bind authorized interaction"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 2, principal, "bind interaction principal"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_optional_text(connection, query.get(), 3, lineage_ref, "bind interaction lineage"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_step(query.get()) != SQLITE_ROW) {
+    return std::optional<interaction>{};
+  }
+  auto value = read_interaction_row(query.get());
+  if (!value) {
+    return std::unexpected(std::move(value.error()));
+  }
+  return std::optional<interaction>{std::move(*value)};
 }
 
 } // namespace centurion::engine::store::detail

@@ -1,8 +1,9 @@
 /// @file
 /// @brief The store's exported types and repositories.
 ///
-/// Moved from Centurion's `centurion.store` (b98cb4aa): the workflow and activity types and repositories (P2b).
-/// Run control, interactions and bundles follow in P2c.
+/// Moved from Centurion's `centurion.store` (b98cb4aa): workflow and activity (P2b), run control, interactions
+/// and bundles (P2c), with Centurion's request ledger and console lineage replaced by engine requests and run
+/// owners (ADR-0002, ADR-0003).
 module;
 
 #include <sqlite3.h>
@@ -1078,6 +1079,537 @@ public:
    * Intended for use during shutdown before quiescing the notifier.
    */
   auto clear_event_hook() noexcept -> void;
+};
+
+/** @brief Typed mutation accepted by the durable run-control repository. */
+export enum class run_control_operation {
+  pause,  /**< Record or replay pause intent. */
+  resume, /**< Release a safely paused propagated set. */
+  cancel, /**< Cancel and fence a complete owned subtree. */
+};
+
+/** @brief Store-owned event values supplied without suspending a control transaction. */
+export struct run_control_event_values {
+  std::string id_;           /**< Canonical UUIDv7 event identifier. */
+  std::string payload_json_; /**< Versioned event payload as JSON. */
+};
+
+/** @brief Non-suspending factory for dynamically discovered control events. */
+export using run_control_event_factory = std::function<std::expected<run_control_event_values, error>(
+    std::string_view run_id, std::string_view event_type, std::optional<std::string_view> activity_id,
+    std::uint64_t control_generation, std::uint64_t cancellation_generation)>;
+
+/** @brief Authenticated request for one durable root run-control mutation. */
+export struct run_control_request {
+  run_control_operation      operation_;               /**< Pause, resume, or cancel. */
+  std::optional<std::string> lineage_ref_;             /**< Lineage the caller acts through, or empty (ADR-0003). */
+  std::string                run_id_;                  /**< Directly controlled run. */
+  std::uint64_t              expected_event_sequence_; /**< Optimistic root event cursor. */
+  std::string                correlation_id_;          /**< Correlation identifier shared by emitted events. */
+  std::string                reason_;                  /**< Bounded redacted cancellation reason. */
+  timestamp                  requested_at_;            /**< Control admission time. */
+  request_identity           request_;                 /**< Idempotency identity; its scope is the acting principal. */
+  run_control_event_factory  event_factory_;           /**< Values for every event discovered in-transaction. */
+};
+
+/** @brief Request to advance pause intent to safe durable quiescence. */
+export struct run_quiescence_request {
+  std::string                     run_id_;                    /**< Controlled root whose propagated pause is reconciled. */
+  std::string                     correlation_id_;            /**< Correlation identifier shared by paused events. */
+  timestamp                       quiesced_at_;               /**< Safe-point commit time. */
+  std::unordered_set<std::string> evaluator_drained_run_ids_; /**< Runs positively observed without a live evaluator. */
+  run_control_event_factory       event_factory_;             /**< Values for each newly paused event. */
+};
+
+/** @brief Stable first-delivery or replayed control outcome. */
+export struct run_control_result {
+  workflow_run                      run_;                     /**< Root projection at original decision time. */
+  std::optional<run_control_intent> intent_;                  /**< Durable intent after the operation. */
+  std::uint64_t                     control_generation_;      /**< Root control generation. */
+  std::uint64_t                     cancellation_generation_; /**< Root cancellation fence. */
+  bool                              replayed_;                /**< Whether the request ledger supplied this result. */
+  bool                              achieved_state_;          /**< Whether no new domain event was required. */
+  bool                              quiesced_;                /**< Whether the root is safely paused or terminal. */
+};
+
+/** @brief Durable run plus its independent control lineage for recovery scans. */
+export struct controlled_run {
+  workflow_run run_;   /**< Current controlled projection. */
+  std::size_t  depth_; /**< Owned-tree depth from its root. */
+};
+
+/** @brief Frozen durable interaction kind. */
+export enum class interaction_type {
+  question, /**< Bounded non-empty free-form string answer. */
+  approval, /**< Exact `approve` or `reject` answer. */
+  choice,   /**< Exact member of the frozen option array. */
+};
+
+/** @brief Durable interaction lifecycle state. */
+export enum class interaction_status {
+  pending,   /**< Waiting for answer, expiry, or cancellation. */
+  answered,  /**< One immutable response was committed. */
+  expired,   /**< The absolute deadline won terminal ordering. */
+  cancelled, /**< Owning run cancellation won terminal ordering. */
+};
+
+/** @brief Complete normalized durable interaction used for deterministic replay. */
+export struct interaction {
+  std::string                  id_;                       /**< Canonical interaction identifier. */
+  std::string                  run_id_;                   /**< Owning workflow run. */
+  std::string                  command_key_;              /**< Stable command identity within the run. */
+  std::optional<std::string>   activity_id_;              /**< Optional requesting activity. */
+  std::optional<std::string>   requester_ref_;            /**< Optional opaque reference to what requested it (ADR-0003). */
+  std::uint64_t                interaction_version_;      /**< Frozen specification version. */
+  interaction_type             type_;                     /**< Question, approval, or choice. */
+  interaction_status           status_;                   /**< Current terminal or pending state. */
+  std::string                  prompt_;                   /**< Bounded operator-facing prompt. */
+  std::optional<std::string>   options_json_;             /**< Frozen canonical choice array. */
+  std::string                  spec_json_;                /**< Frozen canonical specification. */
+  std::string                  spec_sha256_;              /**< Specification digest. */
+  std::optional<std::string>   response_json_;            /**< Immutable canonical answered string. */
+  std::optional<std::string>   response_sha256_;          /**< Answer digest. */
+  std::uint64_t                requested_event_sequence_; /**< Owning requested-event sequence. */
+  std::optional<std::uint64_t> terminal_event_sequence_;  /**< Owning terminal-event sequence. */
+  timestamp                    requested_at_;             /**< Creation time. */
+  std::optional<timestamp>     resolved_at_;              /**< Terminal decision time. */
+  std::optional<timestamp>     expires_at_;               /**< Frozen absolute expiry deadline. */
+};
+
+/** @brief Redacted interaction projection safe for an authorized operator page. */
+export struct interaction_summary {
+  std::string                  id_;                       /**< Interaction identifier. */
+  std::string                  run_id_;                   /**< Owning workflow run. */
+  std::uint64_t                interaction_version_;      /**< Frozen public contract version. */
+  interaction_type             type_;                     /**< Question, approval, or choice. */
+  interaction_status           status_;                   /**< Current lifecycle state. */
+  std::string                  prompt_;                   /**< Operator-facing prompt. */
+  std::optional<std::string>   options_json_;             /**< Choice array only when applicable. */
+  std::optional<std::string>   response_json_;            /**< Answer only for an answered authorized row. */
+  std::uint64_t                requested_event_sequence_; /**< Owning requested-event sequence. */
+  std::optional<std::uint64_t> terminal_event_sequence_;  /**< Owning terminal-event sequence. */
+  timestamp                    requested_at_;             /**< Request ordering time. */
+  std::optional<timestamp>     resolved_at_;              /**< Terminal decision time. */
+  std::optional<timestamp>     expires_at_;               /**< Frozen absolute deadline. */
+};
+
+/** @brief Stable interaction page boundary. */
+export struct interaction_cursor {
+  timestamp   requested_at_; /**< Last returned ordering timestamp. */
+  std::string id_;           /**< Last returned interaction identity. */
+};
+
+/** @brief Input for one deterministic interaction command admission. */
+export struct interaction_admission {
+  interaction   value_;                       /**< Frozen normalized pending interaction. */
+  std::uint64_t expected_event_sequence_;     /**< Evaluator-observed run cursor. */
+  std::uint64_t expected_control_generation_; /**< Evaluator-observed control generation. */
+  std::string   event_id_;                    /**< Requested-event UUIDv7. */
+  std::string   correlation_id_;              /**< Cross-run correlation identity. */
+};
+
+/** @brief Result of first interaction admission or deterministic replay. */
+export struct interaction_admission_result {
+  interaction value_;    /**< Original normalized interaction. */
+  bool        replayed_; /**< Whether an existing command row supplied the result. */
+};
+
+/** @brief Authorized stable-page query for interactions of the runs one owner may see (ADR-0003). */
+export struct interaction_page_request {
+  std::string                       principal_;   /**< Authenticated principal. */
+  std::optional<std::string>        lineage_ref_; /**< Lineage the caller acts through, or empty. */
+  interaction_status                status_;      /**< Exact normalized status filter. */
+  std::optional<interaction_cursor> after_;       /**< Optional verified boundary. */
+  std::size_t                       limit_;       /**< Requested row count from one through 101. */
+};
+
+/** @brief Atomic authenticated answer and run-release request. */
+export struct interaction_answer_request {
+  std::optional<std::string>   lineage_ref_;           /**< Lineage the caller acts through, or empty (ADR-0003). */
+  std::string                  interaction_id_;        /**< Target interaction. */
+  std::string                  response_json_;         /**< Canonical JSON string answer. */
+  std::string                  response_sha256_;       /**< Lowercase answer digest. */
+  std::optional<std::uint64_t> expected_run_sequence_; /**< Optional optimistic run cursor. */
+  std::string                  event_id_;              /**< Answered-event UUIDv7. */
+  std::string                  correlation_id_;        /**< Cross-boundary correlation identity. */
+  timestamp                    answered_at_;           /**< Durable resolution time. */
+  request_identity             request_;               /**< Idempotency identity; its scope is the acting principal. */
+};
+
+/** @brief Stable answer, achieved-state, or request-ledger replay outcome. */
+export struct interaction_answer_result {
+  interaction   value_;              /**< Immutable answered interaction. */
+  std::uint64_t run_event_sequence_; /**< Owning run cursor at decision time. */
+  bool          replayed_;           /**< Whether the request ledger supplied the outcome. */
+  bool          achieved_state_;     /**< Whether an identical answer was already committed. */
+  bool          released_;           /**< Whether this transaction made the run runnable. */
+};
+
+/** @brief Non-suspending event-identity source for expiry convergence. */
+export using interaction_event_factory =
+    std::function<std::expected<std::string, error>(const interaction& value, std::string_view event_type)>;
+
+/** @brief One owner of a run (ADR-0003). */
+export struct new_run_owner {
+  std::string                run_id_;       /**< The owned run. */
+  std::string                principal_;    /**< The owning principal. */
+  std::string                lineage_kind_; /**< Opaque kind shared by all owners of the run, such as `console`. */
+  std::optional<std::string> lineage_ref_;  /**< Opaque reference within the kind, or empty for a direct owner. */
+  timestamp                  created_at_;   /**< When the ownership was recorded. */
+};
+
+/** @brief Atomic run-control, safe-point, propagation, and replay operations. */
+export class run_control_repository {
+  database*          _database;
+  mutable std::mutex _hook_mutex;
+  event_hook         _hook;
+
+public:
+  /**
+   * @brief Attach run-control operations to an open database.
+   * @param target Database that must outlive this repository.
+   * @param hook Optional post-commit event notification hook.
+   */
+  explicit run_control_repository(database& target, event_hook hook = {}) noexcept;
+
+  /** @brief Verify that the migrated run-control schema is executable with bounded work. @return Success or a schema error. */
+  [[nodiscard]] auto probe() const -> std::expected<void, error>;
+
+  /**
+   * @brief Admit or replay one authorized pause, resume, or cancellation transaction.
+   * @param request Complete authenticated control request and event factory.
+   * @return Stable original/achieved result or classified failure.
+   */
+  auto control(const run_control_request& request) -> std::expected<run_control_result, error>;
+
+  /**
+   * @brief Pause every currently safe member of one propagated pause set bottom-up.
+   * @param request Controlled root, commit time, and event factory.
+   * @return Number of newly quiesced runs or a classified failure.
+   */
+  auto quiesce(const run_quiescence_request& request) -> std::expected<std::size_t, error>;
+
+  /**
+   * @brief Read all durable control intents in stable tree order for startup recovery.
+   * @return Controlled runs ordered by root, depth, and identifier.
+   */
+  [[nodiscard]] auto controlled_runs() const -> std::expected<std::vector<controlled_run>, error>;
+
+  /**
+   * @brief Add one owner to a run, inside the caller's transaction when there is one (ADR-0003, ADR-0004).
+   *
+   * Owners decide who may control a run and answer its interactions. A consumer adds the owners its
+   * own lineage implies, for example a console session linked to the run; the engine adds bundle
+   * owners itself. Adding an existing owner again is a no-op.
+   *
+   * @param owner The run, principal, lineage kind and optional lineage reference.
+   * @return Success, `conflict` when the run already has owners of another lineage kind,
+   *         `invalid_data` for an unknown run or malformed owner, or a store error.
+   */
+  auto add_owner(const new_run_owner& owner) -> std::expected<void, error>;
+
+  /** @brief Detach the post-commit event hook. */
+  auto clear_event_hook() noexcept -> void;
+};
+
+/** @brief Atomic durable interaction admission, query, answer, expiry, and recovery operations. */
+export class interaction_repository {
+  database*          _database;
+  mutable std::mutex _hook_mutex;
+  event_hook         _hook;
+
+public:
+  /**
+   * @brief Attach interaction operations to an open database.
+   * @param target Database that must outlive this repository.
+   * @param hook Optional post-commit event notification hook.
+   */
+  explicit interaction_repository(database& target, event_hook hook = {}) noexcept;
+
+  /**
+   * @brief Admit or deterministically replay one frozen interaction command.
+   * @param request Normalized command, optimistic run state, and event identity.
+   * @return Original interaction and replay disposition, or a classified failure.
+   */
+  auto admit(const interaction_admission& request) -> std::expected<interaction_admission_result, error>;
+
+  /**
+   * @brief Read one complete interaction by durable identity for trusted replay.
+   * @param id Interaction identifier.
+   * @return Matching normalized row, empty when absent, or a classified error.
+   */
+  [[nodiscard]] auto get(std::string_view id) const -> std::expected<std::optional<interaction>, error>;
+
+  /**
+   * @brief Read a bounded safe page of the interactions of runs the caller owns (ADR-0003).
+   * @param request Principal, optional lineage reference, exact status, boundary, and bound.
+   * @return Ordered redacted summaries, an authorized empty page, or a classified error.
+   */
+  [[nodiscard]] auto page(const interaction_page_request& request) const
+      -> std::expected<std::vector<interaction_summary>, error>;
+
+  /**
+   * @brief Commit or replay one answer with its event, run release, and ledger outcome.
+   * @param request Authenticated answer and optimistic run cursor.
+   * @return Stable original, achieved-state, or ledger-replayed answer result.
+   */
+  auto answer(const interaction_answer_request& request) -> std::expected<interaction_answer_result, error>;
+
+  /**
+   * @brief Expire a bounded due prefix through one transaction per interaction.
+   * @param now Injected UTC deadline boundary and resolution time.
+   * @param limit Maximum due rows to converge, from one through 100.
+   * @param event_factory Non-suspending UUIDv7 source for terminal events.
+   * @return Newly expired rows in deadline and identity order.
+   */
+  auto expire_due(timestamp now, std::size_t limit, interaction_event_factory event_factory)
+      -> std::expected<std::vector<interaction>, error>;
+
+  /**
+   * @brief Read and validate a bounded pending prefix for startup recovery.
+   * @param limit Maximum rows to inspect, from one through 100.
+   * @return Stable pending interactions or a projection/lineage failure.
+   */
+  [[nodiscard]] auto pending_for_recovery(std::size_t limit) const -> std::expected<std::vector<interaction>, error>;
+
+  /** @brief Detach the post-commit event hook. */
+  auto clear_event_hook() noexcept -> void;
+};
+
+/** @brief Durable record of one workflow run admitted through a host-installed bundle. */
+export struct bundle_run_admission {
+  std::string  run_id_;            /**< Admitted workflow run. */
+  std::string  bundle_id_;         /**< Frozen bundle that admitted the run. */
+  std::string  principal_;         /**< Authenticated admitting principal. */
+  std::int64_t engine_request_id_; /**< The engine request row it is fenced to (ADR-0002). */
+  timestamp    admitted_at_;       /**< Admission commit time. */
+};
+
+/**
+ * @brief Frozen identity and admission policy of one host-installed workflow bundle.
+ *
+ * The whole tuple is what a host installs and what a start is admitted against.
+ * `authorized_principals_` is canonicalized (sorted, de-duplicated) by the
+ * repository before it is frozen, so two hosts declaring the same set in a
+ * different order install the same bundle rather than colliding.
+ */
+export struct workflow_bundle_identity {
+  std::string              name_;                  /**< Host-chosen bundle name. */
+  std::uint64_t            version_{};             /**< Monotonic version within the name; greater than zero. */
+  std::string              input_contract_json_;   /**< Canonical bounded declared input contract as a JSON object. */
+  std::string              input_contract_sha256_; /**< Lowercase hexadecimal digest of `input_contract_json_`. */
+  std::vector<std::string> authorized_principals_; /**< Exactly the principals allowed to start this bundle. */
+
+  /** @brief Compare two frozen identities field by field. @param other Identity to compare against. @return True when every
+   * frozen field is equal. */
+  [[nodiscard]] auto operator==(const workflow_bundle_identity& other) const -> bool = default;
+};
+
+/** @brief One immutable installed bundle row. */
+export struct workflow_bundle {
+  std::string              id_;             /**< Stable bundle identity. */
+  workflow_bundle_identity identity_;       /**< Frozen name, version, input contract, and authorized principals. */
+  std::string              qualified_name_; /**< Canonical `name@version` selector. */
+  std::string              definition_id_;  /**< Frozen workflow definition this bundle starts. */
+  timestamp                installed_at_;   /**< First installation time. */
+};
+
+/** @brief Host request to install one bundle together with the definition it starts. */
+export struct install_workflow_bundle_request {
+  std::string              id_;           /**< Proposed bundle identity, used only when the bundle is new. */
+  workflow_bundle_identity identity_;     /**< Frozen bundle identity and admission policy. */
+  workflow_definition      definition_;   /**< Immutable definition installed with the bundle. */
+  timestamp                installed_at_; /**< Installation time recorded for a new bundle. */
+};
+
+/** @brief Outcome of one bundle installation. */
+export struct installed_workflow_bundle {
+  workflow_bundle bundle_;        /**< The durable bundle row, newly written or already present. */
+  bool            reinstalled_{}; /**< True when an identical bundle already existed. */
+};
+
+/**
+ * @brief Mutable admission lifecycle state of one installed bundle version.
+ *
+ * The immutable row says what a bundle *is*; this says whether the host still
+ * offers it. The two are separate because a bundle row can never be rewritten,
+ * so retirement and selection are state alongside it rather than columns on it.
+ */
+export enum class bundle_admission_state : std::uint8_t {
+  installed, /**< Startable by name and version, but not the name's current selection. */
+  published, /**< The single version a start selects when it names no version. */
+  retired,   /**< Admits no new run under any selector; existing runs are unaffected. */
+};
+
+/** @brief One installed bundle joined to its mutable admission lifecycle state. */
+export struct bundle_catalog_entry {
+  workflow_bundle        bundle_;  /**< The immutable installed row. */
+  bundle_admission_state state_{}; /**< Whether the host still offers it, and whether it is the name's selection. */
+};
+
+/**
+ * @brief Typed access to immutable host-installed bundles and their run admissions.
+ *
+ * Installation is a host-process capability: nothing on the service plane writes
+ * these rows. Selection is by `name` and `version`, which must resolve to exactly
+ * one row, so reinstalling a changed bundle under an installed name and version
+ * is a refused redefinition rather than a second ambiguous row.
+ *
+ * The lifecycle operations — `publish`, `retire`, and `uninstall` — are host-process
+ * capabilities for the same reason (ADR-0048). They write the mutable
+ * `workflow_bundle_lifecycle` state that decides what still admits new runs and
+ * which version a name selects; they never rewrite an installed row, an
+ * admission, or a run.
+ */
+export class bundle_repository {
+  database* _database;
+
+public:
+  /** @brief Attach the repository to an open database. @param target Database that must outlive this repository. */
+  explicit bundle_repository(database& target) noexcept;
+
+  /**
+   * @brief Install one bundle and its definition atomically, idempotently on the whole frozen tuple.
+   * @param request Proposed bundle identity, definition, and installation time.
+   * @return The installed or already-present bundle, or a classified store error.
+   *
+   * An identical reinstallation returns the existing row with `reinstalled_` set
+   * and writes nothing. A bundle whose name and version are installed but whose
+   * frozen tuple or definition differs is refused with `error_code::conflict`;
+   * changing anything about an installed bundle requires a new version.
+   */
+  auto install(const install_workflow_bundle_request& request) -> std::expected<installed_workflow_bundle, error>;
+
+  /**
+   * @brief Resolve one installed bundle by its selector.
+   * @param name Bundle name.
+   * @param version Bundle version.
+   * @return The matching bundle, empty when absent, or a classified store error.
+   */
+  [[nodiscard]] auto find(std::string_view name, std::uint64_t version) const
+      -> std::expected<std::optional<workflow_bundle>, error>;
+
+  /**
+   * @brief Resolve one installed bundle by its durable identity.
+   * @param id Bundle identifier.
+   * @return The matching bundle, empty when absent, or a classified store error.
+   */
+  [[nodiscard]] auto find_by_id(std::string_view id) const -> std::expected<std::optional<workflow_bundle>, error>;
+
+  /**
+   * @brief Read a bounded stable page of the bundles one principal may start.
+   * @param principal Authenticated caller principal.
+   * @param after_id Optional exclusive cursor identifying the prior page's final bundle.
+   * @param limit Maximum rows, from one through 101.
+   * @return Bundles ordered by name, version, and identifier, or a classified store error.
+   *
+   * A bundle the principal is not authorized for is absent from the page, so
+   * enumeration never discloses a bundle the caller could not start anyway. A
+   * retired version is absent for the same reason: the catalog is what the host
+   * still offers, and a version that admits no new run is not on offer. Its row
+   * and every run it admitted stay readable through the other accessors.
+   */
+  [[nodiscard]] auto authorized_bundles(std::string_view principal, std::optional<std::string_view> after_id,
+                                        std::size_t limit) const -> std::expected<std::vector<bundle_catalog_entry>, error>;
+
+  /**
+   * @brief Read the mutable admission lifecycle state of one installed bundle.
+   * @param id Bundle identifier.
+   * @return The state, empty when no lifecycle row exists, or a classified store error.
+   *
+   * An empty result is a host defect rather than a permission answer: every
+   * installed bundle gets a lifecycle row in its installing transaction, and the
+   * schema refuses an admission for a bundle without one.
+   */
+  [[nodiscard]] auto admission_state(std::string_view id) const -> std::expected<std::optional<bundle_admission_state>, error>;
+
+  /**
+   * @brief Resolve the version of one bundle name that a start selecting no version gets.
+   * @param name Bundle name.
+   * @return The published bundle, empty when the name publishes nothing, or a classified store error.
+   *
+   * A name with no published version resolves to nothing rather than to its
+   * greatest or most recent version: an unselected implementation is explicitly
+   * unavailable, never substituted.
+   */
+  [[nodiscard]] auto published(std::string_view name) const -> std::expected<std::optional<workflow_bundle>, error>;
+
+  /**
+   * @brief Atomically make one installed version the name's selection for new starts.
+   * @param name Bundle name.
+   * @param version Bundle version to publish.
+   * @param selected_at Decision time recorded on every row the publication touches.
+   * @return The published bundle, or a classified store error.
+   *
+   * Publication is a host-process capability, exactly as installation is: no RPC
+   * reaches it. Demotion of the previous selection and promotion of the new one
+   * commit in one transaction guarded by a partial unique index, so a name never
+   * has two published versions and never briefly has none. Publishing the
+   * already-published version is idempotent. A version that is absent or retired
+   * is refused and the previous selection is left exactly as it was, so an
+   * invalid publication never empties a working catalog.
+   */
+  auto publish(std::string_view name, std::uint64_t version, timestamp selected_at) -> std::expected<workflow_bundle, error>;
+
+  /**
+   * @brief Stop one installed version from admitting new runs, permanently.
+   * @param name Bundle name.
+   * @param version Bundle version to retire.
+   * @param retired_at Decision time.
+   * @return The retired bundle, or a classified store error.
+   *
+   * Retirement withdraws admission and nothing else. The immutable bundle row,
+   * its definition, and every `bundle_run_admissions` row referencing it are
+   * retained, so a run admitted before retirement keeps its frozen source and
+   * contract and stays readable by the principal that started it. Retiring the
+   * published version leaves the name publishing nothing. Retirement is terminal
+   * at the schema, and retiring an already-retired version is idempotent.
+   */
+  auto retire(std::string_view name, std::uint64_t version, timestamp retired_at) -> std::expected<workflow_bundle, error>;
+
+  /**
+   * @brief Retire every installed version of one bundle name in a single transaction.
+   * @param name Bundle name.
+   * @param retired_at Decision time.
+   * @return The number of versions this call retired, or a classified store error.
+   *
+   * This is uninstall: the host stops offering the workflow and stops admitting
+   * new runs of it, while every durable trace of what already ran is preserved.
+   * Nothing is deleted and no retention sweep is triggered. A name with no
+   * installed versions retires nothing and succeeds, because an empty catalog is
+   * a valid catalog.
+   */
+  auto uninstall(std::string_view name, timestamp retired_at) -> std::expected<std::size_t, error>;
+
+  /**
+   * @brief Commit or replay one deterministic bundle-admission refusal under its request identity.
+   * @param request Request identity; operation `bundle.start`.
+   * @param failure Stable redacted refusal.
+   * @param completed_at Decision time.
+   * @return Always an error: `invalid_state` carrying `"<code>\n<message>"` once the refusal is
+   *         durable (or replayed), `conflict` when the key already has a successful outcome, or a
+   *         store error.
+   *
+   * Used for refusals decided before a run could be created: an unknown bundle, an unauthorized
+   * principal, or an input the bundle does not accept.
+   */
+  auto fail_request(const request_identity& request, const request_failure& failure, timestamp completed_at)
+      -> std::expected<void, error>;
+
+  /**
+   * @brief Find the run a previous successful bundle start created under this request identity.
+   * @param request Request identity; operation `bundle.start`.
+   * @return The run identifier when the key already succeeded, empty when it has no outcome yet
+   *         (or is malformed), `conflict` when the key was used for another operation, or a store error.
+   */
+  [[nodiscard]] auto replay_start(const request_identity& request) const -> std::expected<std::optional<std::string>, error>;
+
+  /**
+   * @brief Read the bundle admission that authorized one run, when it has one.
+   * @param run_id Workflow run identifier.
+   * @return The admission, empty when the run was not bundle-admitted, or a classified store error.
+   */
+  [[nodiscard]] auto admission(std::string_view run_id) const -> std::expected<std::optional<bundle_run_admission>, error>;
 };
 
 } // namespace centurion::engine::store

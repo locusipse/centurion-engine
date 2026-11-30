@@ -52,7 +52,7 @@ repository.
 | `json` | lib | `etc.json` (over Glaze) | before P2 | built |
 | `log` | lib | `etc.log` (over Quill) | before P2 | built |
 | `store.sqlite` | domain | the SQLite layer of `centurion.store` (connection, transactions, helpers, migrator) | P2a | built |
-| `store` | domain | engine part of `centurion.store`: the schema (P2a), the workflow and activity repositories (P2b), run control, interactions and bundles (P2c) | P2 | schema, workflow and activity built |
+| `store` | domain | engine part of `centurion.store`: the schema (P2a), the workflow and activity repositories (P2b), run control, interactions and bundles (P2c) | P2 | built |
 | `workflow` | domain | `centurion.workflow` | P3 | planned |
 | `activity` | domain | `centurion.activity` | P3 | planned |
 | `extension` | domain | `centurion.extension` | P3 | planned |

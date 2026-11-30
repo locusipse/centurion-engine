@@ -45,6 +45,13 @@ console session); a request that names none matches only rows without one
 (the bundle arm). This keeps Centurion ADR-0057's rule that the two bases are
 never a fallback chain, with nothing console-specific in the engine.
 
+**Clarified while implementing (P2c, 2026-11-29).** Run control and
+interaction answers authorize the scope of their request identity as the
+principal, as Centurion authorized the ledger principal; authorization runs
+on every call, replays included. Owners are added through
+`run_control_repository::add_owner`, which composes into the caller's
+transaction (ADR-0004) and treats a repeated owner as a no-op.
+
 ## Consequences
 
 - No engine code or schema refers to console or agent-session tables.

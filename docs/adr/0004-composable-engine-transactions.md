@@ -40,7 +40,7 @@ that a consumer calls inside its own writer transaction therefore commits or
 rolls back with it, on the same connection, without a transaction parameter.
 Only the operations a consumer composes use `writer_transaction`:
 `workflow_repository::create_run` and `activity_repository::checkpoint_result`
-(P2b) and the run-owner operation (P2c). The workflow worker's own operations
+(P2b) and `run_control_repository::add_owner` (P2c). The workflow worker's own operations
 (claim, heartbeat, complete, transition and so on) keep their own
 `BEGIN IMMEDIATE` transactions and must not be called inside a caller's
 transaction. When a composable operation runs nested, nothing is durable

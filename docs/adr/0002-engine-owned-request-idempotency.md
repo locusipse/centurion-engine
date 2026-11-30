@@ -48,6 +48,14 @@ The engine owns its idempotency record.
 - Authorization is still checked on every call, including replays
   ([ADR-0003](0003-generic-run-ownership.md)).
 
+**Clarified while implementing (P2c, 2026-11-29).** A completed row may also
+carry an `outcome_kind`, for operations whose replay must reproduce which of
+two outcomes the first delivery had: `interaction.answer` records `answered`
+or `achieved` (an identical answer was already committed), which Centurion
+kept as two response types. The bundle-admission trigger checks only that
+the admission's principal equals the request's scope, exactly as Centurion's
+checked the ledger principal.
+
 ## Consequences
 
 - The engine is usable without any consumer ledger, and herdr-prompter's
