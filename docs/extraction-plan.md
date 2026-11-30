@@ -172,7 +172,9 @@ and agents. The engine needs a small composition of its own: open the
 store, run migrations, recover, run the workflow supervisor and the activity
 supervisor on one executor, accept an `extension::registry`, and shut down
 in bounded time. Start from `runtime/engine.cppm`'s lifecycle and leave out
-everything that isn't in the core module set.
+everything that isn't in the core module set. (Since
+[ADR-0009](adr/0009-runtime-scheduling-policies.md), one scheduler replaces
+the two supervisors.)
 
 ## 4. The engine CLI
 
@@ -195,7 +197,7 @@ CLI11 wrapper, `centurion_engine::cli` (revised 2026-11-29; see
 | `run replay <id>` | re-evaluate against the frozen source and report any divergence (read-only) |
 | `run export <id>` | the history, activities and evidence records as JSONL |
 
-How it's used: one process runs the supervisors for as long as there's work
+How it's used: one process runs the scheduler for as long as there's work
 (`run start --wait` and `script run --wait` stay in the foreground), and the
 read-only commands work against the same file at any time (WAL mode).
 

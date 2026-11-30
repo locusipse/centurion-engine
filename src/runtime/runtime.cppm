@@ -2,8 +2,8 @@
 /// @brief The engine's minimal runtime: one process that owns a database and runs workflows in it.
 ///
 /// Opens and migrates the store, builds the repositories, registers the Lua evaluators (and a consumer's
-/// extensions, when it supplies them), recovers interrupted work, and runs the workflow and activity
-/// supervisors until stopped. There is no daemon, transport or console: a consumer or the
+/// extensions, when it supplies them), recovers interrupted work, and runs the scheduler's loop
+/// (ADR-0009) until stopped. There is no daemon, transport or console: a consumer or the
 /// `centurion-workflow` CLI drives it in-process (extraction plan, section 3.4). Also here: installing
 /// bundles from a directory, and starting bundle and script runs, which are the host-side steps a CLI
 /// needs.
@@ -17,6 +17,7 @@ import centurion.engine.extension;
 import centurion.engine.store;
 import centurion.engine.workflow;
 import centurion.engine.activity;
+import centurion.engine.scheduler;
 
 namespace centurion::engine::runtime {
 
@@ -25,8 +26,8 @@ export enum class error_code {
   open,         ///< The database could not be opened or migrated.
   registration, ///< An evaluator, activity or extension could not be registered.
   recovery,     ///< Startup recovery failed.
-  execution,    ///< A supervisor or worker failed.
-  shutdown,     ///< Shutdown found a supervisor failure.
+  execution,    ///< The scheduler or a worker failed.
+  shutdown,     ///< Shutdown found a scheduler failure.
   not_found,    ///< A named run, bundle or file does not exist.
   invalid,      ///< A request or bundle is malformed.
   refused,      ///< A request was refused durably; the message is `"<code>\n<message>"`.
@@ -65,19 +66,6 @@ export struct recovery_summary {
 export auto recover_workflows(store::workflow_repository& workflows, const std::function<std::string()>& identifiers,
                               const std::function<store::timestamp()>& now) -> std::expected<recovery_summary, store::error>;
 
-/// Applies durable pause and cancel intents to live workers: stops their evaluations, cancels the
-/// activities of cancelled runs, and moves paused trees to their safe point. Moved from Centurion's
-/// runtime; the workflow supervisor runs it before each admission.
-/// @param controls The run-control repository.
-/// @param workflows The workflow worker.
-/// @param activities The activity worker.
-/// @param identifiers Event identifier source.
-/// @param now Clock for the quiescence events.
-/// @return Success, or a diagnostic.
-export auto reconcile_run_controls(store::run_control_repository& controls, workflow::workflow_worker& workflows,
-                                   activity::activity_worker& activities, const std::function<std::string()>& identifiers,
-                                   const std::function<store::timestamp()>& now) -> std::expected<void, std::string>;
-
 // ---------------------------------------------------------------------------
 // the runtime
 
@@ -85,9 +73,7 @@ export auto reconcile_run_controls(store::run_control_repository& controls, work
 export struct runtime_options {
   store::options                       database_{};                                   ///< The database to own.
   std::shared_ptr<extension::registry> extensions_{};                                 ///< Consumer activities, or none.
-  std::size_t                          workflow_concurrency_{4};                      ///< Simultaneous evaluations.
-  std::size_t                          activity_concurrency_{4};                      ///< Simultaneous activities.
-  std::chrono::milliseconds            poll_interval_{std::chrono::milliseconds{50}}; ///< Supervisor scan delay.
+  scheduler::daemon_policy             scheduling_{};                                 ///< Limits and the fallback interval.
   std::string                          worker_id_{"centurion-workflow"};              ///< Lease owner name.
   std::chrono::milliseconds            lease_duration_{std::chrono::seconds{30}};     ///< Activity lease length.
   std::chrono::milliseconds            heartbeat_interval_{std::chrono::seconds{10}}; ///< Lease renewal delay.
@@ -100,7 +86,7 @@ export struct runtime_options {
 export [[nodiscard]] auto settled(store::run_status status) noexcept -> bool;
 
 /// One process's engine: a database, its repositories, the evaluators, the workers and, once started,
-/// the two supervisors on a thread executor. Move-only; destruction stops it.
+/// the scheduler's loop on a thread executor. Move-only; destruction stops it.
 export class runtime {
   struct state;
   std::unique_ptr<state> _state;
@@ -108,7 +94,7 @@ export class runtime {
   explicit runtime(std::unique_ptr<state> composed);
 
 public:
-  /// Stops the supervisors if running, and closes the database.
+  /// Stops the scheduler if running, and closes the database.
   ~runtime();
   /// Moves a runtime.
   /// @param other The runtime to move from.
@@ -131,15 +117,15 @@ public:
   /// @return What recovery did, or a `recovery` error.
   auto recover() -> std::expected<recovery_summary, error>;
 
-  /// Starts both supervisors. They run until `stop`.
+  /// Starts the scheduler's loop on its own thread. It runs until `stop`.
   /// @return Success, or an `execution` error.
   auto start() -> std::expected<void, error>;
 
-  /// Stops the supervisors and waits for them, within the time their work takes to observe it.
-  /// @return Success, or a `shutdown` error naming a supervisor failure.
+  /// Stops the scheduler and waits for it, within the time its work takes to observe it.
+  /// @return Success, or a `shutdown` error naming the scheduler's failure.
   auto stop() -> std::expected<void, error>;
 
-  /// Returns whether the supervisors are running.
+  /// Returns whether the scheduler is running.
   /// @return Whether started and not stopped.
   [[nodiscard]] auto running() const noexcept -> bool;
 

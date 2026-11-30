@@ -950,6 +950,7 @@ export class task_scope {
   std::size_t                     _children{};
   std::size_t                     _completed_count{};
   std::vector<std::exception_ptr> _failures;
+  std::function<void()>           _on_child_completed;
 
   auto child_completed(std::exception_ptr failure) -> void;
   auto drain() noexcept -> void;
@@ -960,6 +961,16 @@ public:
    * @param target Executor that owns every spawned child and continuation.
    */
   explicit task_scope(executor& target) noexcept;
+
+  /**
+   * @brief Construct a structured scope that reports each child's completion.
+   *
+   * A scheduler uses this to wake when a slot frees, without polling `active()`.
+   * @param target Executor that owns every spawned child and continuation.
+   * @param on_child_completed Called after each child completes and is counted, on the thread that completed
+   *        it, with no scope lock held. It must not throw.
+   */
+  task_scope(executor& target, std::function<void()> on_child_completed) noexcept;
 
   /** @brief Request cancellation and join every remaining child. */
   ~task_scope();

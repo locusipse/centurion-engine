@@ -1,4 +1,4 @@
-# The workflow supervisor: admits runnable runs, evaluates them through an
+# The workflow worker: admits runnable runs, evaluates them through an
 # evaluator, and commits their decisions.
 centurion_engine_add_module(workflow
   LAYER domain

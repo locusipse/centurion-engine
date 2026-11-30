@@ -1,9 +1,10 @@
 /**
  * @file
- * @brief Defines deterministic workflow evaluation, commands, and worker supervision.
+ * @brief Defines deterministic workflow evaluation, commands, and the workflow worker.
  *
  * The module separates pure history evaluation from live activity scheduling and persists every durable decision
- * through `centurion.engine.store`; daemon composition supplies evaluators and execution policy.
+ * through `centurion.engine.store`. The runtime supplies evaluators, and `centurion.engine.scheduler` decides when the
+ * worker admits and dispatches.
  * @see centurion.engine.activity
  * @see centurion.engine.store
  */
@@ -371,60 +372,6 @@ public:
    * @return Current logical workflow concurrency.
    */
   [[nodiscard]] auto active() const noexcept -> std::size_t;
-};
-
-/** @brief Polling and admission policy for continuous workflow supervision. */
-export struct supervisor_config {
-  std::size_t               max_concurrency_;   /**< Maximum simultaneous workflow evaluations. */
-  std::chrono::milliseconds poll_interval_;     /**< Delay between durable runnable scans. */
-  notify::run_notifier*     notifier_{nullptr}; /**< Optional notifier for early wake; null disables early wake. */
-  std::function<std::expected<void, std::string>()> control_reconcile_; /**< Durable control scan before admission. */
-};
-
-/** @brief Continuous bounded dispatcher for durable workflow evaluations. */
-export class workflow_supervisor {
-  workflow_worker*                   _worker;
-  supervisor_config                  _configuration;
-  std::unique_ptr<async::task_scope> _work_scope;
-  bool                               _started{};
-
-  workflow_supervisor(workflow_worker& worker, supervisor_config configuration, async::executor& executor);
-
-public:
-  /** @brief Workflow supervisors cannot be copied. */
-  workflow_supervisor(const workflow_supervisor&) = delete;
-
-  /** @brief Workflow supervisors cannot be copy-assigned. */
-  auto operator=(const workflow_supervisor&) -> workflow_supervisor& = delete;
-
-  /**
-   * @brief Move a supervisor before its run coroutine starts.
-   * @param other Supervisor whose ownership transfers.
-   */
-  workflow_supervisor(workflow_supervisor&& other) noexcept = default;
-
-  /**
-   * @brief Replace this supervisor before either run coroutine starts.
-   * @param other Supervisor whose ownership transfers.
-   * @return This supervisor after replacement.
-   */
-  auto operator=(workflow_supervisor&& other) noexcept -> workflow_supervisor& = default;
-
-  /**
-   * @brief Validate policy and create a continuous workflow supervisor.
-   * @param worker Configured durable workflow worker.
-   * @param configuration Concurrency bound and durable scan interval.
-   * @param executor Serialized executor owning the private work scope.
-   * @return Configured supervisor or an invalid-configuration error.
-   */
-  [[nodiscard]] static auto create(workflow_worker& worker, supervisor_config configuration, async::executor& executor)
-      -> std::expected<workflow_supervisor, error>;
-
-  /**
-   * @brief Poll and dispatch until the owning task requests cancellation.
-   * @return Successful shutdown or a classified durable/child failure.
-   */
-  auto run() -> async::task<std::expected<void, error>>;
 };
 
 } // namespace centurion::engine::workflow

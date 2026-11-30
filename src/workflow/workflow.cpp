@@ -460,7 +460,7 @@ auto workflow_worker::admit_one(const store::workflow_run& snapshot) -> std::exp
     }
     return std::unexpected(error(error_code::store, std::string(result.error().message())));
   }
-  centurion::engine::log::info("supervisor admitted pending run {} (sequence {})", snapshot.id_, result->last_event_sequence_);
+  centurion::engine::log::info("admitted pending run {} (sequence {})", snapshot.id_, result->last_event_sequence_);
   return true;
 }
 
@@ -704,95 +704,6 @@ auto workflow_worker::evaluator_drained(std::string_view run_id) noexcept -> boo
     return false;
   _runtime->executions_.erase(found);
   return true;
-}
-
-workflow_supervisor::workflow_supervisor(workflow_worker& worker, supervisor_config configuration, async::executor& executor)
-    : _worker(std::addressof(worker)), _configuration(configuration), _work_scope(std::make_unique<async::task_scope>(executor)) {
-}
-
-auto workflow_supervisor::create(workflow_worker& worker, supervisor_config configuration, async::executor& executor)
-    -> std::expected<workflow_supervisor, error> {
-  if (configuration.max_concurrency_ == 0 || configuration.poll_interval_ <= std::chrono::milliseconds::zero()) {
-    return std::unexpected(
-        error(error_code::invalid_configuration, "workflow supervisor requires positive concurrency and polling intervals"));
-  }
-  return workflow_supervisor(worker, configuration, executor);
-}
-
-auto workflow_supervisor::run() -> async::task<std::expected<void, error>> {
-  if (_started) {
-    co_return std::unexpected(error(error_code::invalid_configuration, "workflow supervisor can only run once"));
-  }
-  _started                 = true;
-  const auto cancellation  = co_await async::current_stop_token();
-  const auto stop_children = [this]() -> async::task<std::optional<error>> {
-    _work_scope->request_stop();
-    std::stop_source drain_wait;
-    while (_work_scope->active() != 0U) {
-      // Yield behind queued child cancellation without advancing deterministic time.
-      co_await async::sleep_for(std::chrono::milliseconds::zero(), drain_wait.get_token());
-    }
-    auto result = _work_scope->snapshot();
-    if (!result.failures_.empty()) {
-      co_return error(error_code::store, "a workflow evaluator child terminated with an observed exception");
-    }
-    co_return std::nullopt;
-  };
-
-  while (!cancellation.stop_requested()) {
-    if (!_work_scope->snapshot().failures_.empty()) {
-      auto child_error = co_await stop_children();
-      co_return std::unexpected(std::move(*child_error));
-    }
-    // Subscribe to the notifier BEFORE the admit/dispatch store scan so that
-    // any commit that races the scan fires the wake callback and ensures the
-    // hint is not missed between the end of the scan and the start of the
-    // sleep.  Notifier callbacks wake this sleep by calling request_stop() on
-    // wake_source; the sleep's built-in stop callback then resumes the
-    // coroutine through the executor.  Shutdown safety is ensured by the
-    // registration destructor (which waits for in-flight invocations to
-    // complete when wake_reg is destroyed at the end of this block) followed
-    // by executor shutdown (which joins _work_scope before destroying the
-    // executor); the notifier quiesce helps by preventing new publishes but
-    // is not the primary safety mechanism.
-    {
-      auto                 wake_source = std::make_shared<std::stop_source>();
-      std::stop_callback   linked_cancel(cancellation, [ws = wake_source] { ws->request_stop(); });
-      notify::registration wake_reg;
-      if (_configuration.notifier_) {
-        wake_reg = _configuration.notifier_->subscribe([ws = wake_source](auto /*run_id*/, auto /*seq*/) { ws->request_stop(); });
-      }
-      // Admit and dispatch while the subscription is live so no hint is missed.
-      if (_configuration.control_reconcile_) {
-        auto reconciled = _configuration.control_reconcile_();
-        if (!reconciled) {
-          co_await stop_children();
-          co_return std::unexpected(error(error_code::store, std::move(reconciled.error())));
-        }
-      }
-      auto admitted = _worker->admit_pending();
-      if (!admitted) {
-        co_await stop_children();
-        co_return std::unexpected(std::move(admitted.error()));
-      }
-      while (_worker->active() < _configuration.max_concurrency_) {
-        auto dispatched = _worker->dispatch_one(*_work_scope);
-        if (!dispatched) {
-          co_await stop_children();
-          co_return std::unexpected(std::move(dispatched.error()));
-        }
-        if (!*dispatched) {
-          break;
-        }
-      }
-      co_await async::sleep_for(_configuration.poll_interval_, wake_source->get_token());
-      // wake_reg and linked_cancel destruct here, unregistering both callbacks.
-    }
-  }
-  if (auto child_error = co_await stop_children()) {
-    co_return std::unexpected(std::move(*child_error));
-  }
-  co_return std::expected<void, error>{};
 }
 
 auto replay(store::workflow_repository& workflows, store::activity_repository& activities,

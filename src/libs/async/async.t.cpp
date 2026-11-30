@@ -109,6 +109,21 @@ TEST_CASE("scope cancellation reaches children and destruction drains suspended 
   CHECK(executor.pending() == 0U);
 }
 
+TEST_CASE("a scope reports each completed child after counting it", "[async][scope][observer]") {
+  centurion::engine::async::manual_executor           executor;
+  std::vector<std::size_t>                            active_when_reported;
+  std::optional<centurion::engine::async::task_scope> scope;
+  scope.emplace(executor, [&] { active_when_reported.push_back(scope->active()); });
+
+  REQUIRE(scope->spawn(propagate_failure()));
+  REQUIRE(scope->spawn(propagate_failure()));
+  executor.run_until_idle();
+
+  // Both completions are reported, each after the scope stopped counting that child, failures included.
+  CHECK(active_when_reported == std::vector<std::size_t>{1U, 0U});
+  CHECK(scope->join().failures_.size() == 2U);
+}
+
 TEST_CASE("child exceptions are observed by the owning scope", "[async][task][error]") {
   centurion::engine::async::manual_executor executor;
   centurion::engine::async::task_scope      scope(executor);

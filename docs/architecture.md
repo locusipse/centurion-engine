@@ -29,7 +29,7 @@ src/cmds/centurion-workflow ──► src/<domain> ──► src/libs/<library> 
 | Layer | Directory | Holds |
 |---|---|---|
 | lib | `src/libs/<library>/` | facilities with no workflow concepts: version, error, JSON, logging, async, notify, crypto, command-line parsing |
-| domain | `src/<domain>/` | the engine itself: store, workflow, lua, activity, extension, and the runtime composition |
+| domain | `src/<domain>/` | the engine itself: store, workflow, lua, activity, extension, the scheduler, and the runtime composition |
 | cmd | `src/cmds/<command>/` | a binary: its entry point, its context, and its command handlers in `handlers/<domain>/` |
 
 `cmake/architecture.cmake` enforces this at configure time: libraries depend
@@ -60,7 +60,8 @@ repository.
 | `activity` | domain | `centurion.activity` | P3 | built |
 | `extension` | domain | `centurion.extension` | P3 | built |
 | `lua` | domain | `centurion.lua` | P3 | built |
-| `runtime` | domain | minimal composition (plan 3.4): recovery, run control, supervisors, bundle loading and starts | P4 | built |
+| `scheduler` | domain | (new, [ADR-0009](adr/0009-runtime-scheduling-policies.md)) the pass and when it runs; replaces the workflow and activity supervisors and takes run-control reconciliation from `runtime` | after P4 | built: the pass and the daemon loop |
+| `runtime` | domain | minimal composition (plan 3.4): recovery, bundle loading and starts, and starting the scheduler | P4 | built |
 | `cli` | lib | `etc.argpcli` (over CLI11): command trees, global options, help and usage | P4 | built |
 | `centurion-workflow` | cmd | (new) the engine's binary, with a handler family per domain ([CLI](cli.md)) | P4 | built |
 
@@ -82,9 +83,10 @@ and `bundle.cpp`).
 
 Domain edges, declared in `src/CMakeLists.txt` and enforced at configure
 time: `workflow`, `activity`, `extension` and `lua` build on `store`;
-`extension` builds on `activity`; `lua` builds on `workflow` and `extension`.
-Tests may cross these edges (the workflow worker's tests evaluate through
-`lua`).
+`extension` builds on `activity`; `lua` builds on `workflow` and `extension`;
+`scheduler` builds on `workflow` and `activity`; `runtime` builds on all of
+them. Tests may cross these edges (the workflow worker's tests evaluate
+through `lua`).
 
 Each domain module is its own domain directory under `src/` (for example
 `src/store/`), with its allowed edges declared next to it, mirroring the
@@ -110,3 +112,9 @@ committed state surviving a reopen, WAL mode, or contention between
 connections. Any path the store opens can be in memory, because
 `store::database` asks SQLite whether the database has a file rather than
 matching `:memory:`.
+
+A module whose fixtures another module's tests need keeps them in a
+`<module>_testing.hpp` next to its tests, in the namespace
+`centurion::engine::<module>::testing`. The scheduler's tests reuse
+[`activity_testing.hpp`](../src/activity/activity_testing.hpp) and
+[`workflow_testing.hpp`](../src/workflow/workflow_testing.hpp) that way.

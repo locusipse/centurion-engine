@@ -44,8 +44,7 @@ struct outcome {
 };
 
 auto invoke(workspace const& space, std::vector<std::string> words) -> outcome {
-  auto application =
-      cw::make_application(centurion::engine::runtime::runtime_options{.poll_interval_ = std::chrono::milliseconds{10}});
+  auto application = cw::make_application(centurion::engine::runtime::runtime_options{});
   REQUIRE(application.has_value());
   std::vector<std::string> argv{"centurion-workflow", "--database", space.path("engine.db")};
   argv.insert(argv.end(), words.begin(), words.end());

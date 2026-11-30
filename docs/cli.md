@@ -2,7 +2,7 @@
 
 `centurion-workflow` runs the engine in-process against one SQLite file.
 There's no daemon: a command that needs workflows to make progress (`--wait`,
-`serve`) runs the supervisors itself, and every other command reads or writes
+`serve`) runs the engine's scheduler itself, and every other command reads or writes
 the store and exits. Read-only commands can run against the same file at any
 time, because the database is in WAL mode.
 

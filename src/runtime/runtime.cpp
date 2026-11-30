@@ -1,5 +1,5 @@
 /// @file
-/// @brief Implements the runtime composition, recovery and run-control reconciliation.
+/// @brief Implements the runtime composition, recovery, and starting and stopping the scheduler.
 module centurion.engine.runtime;
 
 import std;
@@ -30,7 +30,7 @@ auto settled(store::run_status status) noexcept -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// recovery and control (moved from Centurion's runtime supervision partition)
+// recovery (moved from Centurion's runtime supervision partition)
 
 auto recover_workflows(store::workflow_repository& workflows, const std::function<std::string()>& identifiers,
                        const std::function<store::timestamp()>& now) -> std::expected<recovery_summary, store::error> {
@@ -100,48 +100,6 @@ auto recover_workflows(store::workflow_repository& workflows, const std::functio
   return summary;
 }
 
-auto reconcile_run_controls(store::run_control_repository& controls, workflow::workflow_worker& workflows,
-                            activity::activity_worker& activities, const std::function<std::string()>& identifiers,
-                            const std::function<store::timestamp()>& now) -> std::expected<void, std::string> {
-  auto controlled = controls.controlled_runs();
-  if (!controlled) {
-    return std::unexpected(std::string(controlled.error().message()));
-  }
-  std::set<std::string>           pause_roots;
-  std::unordered_set<std::string> evaluator_drained;
-  for (auto const& entry : *controlled) {
-    workflows.request_stop(entry.run_.id_);
-    if (workflows.evaluator_drained(entry.run_.id_)) {
-      evaluator_drained.insert(entry.run_.id_);
-    }
-    if (entry.run_.control_intent_ == store::run_control_intent::cancel) {
-      activities.request_stop_run(entry.run_.id_);
-    } else if (entry.run_.control_origin_run_id_) {
-      pause_roots.insert(*entry.run_.control_origin_run_id_);
-    }
-  }
-  for (auto const& root : pause_roots) {
-    auto quiesced = controls.quiesce(store::run_quiescence_request{
-        .run_id_                    = root,
-        .correlation_id_            = root,
-        .quiesced_at_               = now(),
-        .evaluator_drained_run_ids_ = evaluator_drained,
-        .event_factory_ = [&identifiers, root](std::string_view, std::string_view event_type, std::optional<std::string_view>,
-                                               std::uint64_t control_generation,
-                                               std::uint64_t) -> std::expected<store::run_control_event_values, store::error> {
-          return store::run_control_event_values{
-              .id_           = identifiers(),
-              .payload_json_ = std::format(
-                  R"json({{"schema_version":1,"control_generation":{},"control_origin_run_id":"{}","event_type":"{}"}})json",
-                  control_generation, root, event_type)};
-        }});
-    if (!quiesced) {
-      return std::unexpected(std::string(quiesced.error().message()));
-    }
-  }
-  return {};
-}
-
 // ---------------------------------------------------------------------------
 // the runtime
 
@@ -164,11 +122,10 @@ struct runtime::state {
   std::unique_ptr<activity::activity_worker>     activity_worker;
   std::string                                    default_engine_version;
   std::unique_ptr<async::thread_executor>        executor;
-  std::unique_ptr<workflow::workflow_supervisor> workflow_supervisor;
-  std::unique_ptr<activity::activity_supervisor> activity_supervisor;
+  std::unique_ptr<scheduler::scheduler>          scheduler;
   std::unique_ptr<async::task_scope>             scope;
   std::mutex                                     outcome_mutex;
-  std::optional<std::string>                     supervisor_failure;
+  std::optional<std::string>                     scheduler_failure;
 
   explicit state(runtime_options configured, store::database opened)
       : options(std::move(configured)), database(std::move(opened)) {
@@ -179,21 +136,12 @@ struct runtime::state {
 
 namespace {
 
-auto run_activity_supervisor(activity::activity_supervisor& supervisor, std::mutex& mutex, std::optional<std::string>& failure)
-    -> async::task<void> {
-  auto result = co_await supervisor.run();
+auto run_scheduler(scheduler::scheduler& scheduler, scheduler::daemon_policy policy, std::mutex& mutex,
+                   std::optional<std::string>& failure) -> async::task<void> {
+  auto result = co_await scheduler.run(policy);
   if (!result) {
     std::scoped_lock lock(mutex);
-    failure = std::format("activity supervisor: {}", result.error().message());
-  }
-}
-
-auto run_workflow_supervisor(workflow::workflow_supervisor& supervisor, std::mutex& mutex, std::optional<std::string>& failure)
-    -> async::task<void> {
-  auto result = co_await supervisor.run();
-  if (!result) {
-    std::scoped_lock lock(mutex);
-    failure = std::format("workflow supervisor: {}", result.error().message());
+    failure = std::format("scheduler: {}", result.error().message());
   }
 }
 
@@ -338,52 +286,29 @@ auto runtime::start() -> std::expected<void, error> {
   if (s.scope) {
     return {};
   }
-  s.executor               = std::make_unique<async::thread_executor>();
-  auto activity_supervisor = activity::activity_supervisor::create(
-      *s.activities, *s.activity_worker,
-      activity::supervisor_config{
-          .max_concurrency_ = s.options.activity_concurrency_,
-          .poll_interval_   = s.options.poll_interval_,
+  s.executor     = std::make_unique<async::thread_executor>();
+  auto scheduler = scheduler::scheduler::create(
+      scheduler::parts{
+          .workflows_       = s.workflows.get(),
+          .activities_      = s.activities.get(),
+          .controls_        = s.controls.get(),
+          .interactions_    = s.interactions.get(),
+          .workflow_worker_ = s.workflow_worker.get(),
+          .activity_worker_ = s.activity_worker.get(),
+          .clock_           = s.clock,
+          .identifiers_     = s.identifiers,
+          .notifier_        = &s.notifier,
           .after_recovery_ =
-              [&s](store::activity_recovery recovered) { settle_recovered_activities(*s.activities, s.identifiers, recovered); }},
-      s.clock, *s.executor);
-  if (!activity_supervisor) {
-    return std::unexpected(error(error_code::execution, std::string(activity_supervisor.error().message())));
-  }
-  s.activity_supervisor    = std::make_unique<activity::activity_supervisor>(std::move(*activity_supervisor));
-  auto workflow_supervisor = workflow::workflow_supervisor::create(
-      *s.workflow_worker,
-      workflow::supervisor_config{
-          .max_concurrency_   = s.options.workflow_concurrency_,
-          .poll_interval_     = s.options.poll_interval_,
-          .notifier_          = &s.notifier,
-          .control_reconcile_ = [&s]() -> std::expected<void, std::string> {
-            if (auto controlled =
-                    reconcile_run_controls(*s.controls, *s.workflow_worker, *s.activity_worker, s.identifiers, s.clock);
-                !controlled) {
-              return controlled;
-            }
-            if (auto recovered = s.interactions->pending_for_recovery(100); !recovered) {
-              return std::unexpected(std::string(recovered.error().message()));
-            }
-            auto expired = s.interactions->expire_due(utc_now(), 100, [&s](store::interaction const&, std::string_view) {
-              return std::expected<std::string, store::error>{s.identifiers()};
-            });
-            if (!expired) {
-              return std::unexpected(std::string(expired.error().message()));
-            }
-            return {};
-          },
+              [&s](store::activity_recovery recovered) { settle_recovered_activities(*s.activities, s.identifiers, recovered); },
       },
       *s.executor);
-  if (!workflow_supervisor) {
-    return std::unexpected(error(error_code::execution, std::string(workflow_supervisor.error().message())));
+  if (!scheduler) {
+    return std::unexpected(error(error_code::execution, std::string(scheduler.error().message())));
   }
-  s.workflow_supervisor = std::make_unique<workflow::workflow_supervisor>(std::move(*workflow_supervisor));
-  s.scope               = std::make_unique<async::task_scope>(*s.executor);
-  if (!s.scope->spawn(run_activity_supervisor(*s.activity_supervisor, s.outcome_mutex, s.supervisor_failure)) ||
-      !s.scope->spawn(run_workflow_supervisor(*s.workflow_supervisor, s.outcome_mutex, s.supervisor_failure))) {
-    return std::unexpected(error(error_code::execution, "the runtime scope refused a supervisor"));
+  s.scheduler = std::make_unique<scheduler::scheduler>(std::move(*scheduler));
+  s.scope     = std::make_unique<async::task_scope>(*s.executor);
+  if (!s.scope->spawn(run_scheduler(*s.scheduler, s.options.scheduling_, s.outcome_mutex, s.scheduler_failure))) {
+    return std::unexpected(error(error_code::execution, "the runtime scope refused the scheduler"));
   }
   return {};
 }
@@ -401,15 +326,14 @@ auto runtime::stop() -> std::expected<void, error> {
   s.scope->request_stop();
   auto joined = s.scope->join();
   s.scope.reset();
-  s.workflow_supervisor.reset();
-  s.activity_supervisor.reset();
+  s.scheduler.reset();
   s.executor.reset();
   if (!joined.failures_.empty()) {
-    return std::unexpected(error(error_code::shutdown, "a supervisor ended with an exception"));
+    return std::unexpected(error(error_code::shutdown, "the scheduler ended with an exception"));
   }
   std::scoped_lock lock(s.outcome_mutex);
-  if (s.supervisor_failure) {
-    return std::unexpected(error(error_code::shutdown, *s.supervisor_failure));
+  if (s.scheduler_failure) {
+    return std::unexpected(error(error_code::shutdown, *s.scheduler_failure));
   }
   return {};
 }

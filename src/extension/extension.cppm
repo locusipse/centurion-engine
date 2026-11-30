@@ -6,7 +6,7 @@
  * `centurion.engine.activity`'s internal callback shape. A descriptor freezes a namespaced contract identity,
  * schema digests, effect class, required capabilities, and concurrency policy. A registered factory
  * produces one handler instance per attempt; the registry adapts that pairing into a
- * `centurion::engine::activity::activity_registration` consumed unmodified by the existing worker/supervisor.
+ * `centurion::engine::activity::activity_registration` consumed unmodified by the existing activity worker.
  * Registration only proves an implementation exists; a separate authorization step admits invocation,
  * and every adapted dispatch re-checks authorization, the frozen effect class, and requested capability
  * containment before a handler instance is created, so registration alone can never grant invocation
