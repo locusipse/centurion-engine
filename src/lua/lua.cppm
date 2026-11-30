@@ -43,7 +43,7 @@ export enum class host_api {
    */
   durable_v4,
   /**
-   * @brief V4 plus a standard-library subset and the `json` table, for `lua-5.5-v5` (ADR-0007).
+   * @brief V4 plus a standard-library subset, the `json` table (ADR-0007) and the `regex` table (ADR-0008), for `lua-5.5-v5`.
    *
    * Opens `string`, `table`, `utf8` and `math` subsets and most of the base library, each function charged
    * against the instruction budget for the string bytes it reads and writes. `pcall` and `xpcall` never catch the

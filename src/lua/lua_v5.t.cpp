@@ -105,6 +105,11 @@ TEST_CASE("the lua-5.5-v5 global environment is exactly the frozen list", "[lua]
                                            "rawget",
                                            "rawlen",
                                            "rawset",
+                                           "regex.escape",
+                                           "regex.find",
+                                           "regex.gmatch",
+                                           "regex.gsub",
+                                           "regex.match",
                                            "select",
                                            "setmetatable",
                                            "string.byte",
@@ -408,4 +413,100 @@ workflow.complete("{}"))lua",
 workflow.complete("{}"))lua",
                             limits);
   CHECK(completed_with(paired) == "{}");
+}
+
+// ---- regex (ADR-0008) ----------------------------------------------------------------------------------------
+
+TEST_CASE("regex.find returns 1-based byte positions and captures, false for one that didn't take part", "[lua][v5][regex]") {
+  auto result = evaluate_v5(R"lua(
+local a = {regex.find("say: sign-off now", [[\bsign(ing)?[\s-]*off\b]])}
+local b = {regex.find("signing off", [[\bsign(ing)?[\s-]*off\b]])}
+local c = {regex.find("abc", "x")}
+local d = {regex.find("aXbX", "X", 3)}
+local e = {regex.find("aXbX", "X", -1)}
+local f = {regex.find("abc", "", 10)}
+workflow.complete(json.encode({a, b, #c, d, e, #f})))lua");
+  CHECK(completed_with(result) == R"json([[6,13,false],[1,11,"ing"],0,[4,4],[4,4],0])json");
+}
+
+TEST_CASE("regex.match returns the captures, or the whole match when there are none", "[lua][v5][regex]") {
+  auto result = evaluate_v5(R"lua(
+local whole = regex.match("turn 42 done", [[\d+]])
+local k, v = regex.match("key=value", [[(\w+)=(\w+)]])
+local named = regex.match("id: 7", [[(?P<id>\d)]])
+local folded = regex.match("HELLO", "(?i)hello")
+local letters = regex.match("año 2026", [[\p{L}+]])
+workflow.complete(json.encode({whole, k, v, named, folded, letters, regex.match("abc", "z") == nil})))lua");
+  CHECK(completed_with(result) == "[\"42\",\"key\",\"value\",\"7\",\"HELLO\",\"a\xc3\xb1o\",true]");
+}
+
+TEST_CASE("regex.gmatch iterates non-overlapping matches and skips an empty match where the last one ended", "[lua][v5][regex]") {
+  auto result = evaluate_v5(R"lua(
+local words, pairs_, empties = {}, {}, {}
+for w in regex.gmatch("one two  three", [[\w+]]) do words[#words + 1] = w end
+for k, v in regex.gmatch("a=1, b=2", [[(\w)=(\d)]]) do pairs_[#pairs_ + 1] = k .. v end
+for e in regex.gmatch("ab", [[x*]]) do empties[#empties + 1] = e end
+workflow.complete(json.encode({words, pairs_, #empties})))lua");
+  CHECK(completed_with(result) == R"json([["one","two","three"],["a1","b2"],3])json");
+}
+
+TEST_CASE("regex.gsub replaces with a template, a table or a function, and counts", "[lua][v5][regex]") {
+  auto result = evaluate_v5(R"lua(
+local swapped, n1 = regex.gsub("a=1, b=2", [[(\w)=(\d)]], [[\2=\1]])
+local mapped, n2 = regex.gsub("cat dog cow", [[\w+]], {cat = "feline", dog = false})
+local upper, n3 = regex.gsub("one two", [[\w+]], function(w) return w:upper() end)
+local limited, n4 = regex.gsub("aaa", "a", "b", 2)
+local spaced = regex.gsub("abc", "", "-")
+local slash = regex.gsub("x", "x", [[\\\0]])
+local ok = pcall(regex.gsub, "x", "x", [[\q]])
+local ok_group = pcall(regex.gsub, "x", "x", [[\1]])
+workflow.complete(json.encode({swapped, n1, mapped, n2, upper, n3, limited, n4, spaced, slash, ok, ok_group})))lua");
+  CHECK(completed_with(result) == R"json(["1=a, 2=b",2,"feline dog cow",3,"ONE TWO",2,"bba",2,"-a-b-c-","\\x",false,false])json");
+}
+
+TEST_CASE("regex.escape quotes metacharacters for a literal search", "[lua][v5][regex]") {
+  auto result = evaluate_v5(R"lua(
+local literal = "a.b*(c)"
+workflow.complete(json.encode({{regex.find("xa.b*(c)", regex.escape(literal))}, regex.find("xaXbbc", regex.escape(literal)) == nil})))lua");
+  CHECK(completed_with(result) == R"json([[2,8],true])json");
+}
+
+TEST_CASE("regex refuses invalid, oversized and backtracking-only patterns with catchable errors", "[lua][v5][regex]") {
+  auto result = evaluate_v5(R"lua(
+local function refused(pattern) local ok, message = pcall(regex.find, "x", pattern) return (not ok) and message:sub(1, 6) == "regex:" end
+workflow.complete(json.encode({
+  refused("("), refused([[(a)\1]]), refused("(?=a)"), refused(string.rep("a", 4097)), refused("\255"),
+  refused(string.rep("a", 4096)) == false,
+  refused("((((((((((a{1,1000}){1,1000}){1,1000}){1,1000}))))))))"),
+})))lua",
+                            lua::sandbox_limits{.memory_bytes_ = 4U * 1024U * 1024U, .instructions_ = 10'000'000});
+  CHECK(completed_with(result) == R"json([true,true,true,true,true,true,true])json");
+}
+
+TEST_CASE("regex charges the budget for the subject it scans and the pattern it compiles", "[lua][v5][regex][metering]") {
+  auto const limits  = lua::sandbox_limits{.memory_bytes_ = 4U * 1024U * 1024U, .instructions_ = 200'000};
+  auto const subject = std::string{"local s = string.rep(\"a\", 65536)\n"};
+  // 100 scans of 64 KiB is 409,600 instructions: over the budget.
+  auto scans = evaluate_v5(subject + R"lua(for i = 1, 100 do regex.find(s, "b") end
+workflow.complete("{}"))lua",
+                           limits);
+  CHECK(failed_with(scans, "lua_runtime_error"));
+  // 1 KiB patterns cost 16,384 instructions to compile; 40 distinct ones overflow the cache and the budget.
+  auto compiles = evaluate_v5(R"lua(for i = 1, 40 do regex.find("x", string.rep("a", 1000) .. i) end
+workflow.complete("{}"))lua",
+                              limits);
+  CHECK(failed_with(compiles, "lua_runtime_error"));
+  // The same pattern again is a cache hit: compiled once.
+  auto cached = evaluate_v5(R"lua(local p = string.rep("a", 1000) for i = 1, 40 do regex.find("x", p) end
+workflow.complete("{}"))lua",
+                            limits);
+  CHECK(completed_with(cached) == "{}");
+}
+
+TEST_CASE("regex matching stays linear on a pattern that makes backtracking engines explode", "[lua][v5][regex]") {
+  // (a*)*b against a long run of a's is exponential for a backtracking matcher; RE2 scans it once.
+  auto result = evaluate_v5(R"lua(
+local s = string.rep("a", 100000)
+workflow.complete(json.encode({regex.find(s, "(a*)*b") == nil})))lua");
+  CHECK(completed_with(result) == "[true]");
 }

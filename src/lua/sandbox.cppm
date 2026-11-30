@@ -24,12 +24,22 @@ enum class unwind : std::uint8_t {
   memory,   ///< The memory limit was reached.
 };
 
+/// The compiled `regex` patterns of one evaluation (ADR-0008). Defined where RE2 is included.
+struct regex_cache;
+
+/// Destroys a `regex_cache`.
+struct regex_cache_deleter {
+  /// Destroys @p cache.
+  auto operator()(regex_cache* cache) const noexcept -> void;
+};
+
 /// Per-evaluation limits and unwinding state, reachable from the `lua_State`'s extra space.
 struct control {
   std::uint64_t remaining_instructions_{}; ///< Instructions left in the budget.
   std::size_t   memory_limit_{};           ///< The allocator ceiling, which also bounds `json.encode`'s output.
   unwind        unwinding_{unwind::none};  ///< The engine's unwind in progress, if any.
   void const*   boundary_{};               ///< For `unwind::boundary`, the sentinel the evaluation stopped with.
+  std::unique_ptr<regex_cache, regex_cache_deleter> regexes_{}; ///< Compiled patterns, created on first use.
 };
 
 /// VM instructions between two instruction-hook calls.
@@ -59,6 +69,9 @@ auto charge(lua_State* state, std::uint64_t instructions) -> void;
 
 /// The instruction hook: charges `hook_granularity` per call.
 auto instruction_hook(lua_State* state, lua_Debug* debug) -> void;
+
+/// Pushes the `regex` table of `lua-5.5-v5` (ADR-0008).
+auto push_regex_table(lua_State* state) -> void;
 
 /// Opens the `lua-5.5-v5` global environment: the standard-library subset and `json`. A `lua_CFunction`, run
 /// under `lua_pcall` so running out of memory while opening is an ordinary evaluation failure.

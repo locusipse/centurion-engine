@@ -162,6 +162,64 @@ if(lua_ADDED)
   endif()
 endif()
 
+# Abseil LTS 20260817.0: required by RE2 (below), and used by nothing else.
+# https://github.com/abseil/abseil-cpp. Built through its own CMake; only the
+# targets RE2 links are compiled (EXCLUDE_FROM_ALL). Tests and install rules
+# are off.
+CPMAddPackage(
+  NAME absl
+  VERSION 20260817.0
+  URL "https://github.com/abseil/abseil-cpp/releases/download/20260817.0/abseil-cpp-20260817.0.tar.gz"
+  URL_HASH "SHA256=f7e05179df39c45434cad433f5783840bb3788ef322976f9138bc6b72b3a107d"
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES
+  OPTIONS
+    "ABSL_PROPAGATE_CXX_STD ON"
+    "CMAKE_CXX_STANDARD 20"
+    "CMAKE_CXX_SCAN_FOR_MODULES OFF"
+    "ABSL_BUILD_TESTING OFF"
+    "ABSL_BUILD_TEST_HELPERS OFF"
+    "ABSL_ENABLE_INSTALL OFF")
+if(NOT TARGET absl::strings)
+  message(FATAL_ERROR "absl::strings was not provided by vendor/.")
+endif()
+
+# RE2 2025-11-05: the regular expressions behind lua-5.5-v5's regex table
+# (ADR-0008). https://github.com/google/re2. Linear-time matching, with its own
+# Unicode tables. RE2's CMakeLists.txt calls find_package(absl), so it is never
+# run: the release is vendored DOWNLOAD_ONLY and its library sources (RE2's own
+# RE2_SOURCES list, without ICU) are compiled here against the vendored Abseil.
+# Upgrading RE2 means checking that list again, and recording which Unicode
+# version its tables move to.
+CPMAddPackage(
+  NAME re2
+  VERSION 2025-11-05
+  URL "https://github.com/google/re2/releases/download/2025-11-05/re2-2025-11-05.tar.gz"
+  URL_HASH "SHA256=87f6029d2f6de8aa023654240a03ada90e876ce9a4676e258dd01ea4c26ffd67"
+  DOWNLOAD_ONLY YES
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES)
+if(re2_ADDED)
+  set(_ce_re2_sources
+      re2/bitmap256.cc re2/bitstate.cc re2/compile.cc re2/dfa.cc re2/filtered_re2.cc re2/mimics_pcre.cc re2/nfa.cc
+      re2/onepass.cc re2/parse.cc re2/perl_groups.cc re2/prefilter.cc re2/prefilter_tree.cc re2/prog.cc re2/re2.cc
+      re2/regexp.cc re2/set.cc re2/simplify.cc re2/tostring.cc re2/unicode_casefold.cc re2/unicode_groups.cc
+      util/rune.cc util/strutil.cc)
+  list(TRANSFORM _ce_re2_sources PREPEND "${re2_SOURCE_DIR}/")
+  add_library(centurion_engine_re2 STATIC ${_ce_re2_sources})
+  set_target_properties(centurion_engine_re2 PROPERTIES CXX_STANDARD 20 CXX_SCAN_FOR_MODULES OFF)
+  # This Abseil deprecates mutex calls that this RE2 still makes. Third-party code, so only warned about upstream.
+  target_compile_options(centurion_engine_re2 PRIVATE -Wno-deprecated-declarations)
+  add_library(re2::re2 ALIAS centurion_engine_re2)
+  target_include_directories(centurion_engine_re2 SYSTEM PUBLIC "${re2_SOURCE_DIR}")
+  # RE2's own list of the Abseil targets it links, less absl::flags, which only
+  # util/pcre.cc (not built) uses.
+  target_link_libraries(centurion_engine_re2 PUBLIC
+    absl::absl_check absl::absl_log absl::base absl::core_headers absl::fixed_array absl::flat_hash_map
+    absl::flat_hash_set absl::hash absl::inlined_vector absl::optional absl::span absl::str_format absl::strings
+    absl::synchronization)
+endif()
+
 # CLI11: argument parsing behind centurion.engine.cli (replaces etc.argpcli).
 # Header-only; used only in the CLI module's implementation unit.
 CPMAddPackage(
