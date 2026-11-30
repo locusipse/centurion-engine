@@ -234,6 +234,25 @@ TEST_CASE("checking a script evaluates it once and stores nothing", "[runtime][s
   CHECK(runs->empty());
 }
 
+TEST_CASE("a runtime without extensions serves lua-5.5-v5 by name but not by default", "[runtime][script][v5]") {
+  workspace space;
+  auto      host = open(space);
+  CHECK(host.default_engine_version() == "lua-5.5-v2");
+
+  auto decoded = rt::check_script(host, "workflow.complete(json.encode(json.decode(workflow.input())))", "lua-5.5-v5",
+                                  R"({"b":1,"a":[true]})");
+  REQUIRE(decoded.has_value());
+  CHECK(decoded->status_ == centurion::engine::workflow::evaluation_status::completed);
+  CHECK(decoded->result_json_ == R"({"a":[true],"b":1})");
+
+  // With no extensions, the v5 resolver registers nothing: scheduling an activity is refused, as on v4.
+  auto scheduled = rt::check_script(host, R"(workflow.activity("k", "some.type", "{}"))", "lua-5.5-v5", "{}");
+  REQUIRE(scheduled.has_value());
+  CHECK(scheduled->status_ == centurion::engine::workflow::evaluation_status::failed);
+  REQUIRE(scheduled->error_json_.has_value());
+  CHECK(scheduled->error_json_->contains("unknown_contract"));
+}
+
 TEST_CASE("recovery admits pending runs left by a previous process", "[runtime][recovery]") {
   workspace   space;
   std::string run_id;
