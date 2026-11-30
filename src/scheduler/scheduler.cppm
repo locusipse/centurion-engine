@@ -62,6 +62,7 @@ export struct limits {
 
 /// What one pass did and found.
 export struct pass_report {
+  std::uint64_t                   ordinal_{};               ///< This pass's number, from 1, counted when it began.
   std::size_t                     interactions_expired_{};  ///< Pending interactions past their expiry.
   std::size_t                     leases_recovered_{};      ///< Expired leases returned to pending or parked.
   std::size_t                     timers_fired_{};          ///< Retry timers fired.
@@ -86,6 +87,23 @@ export struct daemon_policy {
   std::chrono::milliseconds fallback_interval_{std::chrono::seconds{1}};
 };
 
+/// Why a wait on the engine returned.
+export enum class wait_outcome {
+  settled,   ///< The run finished, or waits on something outside the engine (an answer, a resume).
+  blocked,   ///< Nothing in this process can move the run, and no deadline falls inside the wait.
+  timed_out, ///< The wait ended with the run still moving.
+  quiescent, ///< (`immediate`) Nothing is runnable now; see the next deadline and what is in flight.
+};
+
+/// What a wait on the engine found when it returned.
+export struct wait_report {
+  wait_outcome                       outcome_{wait_outcome::quiescent}; ///< Why it returned.
+  std::optional<store::workflow_run> run_{};                            ///< The run waited on, as last read.
+  std::string                        reason_{};                         ///< For `blocked`, what the run waits on, in one line.
+  std::optional<store::timestamp>    next_deadline_{};                  ///< The earliest timer, lease or expiry, if any.
+  std::size_t                        in_flight_{};                      ///< Evaluations and activities still running.
+};
+
 /// The sleep after a pass that leaves a deadline already past. The pass could not act on it, and sleeping
 /// until it would wake the loop at once, over and over.
 export inline constexpr std::chrono::milliseconds minimum_sleep{10};
@@ -108,10 +126,11 @@ export auto reconcile_run_controls(store::run_control_repository& controls, work
 export class scheduler {
   struct wake_state;
 
-  parts                              _parts;
-  std::shared_ptr<wake_state>        _wake;
-  std::unique_ptr<async::task_scope> _children;
-  bool                               _started{};
+  parts                                       _parts;
+  std::shared_ptr<wake_state>                 _wake;
+  std::unique_ptr<async::task_scope>          _children;
+  std::unique_ptr<std::atomic<std::uint64_t>> _passes;
+  bool                                        _started{};
 
   scheduler(parts borrowed, async::executor& executor);
   auto stop_children() -> async::task<std::optional<error>>;
@@ -147,8 +166,23 @@ public:
   /// already past), or until a commit is notified or a child finishes. On cancellation it stops and drains its
   /// children; an evaluation or activity cut short stays recoverable in the store.
   /// @param policy Limits and the fallback interval.
+  /// @param observer Called on the loop's executor after each pass with its report, or empty. A
+  ///        `command` wait uses it to see the engine go idle. Must not throw.
   /// @return Success when cancelled, or the first `store` or `child_failed` error.
-  auto run(daemon_policy policy) -> async::task<std::expected<void, error>>;
+  auto run(daemon_policy policy, std::function<void(pass_report const&)> observer = {})
+      -> async::task<std::expected<void, error>>;
+
+  /// Ends the loop's current sleep, or the next one if it is mid-pass. Safe from any thread.
+  auto wake() -> void;
+
+  /// Returns how many passes have begun. A pass whose `ordinal_` is greater than a value read after
+  /// a commit began after that commit, so it saw it.
+  /// @return The count.
+  [[nodiscard]] auto passes_begun() const noexcept -> std::uint64_t;
+
+  /// Returns whether an evaluation or activity child has ended with an exception.
+  /// @return Whether any child failed.
+  [[nodiscard]] auto child_failed() const -> bool;
 
   /// Returns the evaluations and activities running now.
   /// @return The count.

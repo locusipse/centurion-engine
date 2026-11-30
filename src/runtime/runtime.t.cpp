@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.engine.runtime;
+import centurion.engine.scheduler;
 import centurion.engine.store;
 import centurion.engine.workflow;
 import std;
@@ -171,12 +172,15 @@ TEST_CASE("a started runtime runs a bundle to completion and replays it", "[runt
   REQUIRE(host.recover().has_value());
   REQUIRE(host.start().has_value());
   CHECK(host.running());
-  auto settled = host.wait_until_settled(run->id_, std::chrono::seconds{20});
+  auto waited = host.run_until_settled(run->id_, std::chrono::seconds{20});
+  CHECK(host.running()); // started before the wait, so the wait leaves it running
   REQUIRE(host.stop().has_value());
   CHECK_FALSE(host.running());
-  REQUIRE(settled.has_value());
-  CHECK(settled->status_ == st::run_status::completed);
-  CHECK(settled->result_json_ == R"({"who":"a"})");
+  REQUIRE(waited.has_value());
+  CHECK(waited->outcome_ == centurion::engine::scheduler::wait_outcome::settled);
+  REQUIRE(waited->run_.has_value());
+  CHECK(waited->run_->status_ == st::run_status::completed);
+  CHECK(waited->run_->result_json_ == R"({"who":"a"})");
 
   auto consistent = host.replay(run->id_);
   REQUIRE(consistent.has_value());
@@ -204,11 +208,12 @@ TEST_CASE("script runs reuse their generated definition and wait on interactions
   REQUIRE(edited.has_value());
   CHECK(edited->definition_id_ != first->definition_id_);
 
-  REQUIRE(host.start().has_value());
-  auto waiting = host.wait_until_settled(first->id_, std::chrono::seconds{20});
-  REQUIRE(host.stop().has_value());
+  auto waiting = host.run_until_settled(first->id_, std::chrono::seconds{20});
+  CHECK_FALSE(host.running()); // the wait started the scheduler, so it stopped it
   REQUIRE(waiting.has_value());
-  CHECK(waiting->status_ == st::run_status::waiting_user);
+  CHECK(waiting->outcome_ == centurion::engine::scheduler::wait_outcome::settled);
+  REQUIRE(waiting->run_.has_value());
+  CHECK(waiting->run_->status_ == st::run_status::waiting_user);
 }
 
 TEST_CASE("checking a script evaluates it once and stores nothing", "[runtime][script]") {
@@ -250,4 +255,121 @@ TEST_CASE("recovery admits pending runs left by a previous process", "[runtime][
   REQUIRE(run.has_value());
   REQUIRE(run->has_value());
   CHECK((**run).status_ == st::run_status::runnable);
+}
+
+TEST_CASE("a wait on a run nothing here can move returns blocked at once", "[runtime][scheduling][command]") {
+  workspace  space;
+  auto       host          = open(space);
+  auto const now           = rt::utc_now();
+  auto const definition_id = host.new_identifier();
+  // A definition for a host surface this process doesn't serve: admitted, but never evaluated.
+  REQUIRE(host.workflows()
+              .insert_definition(st::workflow_definition{.id_                    = definition_id,
+                                                         .name_                  = "elsewhere",
+                                                         .version_               = 1,
+                                                         .source_                = "return workflow.complete('{}')",
+                                                         .source_sha256_         = std::string(64, 'e'),
+                                                         .lua_version_           = "5.5",
+                                                         .engine_version_        = "lua-9-v9",
+                                                         .capabilities_json_     = "{}",
+                                                         .default_policy_json_   = "{}",
+                                                         .origin_                = st::workflow_origin::generated,
+                                                         .created_by_session_id_ = std::nullopt,
+                                                         .created_at_            = now})
+              .has_value());
+  auto const run_id = host.new_identifier();
+  REQUIRE(host.workflows()
+              .create_run(st::new_workflow_run{.id_                    = run_id,
+                                               .definition_id_         = definition_id,
+                                               .parent_run_id_         = std::nullopt,
+                                               .root_run_id_           = std::nullopt,
+                                               .continued_from_run_id_ = std::nullopt,
+                                               .history_generation_    = 0,
+                                               .parent_command_key_    = std::nullopt,
+                                               .input_json_            = "{}",
+                                               .policy_snapshot_json_  = "{}",
+                                               .budget_snapshot_json_  = "{}",
+                                               .auto_resume_           = true,
+                                               .event_id_              = host.new_identifier(),
+                                               .correlation_id_        = run_id,
+                                               .started_payload_json_  = "{}",
+                                               .created_at_            = now})
+              .has_value());
+
+  auto const began  = std::chrono::steady_clock::now();
+  auto       waited = host.run_until_settled(run_id, std::chrono::seconds{30});
+  REQUIRE(waited.has_value());
+  CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds{10}); // not the timeout
+  CHECK(waited->outcome_ == centurion::engine::scheduler::wait_outcome::blocked);
+  REQUIRE(waited->run_.has_value());
+  CHECK(waited->run_->status_ == st::run_status::runnable);
+  CHECK(waited->reason_.find("lua-9-v9") != std::string::npos);
+  CHECK(waited->in_flight_ == 0U);
+  CHECK_FALSE(host.running());
+}
+
+TEST_CASE("drain runs a script to completion on the calling thread", "[runtime][scheduling][immediate]") {
+  workspace space;
+  auto      host = open(space);
+  auto      run  = rt::start_script_run(
+      host, rt::script_start{.source_ = "return workflow.complete(workflow.input())", .name_ = "now", .principal_ = "local"});
+  REQUIRE(run.has_value());
+
+  auto drained = host.drain();
+  REQUIRE(drained.has_value());
+  CHECK(drained->outcome_ == centurion::engine::scheduler::wait_outcome::quiescent);
+  CHECK(drained->in_flight_ == 0U);
+  CHECK_FALSE(drained->next_deadline_.has_value());
+  CHECK_FALSE(host.running());
+  auto finished = host.workflows().run(run->id_);
+  REQUIRE(finished.has_value());
+  REQUIRE(finished->has_value());
+  CHECK((**finished).status_ == st::run_status::completed);
+
+  // The thread policy and the calling-thread policy don't run at once.
+  REQUIRE(host.start().has_value());
+  auto refused = host.drain();
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == rt::error_code::execution);
+  REQUIRE(host.stop().has_value());
+}
+
+TEST_CASE("drain reports the next deadline and acts on it once the lent clock passes it", "[runtime][scheduling][immediate]") {
+  workspace  space;
+  auto       host    = open(space);
+  auto const start   = rt::utc_now();
+  auto const expires = start + std::chrono::seconds{5};
+  auto const source  = std::format(
+      R"lua(local answer = workflow.interact("ask", [[{{"version":1,"prompt":"Go?","type":"approval","expires_at":{}}}]])
+return workflow.complete("{{}}"))lua",
+      expires.time_since_epoch().count());
+  auto run = rt::start_script_run(host, rt::script_start{.source_ = source, .name_ = "expiring", .principal_ = "local"});
+  REQUIRE(run.has_value());
+
+  auto clock_at = start;
+  auto clock    = [&clock_at] { return clock_at; };
+  auto first    = host.drain(clock);
+  REQUIRE(first.has_value());
+  CHECK(first->outcome_ == centurion::engine::scheduler::wait_outcome::quiescent);
+  CHECK(first->next_deadline_ == expires);
+  auto waiting = host.workflows().run(run->id_);
+  REQUIRE(waiting.has_value());
+  REQUIRE(waiting->has_value());
+  CHECK((**waiting).status_ == st::run_status::waiting_user);
+
+  // Nothing happens before the deadline, however often the caller drains.
+  clock_at = expires - std::chrono::milliseconds{1};
+  REQUIRE(host.drain(clock).has_value());
+  waiting = host.workflows().run(run->id_);
+  REQUIRE(waiting.has_value());
+  CHECK((**waiting).status_ == st::run_status::waiting_user);
+
+  clock_at    = expires;
+  auto second = host.drain(clock);
+  REQUIRE(second.has_value());
+  CHECK_FALSE(second->next_deadline_.has_value());
+  auto moved = host.workflows().run(run->id_);
+  REQUIRE(moved.has_value());
+  REQUIRE(moved->has_value());
+  CHECK((**moved).status_ != st::run_status::waiting_user);
 }

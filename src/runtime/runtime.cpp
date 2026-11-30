@@ -108,7 +108,8 @@ struct runtime::state {
   runtime_options                                options;
   crypto::uuid_v7_source                         uuids;
   std::function<std::string()>                   identifiers;
-  std::function<store::timestamp()>              clock{utc_now};
+  std::function<store::timestamp()>              clock_override;
+  std::function<store::timestamp()>              clock;
   store::database                                database;
   notify::run_notifier                           notifier;
   std::unique_ptr<store::workflow_repository>    workflows;
@@ -126,24 +127,30 @@ struct runtime::state {
   std::unique_ptr<async::task_scope>             scope;
   std::mutex                                     outcome_mutex;
   std::optional<std::string>                     scheduler_failure;
+  // What `run_until_settled` watches: the latest pass, and whether the loop has ended.
+  std::mutex                            watch_mutex;
+  std::condition_variable               watch_cv;
+  std::optional<scheduler::pass_report> latest_pass;
+  bool                                  loop_ended{};
+  // The `immediate` policy's executor and scheduler, kept between drains; declared in this order so
+  // the scheduler, whose children run on the executor, is destroyed first.
+  std::unique_ptr<async::manual_executor> manual;
+  std::unique_ptr<scheduler::scheduler>   immediate;
+  std::optional<store::timestamp>         manual_epoch;
 
   explicit state(runtime_options configured, store::database opened)
       : options(std::move(configured)), database(std::move(opened)) {
     identifiers = [this] { return uuids(); };
+    // Everything that reads time reads it through here, so `drain` can lend the caller's clock.
+    clock = [this] { return clock_override ? clock_override() : utc_now(); };
   }
 };
 /// @endcond
 
 namespace {
 
-auto run_scheduler(scheduler::scheduler& scheduler, scheduler::daemon_policy policy, std::mutex& mutex,
-                   std::optional<std::string>& failure) -> async::task<void> {
-  auto result = co_await scheduler.run(policy);
-  if (!result) {
-    std::scoped_lock lock(mutex);
-    failure = std::format("scheduler: {}", result.error().message());
-  }
-}
+auto settle_recovered_activities(store::activity_repository& activities, const std::function<std::string()>& identifiers,
+                                 store::activity_recovery const& recovered) -> void;
 
 auto settle_recovered_activities(store::activity_repository& activities, const std::function<std::string()>& identifiers,
                                  store::activity_recovery const& recovered) -> void {
@@ -159,12 +166,82 @@ auto settle_recovered_activities(store::activity_repository& activities, const s
 
 } // namespace
 
+/// @cond internal
+struct internals {
+  static auto scheduler_parts(runtime::state& s) -> scheduler::parts {
+    return scheduler::parts{
+        .workflows_       = s.workflows.get(),
+        .activities_      = s.activities.get(),
+        .controls_        = s.controls.get(),
+        .interactions_    = s.interactions.get(),
+        .workflow_worker_ = s.workflow_worker.get(),
+        .activity_worker_ = s.activity_worker.get(),
+        .clock_           = s.clock,
+        .identifiers_     = s.identifiers,
+        .notifier_        = &s.notifier,
+        .after_recovery_ =
+            [&s](store::activity_recovery recovered) { settle_recovered_activities(*s.activities, s.identifiers, recovered); },
+    };
+  }
+
+  static auto run_scheduler(runtime::state& s) -> async::task<void> {
+    auto result = co_await s.scheduler->run(s.options.scheduling_, [&s](scheduler::pass_report const& report) {
+      {
+        std::scoped_lock lock(s.watch_mutex);
+        s.latest_pass = report;
+      }
+      s.watch_cv.notify_all();
+    });
+    if (!result) {
+      std::scoped_lock lock(s.outcome_mutex);
+      s.scheduler_failure = std::format("scheduler: {}", result.error().message());
+    }
+    {
+      std::scoped_lock lock(s.watch_mutex);
+      s.loop_ended = true;
+    }
+    s.watch_cv.notify_all();
+  }
+
+  // What an idle process's unsettled run waits on, in one line.
+  static auto blocked_reason(runtime::state& s, store::workflow_run const& run) -> std::string {
+    switch (run.status_) {
+    case store::run_status::waiting_activity:
+      return "it waits on an activity that no handler in this process serves";
+    case store::run_status::waiting_retry:
+      return "it waits for a retry timer that falls after the wait ends";
+    case store::run_status::suspended:
+      return "it is suspended and needs a resume";
+    case store::run_status::running:
+      return "another process is evaluating it";
+    case store::run_status::pending:
+      return run.control_intent_ ? "it is pending under a pause or cancel request" : "it is pending and was not admitted";
+    case store::run_status::runnable: {
+      auto definition = s.workflows->definition(run.definition_id_);
+      if (definition && *definition) {
+        return std::format("it is runnable, but no evaluator in this process serves {}", (**definition).engine_version_);
+      }
+      return "it is runnable, but no evaluator in this process serves it";
+    }
+    default:
+      return "nothing in this process can move it";
+    }
+  }
+};
+/// @endcond
+
 runtime::runtime(std::unique_ptr<state> composed) : _state(std::move(composed)) {
 }
 
 runtime::~runtime() {
   if (_state) {
     static_cast<void>(stop());
+    auto& s = *_state;
+    s.workflows->clear_event_hook();
+    s.activities->clear_event_hook();
+    s.controls->clear_event_hook();
+    s.interactions->clear_event_hook();
+    s.notifier.quiesce();
   }
 }
 
@@ -286,28 +363,27 @@ auto runtime::start() -> std::expected<void, error> {
   if (s.scope) {
     return {};
   }
+  if (s.immediate) {
+    if (s.immediate->in_flight() != 0U) {
+      return std::unexpected(error(error_code::execution, "drain until nothing is in flight before starting the scheduler"));
+    }
+    s.immediate.reset();
+    s.manual.reset();
+    s.manual_epoch.reset();
+  }
   s.executor     = std::make_unique<async::thread_executor>();
-  auto scheduler = scheduler::scheduler::create(
-      scheduler::parts{
-          .workflows_       = s.workflows.get(),
-          .activities_      = s.activities.get(),
-          .controls_        = s.controls.get(),
-          .interactions_    = s.interactions.get(),
-          .workflow_worker_ = s.workflow_worker.get(),
-          .activity_worker_ = s.activity_worker.get(),
-          .clock_           = s.clock,
-          .identifiers_     = s.identifiers,
-          .notifier_        = &s.notifier,
-          .after_recovery_ =
-              [&s](store::activity_recovery recovered) { settle_recovered_activities(*s.activities, s.identifiers, recovered); },
-      },
-      *s.executor);
+  auto scheduler = scheduler::scheduler::create(internals::scheduler_parts(s), *s.executor);
   if (!scheduler) {
     return std::unexpected(error(error_code::execution, std::string(scheduler.error().message())));
   }
   s.scheduler = std::make_unique<scheduler::scheduler>(std::move(*scheduler));
-  s.scope     = std::make_unique<async::task_scope>(*s.executor);
-  if (!s.scope->spawn(run_scheduler(*s.scheduler, s.options.scheduling_, s.outcome_mutex, s.scheduler_failure))) {
+  {
+    std::scoped_lock lock(s.watch_mutex);
+    s.latest_pass.reset();
+    s.loop_ended = false;
+  }
+  s.scope = std::make_unique<async::task_scope>(*s.executor);
+  if (!s.scope->spawn(internals::run_scheduler(s))) {
     return std::unexpected(error(error_code::execution, "the runtime scope refused the scheduler"));
   }
   return {};
@@ -315,14 +391,12 @@ auto runtime::start() -> std::expected<void, error> {
 
 auto runtime::stop() -> std::expected<void, error> {
   auto& s = *_state;
+  s.immediate.reset();
+  s.manual.reset();
+  s.manual_epoch.reset();
   if (!s.scope) {
     return {};
   }
-  s.workflows->clear_event_hook();
-  s.activities->clear_event_hook();
-  s.controls->clear_event_hook();
-  s.interactions->clear_event_hook();
-  s.notifier.quiesce();
   s.scope->request_stop();
   auto joined = s.scope->join();
   s.scope.reset();
@@ -342,25 +416,144 @@ auto runtime::running() const noexcept -> bool {
   return _state && _state->scope != nullptr;
 }
 
-auto runtime::wait_until_settled(std::string_view run_id, std::chrono::milliseconds timeout)
-    -> std::expected<store::workflow_run, error> {
-  auto const deadline = std::chrono::steady_clock::now() + timeout;
-  while (true) {
-    auto run = _state->workflows->run(run_id);
+auto runtime::run_until_settled(std::string_view run_id, std::chrono::milliseconds timeout)
+    -> std::expected<scheduler::wait_report, error> {
+  auto&      s    = *_state;
+  auto const read = [&]() -> std::expected<store::workflow_run, error> {
+    auto run = s.workflows->run(run_id);
     if (!run) {
       return std::unexpected(error(error_code::store, std::string(run.error().message())));
     }
     if (!*run) {
       return std::unexpected(error(error_code::not_found, std::format("workflow run {} does not exist", run_id)));
     }
-    if (settled((**run).status_)) {
-      return std::move(**run);
-    }
-    if (std::chrono::steady_clock::now() >= deadline) {
-      return std::unexpected(error(error_code::timeout, std::format("workflow run {} did not settle in time", run_id)));
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    return std::move(**run);
+  };
+  auto const report = [](scheduler::wait_outcome outcome, store::workflow_run run, std::string reason = {},
+                         std::optional<scheduler::pass_report> const& pass = std::nullopt) {
+    return scheduler::wait_report{
+        .outcome_       = outcome,
+        .run_           = std::move(run),
+        .reason_        = std::move(reason),
+        .next_deadline_ = pass ? pass->next_deadline_ : std::nullopt,
+        .in_flight_     = pass ? pass->evaluations_in_flight_ + pass->activities_in_flight_ : 0U,
+    };
+  };
+
+  auto initial = read();
+  if (!initial) {
+    return std::unexpected(std::move(initial.error()));
   }
+  if (settled(initial->status_)) {
+    return report(scheduler::wait_outcome::settled, std::move(*initial));
+  }
+  bool const started_here = !running();
+  if (started_here) {
+    if (auto started = start(); !started) {
+      return std::unexpected(std::move(started.error()));
+    }
+  }
+  auto const finish = [&](std::expected<scheduler::wait_report, error> result) -> std::expected<scheduler::wait_report, error> {
+    if (started_here) {
+      if (auto stopped = stop(); !stopped && result) {
+        return std::unexpected(std::move(stopped.error()));
+      }
+    }
+    return result;
+  };
+
+  // Only a pass that began after this point is known to have seen the run as it is now.
+  auto       seen       = s.scheduler->passes_begun();
+  auto const until      = std::chrono::steady_clock::now() + timeout;
+  auto const until_wall = s.clock() + timeout;
+  s.scheduler->wake();
+  while (true) {
+    std::optional<scheduler::pass_report> pass;
+    bool                                  ended = false;
+    {
+      std::unique_lock lock(s.watch_mutex);
+      s.watch_cv.wait_until(lock, until, [&] { return s.loop_ended || (s.latest_pass && s.latest_pass->ordinal_ > seen); });
+      ended = s.loop_ended;
+      if (s.latest_pass && s.latest_pass->ordinal_ > seen) {
+        pass = s.latest_pass;
+      }
+    }
+    if (ended) {
+      std::scoped_lock lock(s.outcome_mutex);
+      return finish(std::unexpected(error(error_code::execution, s.scheduler_failure.value_or("the scheduler stopped"))));
+    }
+    auto run = read();
+    if (!run) {
+      return finish(std::unexpected(std::move(run.error())));
+    }
+    if (settled(run->status_)) {
+      return finish(report(scheduler::wait_outcome::settled, std::move(*run), {}, pass));
+    }
+    if (!pass) {
+      return finish(report(scheduler::wait_outcome::timed_out, std::move(*run)));
+    }
+    seen = pass->ordinal_;
+    if (pass->idle() && (!pass->next_deadline_ || *pass->next_deadline_ > until_wall)) {
+      auto reason = internals::blocked_reason(s, *run);
+      return finish(report(scheduler::wait_outcome::blocked, std::move(*run), std::move(reason), pass));
+    }
+  }
+}
+
+auto runtime::drain(std::function<store::timestamp()> clock) -> std::expected<scheduler::wait_report, error> {
+  auto& s = *_state;
+  if (running()) {
+    return std::unexpected(
+        error(error_code::execution, "drain runs passes on the calling thread; stop the scheduler's thread first"));
+  }
+  if (!s.immediate) {
+    s.manual     = std::make_unique<async::manual_executor>();
+    auto created = scheduler::scheduler::create(internals::scheduler_parts(s), *s.manual);
+    if (!created) {
+      s.manual.reset();
+      return std::unexpected(error(error_code::execution, std::string(created.error().message())));
+    }
+    s.immediate = std::make_unique<scheduler::scheduler>(std::move(*created));
+  }
+  struct lend_clock {
+    state& s_;
+    ~lend_clock() {
+      s_.clock_override = {};
+    }
+  } const restore{s};
+  s.clock_override = std::move(clock);
+  if (s.clock_override) {
+    // Executor time follows the lent clock from the first drain that lent one.
+    auto const now = s.clock_override();
+    if (!s.manual_epoch) {
+      s.manual_epoch = now;
+    }
+    auto const target = std::chrono::steady_clock::time_point{} +
+                        std::chrono::duration_cast<std::chrono::steady_clock::duration>(now - *s.manual_epoch);
+    if (target > s.manual->now()) {
+      s.manual->advance_to(target);
+    }
+  }
+  scheduler::pass_report last;
+  while (true) {
+    auto pass = s.immediate->pass(s.options.scheduling_.limits_);
+    if (!pass) {
+      return std::unexpected(error(error_code::store, std::string(pass.error().message())));
+    }
+    last           = *pass;
+    auto const ran = s.manual->run_until_idle();
+    if (s.immediate->child_failed()) {
+      return std::unexpected(error(error_code::execution, "an evaluation or activity child ended with an exception"));
+    }
+    if (pass->evaluations_started_ == 0U && pass->activities_started_ == 0U && ran == 0U) {
+      break;
+    }
+  }
+  return scheduler::wait_report{
+      .outcome_       = scheduler::wait_outcome::quiescent,
+      .next_deadline_ = last.next_deadline_,
+      .in_flight_     = s.immediate->in_flight(),
+  };
 }
 
 auto runtime::replay(std::string_view run_id, std::optional<std::string> source)

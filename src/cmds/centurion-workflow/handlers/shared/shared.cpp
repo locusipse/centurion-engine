@@ -165,23 +165,26 @@ auto parse_selector(std::string_view selector)
   return std::pair{std::string{selector.substr(0, at)}, std::optional{version}};
 }
 
-// Runs the supervisors until @p run_id settles, then stops them.
+// Runs the scheduler until @p run_id settles or is blocked, then stops it.
 auto drive(runtime::runtime& host, context& invocation, std::string_view run_id, std::chrono::milliseconds timeout) -> exit_code {
   if (auto recovered = host.recover(); !recovered) {
     return fail(invocation, recovered.error());
   }
-  if (auto started = host.start(); !started) {
-    return fail(invocation, started.error());
+  auto waited = host.run_until_settled(run_id, timeout);
+  if (!waited) {
+    return fail(invocation, waited.error());
   }
-  auto settled_run = host.wait_until_settled(run_id, timeout);
-  if (auto stopped = host.stop(); !stopped) {
-    invocation.err_ << "warning: " << stopped.error().message() << '\n';
+  switch (waited->outcome_) {
+  case scheduler::wait_outcome::settled:
+    print_run(invocation, *waited->run_);
+    return run_exit(waited->run_->status_);
+  case scheduler::wait_outcome::blocked:
+    print_run(invocation, *waited->run_);
+    invocation.err_ << "blocked: " << waited->reason_ << '\n';
+    return exit_code::run_waiting;
+  default:
+    return fail(invocation, std::format("workflow run {} did not settle in time", run_id));
   }
-  if (!settled_run) {
-    return fail(invocation, settled_run.error());
-  }
-  print_run(invocation, *settled_run);
-  return run_exit(settled_run->status_);
 }
 
 auto wait_timeout(cli::arguments const& args) -> std::chrono::milliseconds {

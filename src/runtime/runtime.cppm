@@ -85,10 +85,16 @@ export struct runtime_options {
 /// @return Whether it is settled.
 export [[nodiscard]] auto settled(store::run_status status) noexcept -> bool;
 
+/// @cond internal
+struct internals; // The implementation unit's helpers over `runtime::state`.
+/// @endcond
+
 /// One process's engine: a database, its repositories, the evaluators, the workers and, once started,
 /// the scheduler's loop on a thread executor. Move-only; destruction stops it.
+
 export class runtime {
   struct state;
+  friend struct internals;
   std::unique_ptr<state> _state;
 
   explicit runtime(std::unique_ptr<state> composed);
@@ -129,12 +135,29 @@ public:
   /// @return Whether started and not stopped.
   [[nodiscard]] auto running() const noexcept -> bool;
 
-  /// Waits until a run is `settled`, polling the store.
+  /// The `command` policy (ADR-0009): runs the scheduler until @p run_id settles, then stops it if
+  /// this call started it. Returns early, as `blocked`, once a pass finds this process idle with the
+  /// run unsettled and no deadline inside the wait: nothing here can move it, such as an activity no
+  /// handler in this process serves, or a run waiting for a resume.
   /// @param run_id The run.
-  /// @param timeout How long to wait.
-  /// @return The settled run, `not_found`, or `timeout` with the run still unsettled.
-  auto wait_until_settled(std::string_view run_id, std::chrono::milliseconds timeout)
-      -> std::expected<store::workflow_run, error>;
+  /// @param timeout The longest wait.
+  /// @return `settled`, `blocked` (with the reason) or `timed_out`, each with the run as last read; or
+  ///         `not_found`, an `execution` error if the scheduler fails, or a `store` error.
+  auto run_until_settled(std::string_view run_id, std::chrono::milliseconds timeout)
+      -> std::expected<scheduler::wait_report, error>;
+
+  /// The `immediate` policy (ADR-0009): runs passes on the calling thread until nothing more can
+  /// happen now, with no thread and no sleeping. Evaluations and activities run on a manual executor
+  /// the runtime keeps between calls, so work still in flight (an activity waiting on another thread)
+  /// carries over to the next `drain`.
+  ///
+  /// With @p clock, the engine reads time from it for this call, and the manual executor's time
+  /// follows it: a test steps the clock past a retry timer and drains again. Without it, the system
+  /// clock is used and executor time stands still.
+  /// @param clock The time source for this call, or empty.
+  /// @return `quiescent`, with the next deadline and the work still in flight; or an `execution`
+  ///         error when the scheduler's thread is running, or a `store` error.
+  auto drain(std::function<store::timestamp()> clock = {}) -> std::expected<scheduler::wait_report, error>;
 
   /// Re-evaluates a run against its frozen source (or @p source), read-only.
   /// @param run_id The run.

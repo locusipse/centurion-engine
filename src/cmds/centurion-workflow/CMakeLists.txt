@@ -27,6 +27,7 @@ centurion_engine_add_executable(centurion_workflow
   DEPS
     centurion_engine::cli
     centurion_engine::runtime
+    centurion_engine::scheduler
     centurion_engine::store
     centurion_engine::workflow
     centurion_engine::crypto

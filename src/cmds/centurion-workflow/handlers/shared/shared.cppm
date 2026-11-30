@@ -8,6 +8,7 @@ import centurion.engine.cli;
 import centurion.engine.cmd.centurion_workflow.context;
 import centurion.engine.json;
 import centurion.engine.runtime;
+import centurion.engine.scheduler;
 import centurion.engine.store;
 import centurion.engine.workflow;
 
@@ -81,7 +82,8 @@ export auto read_text(std::filesystem::path const& path) -> std::expected<std::s
 export auto parse_selector(std::string_view selector)
     -> std::expected<std::pair<std::string, std::optional<std::uint64_t>>, std::string>;
 
-/// Recovers, runs the supervisors until @p run_id settles, stops them, and prints the run.
+/// Recovers, runs the scheduler until @p run_id settles, and prints the run. A run that nothing in
+/// this process can move (it is blocked) prints with the reason on stderr and exits `run_waiting` at once.
 /// @param host The runtime.
 /// @param invocation The context.
 /// @param run_id The run.

@@ -96,7 +96,8 @@ struct scheduler::wake_state {
 
 scheduler::scheduler(parts borrowed, async::executor& executor)
     : _parts(std::move(borrowed)), _wake(std::make_shared<wake_state>()),
-      _children(std::make_unique<async::task_scope>(executor, [wake = _wake] { wake->wake(); })) {
+      _children(std::make_unique<async::task_scope>(executor, [wake = _wake] { wake->wake(); })),
+      _passes(std::make_unique<std::atomic<std::uint64_t>>(0)) {
 }
 
 scheduler::scheduler(scheduler&& other) noexcept                    = default;
@@ -116,7 +117,9 @@ auto scheduler::create(parts borrowed, async::executor& executor) -> std::expect
 auto scheduler::pass(limits const& bounds) -> std::expected<pass_report, error> {
   auto&       p = _parts;
   pass_report report;
-  auto const  now = p.clock_();
+  // Counted before anything is read, so a pass numbered above a value read after a commit sees it.
+  report.ordinal_ = _passes->fetch_add(1, std::memory_order_seq_cst) + 1;
+  auto const now  = p.clock_();
 
   // 1. Run controls first, so nothing paused or cancelled is admitted or dispatched below.
   if (auto reconciled = reconcile_run_controls(*p.controls_, *p.workflow_worker_, *p.activity_worker_, p.identifiers_, p.clock_);
@@ -210,7 +213,8 @@ auto scheduler::stop_children() -> async::task<std::optional<error>> {
   co_return std::nullopt;
 }
 
-auto scheduler::run(daemon_policy policy) -> async::task<std::expected<void, error>> {
+auto scheduler::run(daemon_policy policy, std::function<void(pass_report const&)> observer)
+    -> async::task<std::expected<void, error>> {
   if (_started) {
     co_return std::unexpected(error(error_code::invalid_configuration, "a scheduler runs its loop at most once"));
   }
@@ -241,6 +245,9 @@ auto scheduler::run(daemon_policy policy) -> async::task<std::expected<void, err
         failure = std::move(report.error());
         break;
       }
+      if (observer) {
+        observer(*report);
+      }
       auto sleep = policy.fallback_interval_;
       if (report->next_deadline_) {
         auto const until = std::chrono::duration_cast<std::chrono::milliseconds>(*report->next_deadline_ - _parts.clock_());
@@ -259,6 +266,18 @@ auto scheduler::run(daemon_policy policy) -> async::task<std::expected<void, err
     co_return std::unexpected(*stopped);
   }
   co_return std::expected<void, error>{};
+}
+
+auto scheduler::wake() -> void {
+  _wake->wake();
+}
+
+auto scheduler::passes_begun() const noexcept -> std::uint64_t {
+  return _passes->load(std::memory_order_seq_cst);
+}
+
+auto scheduler::child_failed() const -> bool {
+  return !_children->snapshot().failures_.empty();
 }
 
 auto scheduler::in_flight() const noexcept -> std::size_t {
