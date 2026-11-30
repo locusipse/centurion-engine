@@ -932,6 +932,16 @@ public:
   auto recover_expired(timestamp now) -> std::expected<activity_recovery, error>;
 
   /**
+   * @brief Read the earliest moment at which `fire_due_timers` or `recover_expired` has work.
+   *
+   * The earliest pending retry timer that `fire_due_timers` would fire (its run has no control intent
+   * and the activity's cancellation generation is current), and the earliest running lease. A scheduler
+   * sleeps until this moment instead of scanning on an interval (ADR-0009).
+   * @return The moment, which may already have passed, or empty when neither has any.
+   */
+  [[nodiscard]] auto next_deadline() const -> std::expected<std::optional<timestamp>, error>;
+
+  /**
    * @brief Read activities parked awaiting reconciliation, oldest first.
    *
    * This is the durable-row-driven input to reconciliation; it claims, leases, and dispatches
@@ -1380,6 +1390,12 @@ public:
    * @return Stable pending interactions or a projection/lineage failure.
    */
   [[nodiscard]] auto pending_for_recovery(std::size_t limit) const -> std::expected<std::vector<interaction>, error>;
+
+  /**
+   * @brief Read the earliest `expires_at` among pending interactions, the moment `expire_due` next has work.
+   * @return The moment, which may already have passed, or empty when no pending interaction expires.
+   */
+  [[nodiscard]] auto next_expiry() const -> std::expected<std::optional<timestamp>, error>;
 
   /** @brief Detach the post-commit event hook. */
   auto clear_event_hook() noexcept -> void;

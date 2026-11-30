@@ -2510,6 +2510,44 @@ ORDER BY candidate.value
   return reclaimable;
 }
 
+auto activity_repository::next_deadline() const -> std::expected<std::optional<timestamp>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read deadlines from a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  // The timer filter is fire_due_timers' own, so a timer that scan would skip is not a deadline.
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT min(deadline) FROM (
+  SELECT min(fire_at) AS deadline
+  FROM durable_timers
+  WHERE status = 'pending'
+    AND EXISTS (
+      SELECT 1
+      FROM activities
+      INNER JOIN workflow_runs ON workflow_runs.id = activities.run_id
+      WHERE activities.id = durable_timers.activity_id
+        AND workflow_runs.control_intent IS NULL
+        AND workflow_runs.cancellation_generation = activities.cancellation_generation
+    )
+  UNION ALL
+  SELECT min(lease_expires_at) AS deadline
+  FROM activities
+  WHERE status = 'running'
+)
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (sqlite3_step(query.get()) != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read the next activity deadline"));
+  }
+  if (sqlite3_column_type(query.get(), 0) == SQLITE_NULL) {
+    return std::optional<timestamp>{};
+  }
+  return std::optional{from_milliseconds(sqlite3_column_int64(query.get(), 0))};
+}
+
 auto activity_repository::recover_expired(timestamp now) -> std::expected<activity_recovery, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot recover activities in a closed database"));

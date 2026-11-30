@@ -224,6 +224,7 @@ VALUES ('019b0000-0000-7000-8000-000000000010', 'principal:operator', 'console',
                                          centurion::engine::store::run_status::running, 5, "019b0000-0000-7000-8000-000000000040",
                                          "workflow.running", 6))
               .has_value());
+  CHECK(interactions.next_expiry().value() == std::nullopt);
   auto expiring           = approval("019b0000-0000-7000-8000-000000000041", "approval-two", 7, 7);
   expiring.expires_at_    = at(8);
   expiring.spec_json_     = R"json({"expires_at":1760000000008,"prompt":"Proceed?","type":"approval","version":1})json";
@@ -234,12 +235,14 @@ VALUES ('019b0000-0000-7000-8000-000000000010', 'principal:operator', 'console',
                                                 .event_id_                    = "019b0000-0000-7000-8000-000000000042",
                                                 .correlation_id_              = "019b0000-0000-7000-8000-000000000012"});
   REQUIRE(expiring_admission.has_value());
+  CHECK(interactions.next_expiry().value() == at(8));
   auto expired = interactions.expire_due(at(8), 10, [](const centurion::engine::store::interaction&, std::string_view) {
     return std::expected<std::string, centurion::engine::store::error>{"019b0000-0000-7000-8000-000000000043"};
   });
   REQUIRE(expired.has_value());
   REQUIRE(expired->size() == 1U);
   CHECK(expired->front().status_ == centurion::engine::store::interaction_status::expired);
+  CHECK(interactions.next_expiry().value() == std::nullopt);
   REQUIRE(interactions
               .expire_due(at(9), 10,
                           [](const centurion::engine::store::interaction&, std::string_view) {
