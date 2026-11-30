@@ -1017,6 +1017,50 @@ TEST_CASE("cancellation retires a pending durable retry timer", "[store][activit
   CHECK(activities.fire_due_timers(activity_time(100)).value() == 0U);
 }
 
+TEST_CASE("the next deadline follows leases and live retry timers", "[store][activity][deadline]") {
+  centurion::engine::store::testing::memory_database workspace("deadline");
+  auto                                               connection = open_activity_database(workspace.database_path());
+  migrate_activity_database(connection);
+  centurion::engine::store::workflow_repository workflows(connection);
+  centurion::engine::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  CHECK(activities.next_deadline().value() == std::nullopt);
+  auto run = create_running_run(workflows, "019a0000-0000-7000-8000-000000000110", "019a0000-0000-7000-8000-000000000111",
+                                "019a0000-0000-7000-8000-000000000112", "019a0000-0000-7000-8000-000000000113",
+                                "019a0000-0000-7000-8000-000000000190");
+  REQUIRE(activities
+              .schedule(schedule_request(run, "019a0000-0000-7000-8000-000000000120", "019a0000-0000-7000-8000-000000000121",
+                                         "deadline", centurion::engine::store::activity_effect::idempotent, '9', 10))
+              .has_value());
+  // A pending activity is claimable now; it is work, not a deadline.
+  CHECK(activities.next_deadline().value() == std::nullopt);
+
+  auto claimed = activities.claim_next(claim_request("019a0000-0000-7000-8000-000000000122", "worker-deadline", 20, 60));
+  REQUIRE(claimed.has_value());
+  REQUIRE(claimed->has_value());
+  CHECK(activities.next_deadline().value() == activity_time(60));
+
+  auto failed = activities.fail(
+      fail_request(**claimed, "019a0000-0000-7000-8000-000000000123", 40, "019a0000-0000-7000-8000-000000000124", 80));
+  REQUIRE(failed.has_value());
+  REQUIRE(failed->status_ == centurion::engine::store::activity_status::waiting_retry);
+  CHECK(activities.next_deadline().value() == activity_time(80));
+
+  // fire_due_timers skips a run under a control intent, so its timer must not be a deadline either:
+  // one that has already passed would otherwise wake a scheduler on every pass.
+  auto const set_intent = [&connection](std::string_view sql) {
+    REQUIRE(sqlite3_exec(connection.native_handle(), std::string(sql).c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+  };
+  set_intent("UPDATE workflow_runs SET control_intent = 'pause', control_origin_run_id = id, control_requested_at = 45");
+  CHECK(activities.next_deadline().value() == std::nullopt);
+  set_intent("UPDATE workflow_runs SET control_intent = NULL, control_origin_run_id = NULL, control_requested_at = NULL");
+  CHECK(activities.next_deadline().value() == activity_time(80));
+
+  // A cancelled activity's timer is retired, so it no longer wakes anyone.
+  REQUIRE(activities.cancel(cancel_request(failed->id_, "019a0000-0000-7000-8000-000000000125", 50)).has_value());
+  CHECK(activities.next_deadline().value() == std::nullopt);
+}
+
 TEST_CASE("a running activity's result checkpoint is idempotent and fenced", "[store][activity][checkpoint]") {
   using centurion::engine::store::error_code;
 

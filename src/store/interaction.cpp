@@ -489,6 +489,24 @@ WHERE id = ?2 AND status = 'waiting_user' AND control_intent IS NULL
   return expired;
 }
 
+auto interaction_repository::next_expiry() const -> std::expected<std::optional<timestamp>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read interaction expiry from a closed database"));
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT min(expires_at) FROM interactions
+WHERE status = 'pending' AND expires_at IS NOT NULL
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (sqlite3_step(query.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read the next interaction expiry"));
+  if (sqlite3_column_type(query.get(), 0) == SQLITE_NULL)
+    return std::optional<timestamp>{};
+  return std::optional{from_milliseconds(sqlite3_column_int64(query.get(), 0))};
+}
+
 auto interaction_repository::pending_for_recovery(std::size_t limit) const -> std::expected<std::vector<interaction>, error> {
   if (!_database->is_open())
     return std::unexpected(error(error_code::closed, "cannot recover interactions from a closed database"));
