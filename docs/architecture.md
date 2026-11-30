@@ -52,7 +52,7 @@ repository.
 | `json` | lib | `etc.json` (over Glaze) | before P2 | built |
 | `log` | lib | `etc.log` (over Quill) | before P2 | built |
 | `store.sqlite` | domain | the SQLite layer of `centurion.store` (connection, transactions, helpers, migrator) | P2a | built |
-| `store` | domain | engine part of `centurion.store`: the schema (P2a), then the repositories (P2b, P2c) | P2 | schema built |
+| `store` | domain | engine part of `centurion.store`: the schema (P2a), the workflow and activity repositories (P2b), run control, interactions and bundles (P2c) | P2 | schema, workflow and activity built |
 | `workflow` | domain | `centurion.workflow` | P3 | planned |
 | `activity` | domain | `centurion.activity` | P3 | planned |
 | `extension` | domain | `centurion.extension` | P3 | planned |
@@ -68,6 +68,13 @@ Not moving:
 - `centurion.identity` holds the fixed IDs of Centurion's own built-in
   workflows. The engine's store should not know a consumer's workflows; how
   built-ins are registered is settled with the P2 store split.
+
+`centurion.engine.store` is split by area rather than kept as one
+implementation unit: `:api` (an exported partition with the types and
+repository classes), `:detail` (an internal partition with the helpers the
+repositories share), and one implementation unit per repository
+(`workflow.cpp`, `activity.cpp`, and in P2c `control.cpp`, `interaction.cpp`
+and `bundle.cpp`).
 
 Each domain module is its own domain directory under `src/` (for example
 `src/store/`), with its allowed edges declared next to it, mirroring the

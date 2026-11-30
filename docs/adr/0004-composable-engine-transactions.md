@@ -38,9 +38,15 @@ is `centurion::engine::store::sqlite::writer_transaction`, which already
 nests: opened inside a transaction it is a savepoint. An engine operation
 that a consumer calls inside its own writer transaction therefore commits or
 rolls back with it, on the same connection, without a transaction parameter.
-Composable operations must use `writer_transaction` rather than a bare
-`BEGIN IMMEDIATE` (P2b and P2c convert the ones that do). The connection
-itself is reachable through `database::native_handle()`.
+Only the operations a consumer composes use `writer_transaction`:
+`workflow_repository::create_run` and `activity_repository::checkpoint_result`
+(P2b) and the run-owner operation (P2c). The workflow worker's own operations
+(claim, heartbeat, complete, transition and so on) keep their own
+`BEGIN IMMEDIATE` transactions and must not be called inside a caller's
+transaction. When a composable operation runs nested, nothing is durable
+until the caller commits, so it does not call the event hook; the caller
+signals after its commit. The connection itself is reachable through
+`database::native_handle()`.
 
 ## Consequences
 

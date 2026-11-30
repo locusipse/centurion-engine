@@ -1,26 +1,16 @@
 /// @file
-/// @brief The engine's durable store: its schema, and (as the extraction proceeds) its repositories.
+/// @brief The engine's durable store: its schema and its repositories.
 ///
 /// Re-exports the SQLite layer (`centurion.engine.store.sqlite`) and its vocabulary under
 /// `centurion::engine::store`. The engine's schema is its own migration series, embedded in the library and
 /// recorded in `_engine_migrations`, so it shares a database file with a consumer's own series (ADR-0005).
 export module centurion.engine.store;
 
-export import centurion.engine.store.sqlite;
+export import :api;
 
 import std;
 
 namespace centurion::engine::store {
-
-export using sqlite::database;
-export using sqlite::database_connection_factory;
-export using sqlite::durability;
-export using sqlite::error;
-export using sqlite::error_code;
-export using sqlite::migration_status;
-export using sqlite::migrator;
-export using sqlite::options;
-export using sqlite::timestamp;
 
 /// The version table that records the engine's own migrations.
 export inline constexpr std::string_view migrations_table = "_engine_migrations";

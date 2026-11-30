@@ -16,7 +16,9 @@ add_custom_command(
 centurion_engine_add_module(store
   LAYER domain
   DOMAIN store
-  INTERFACES store.cppm
-  SOURCES store.cpp "${_ce_embedded_migrations}"
+  INTERFACES store.cppm api.cppm
+  PRIVATE_INTERFACES detail.cppm
+  SOURCES store.cpp workflow.cpp activity.cpp "${_ce_embedded_migrations}"
   DEPS centurion_engine::store_sqlite
+  PRIVATE_DEPS centurion_engine::crypto
   TEST_DEPS SQLite::SQLite3)
