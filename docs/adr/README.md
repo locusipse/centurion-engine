@@ -29,7 +29,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0007](0007-lua-v5-standard-library-and-json.md) | `lua-5.5-v5`: a safe standard library and JSON values | Accepted |
 | [0008](0008-regular-expressions-over-re2.md) | Regular expressions in the sandbox, over RE2 | Accepted |
 | [0009](0009-runtime-scheduling-policies.md) | Scheduling policies in the engine | Accepted |
-| [0010](0010-claim-only-served-activities.md) | Workers claim only the activities they serve | Proposed |
+| [0010](0010-claim-only-served-activities.md) | Workers claim only the activities they serve | Accepted |
 
 ## Add or supersede a decision
 

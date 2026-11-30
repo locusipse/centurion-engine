@@ -1,6 +1,6 @@
 # ADR 0010 — Workers claim only the activities they serve
 
-**Status** · Proposed
+**Status** · Accepted (owner decision, 2026-11-30)
 
 ## Context
 
@@ -118,25 +118,16 @@ The engine makes that visible instead of silent:
   still selects the pending rows. An index on `(status, activity_type)` can
   come later if a measurement asks for one.
 
-## Open questions for the owner
+## Decisions on the open questions
 
-1. **Filter on type and effect class**, as proposed, or on type alone? With
-   type alone, a registration whose effect differs from the recorded one
-   would still be claimed and failed. That's fail-fast for a contract
-   mismatch, but it would steal from a process whose registration matches.
-   Recommended: type and effect.
-2. **An opt-in for exclusive owners.** Should a runtime option such as
-   `claim_unserved_` keep today's fail-fast for a process that knows it owns
-   the database? Recommended: no option now. A database owner's typo is better
-   reported than silently failed, and an option can come in P5 if Centurion
-   needs one.
-3. **Pending activities past their timeout** are never claimed or failed.
-   Should the pass fail them, as a step next to lease recovery, in this
-   change or a separate one? Recommended: a separate ADR, because it records a
-   new kind of failure in history.
-4. **Order.** Recommended: implement this before P6, alongside ADR-0009's PRs,
-   since herdr-prompter's scenario runner is the first process expected to
-   share a database with `centurion-workflow`.
+The owner accepted the recommendations on 2026-11-30:
+
+1. **A claim matches on type and effect class**, not on type alone.
+2. **No opt-in for exclusive owners** for now. One can come in P5 if
+   Centurion needs it.
+3. **Pending activities past their `timeout_at`** are left to a separate ADR,
+   because failing them records a new kind of failure in history.
+4. **This lands before P6**, alongside ADR-0009's implementation.
 
 ## References
 
