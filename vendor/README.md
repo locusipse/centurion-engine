@@ -11,6 +11,8 @@ packages and lists what each one is used for.
 | Directory | Package | Source archive |
 |---|---|---|
 | `botan/d9ea/` | Botan 3.12.0 | `https://github.com/randombit/botan/archive/3.12.0.tar.gz` |
+| `glaze/30c4/` | Glaze 9.1.0 | `https://codeload.github.com/stephenberry/glaze/tar.gz/refs/tags/v9.1.0` |
+| `quill/254b/` | Quill 13.1.0 | `https://codeload.github.com/odygrd/quill/tar.gz/refs/tags/v13.1.0` |
 | `catch2/2535/` | Catch2 3.16.1 | `https://codeload.github.com/catchorg/Catch2/tar.gz/refs/tags/v3.16.1` |
 | `uuidv7/395d/` | uuidv7-h 0.1.6 | `https://github.com/LiosK/uuidv7-h/archive/refs/tags/v0.1.6.tar.gz` |
 
@@ -37,8 +39,14 @@ scripts/verify-vendor.sh <archive-url> <sha256> vendor/<name>/<hash>
 ```
 
 The script downloads the archive and checks its SHA256. Then it diffs every
-file and confirms git tracks all of them. Upstream `.gitignore` files can
-otherwise hide files from `git add`.
+file, confirms git tracks all of them, and compares the committed bytes with
+the archive's. Upstream `.gitignore` files can hide files from `git add`, and
+upstream `.gitattributes` files (Glaze's `* text=auto eol=lf`) make git
+rewrite line endings on add. Stage such a file with its exact bytes:
+
+```sh
+git update-index --cacheinfo 100644,$(git hash-object -w --no-filters <file>),<file>
+```
 
 ## Recorded modifications
 
