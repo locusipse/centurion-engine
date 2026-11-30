@@ -4,7 +4,8 @@ centurion_engine_add_module(lua
   LAYER domain
   DOMAIN lua
   INTERFACES lua.cppm
-  SOURCES lua.cpp
+  PRIVATE_INTERFACES sandbox.cppm
+  SOURCES lua.cpp sandbox.cpp
   DEPS centurion_engine::extension centurion_engine::store centurion_engine::workflow
   PRIVATE_DEPS centurion_engine::async centurion_engine::crypto centurion_engine::json Lua::Lua
   TEST_DEPS SQLite::SQLite3)

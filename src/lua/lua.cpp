@@ -17,6 +17,7 @@ module;
 
 module centurion.engine.lua;
 
+import :sandbox;
 import centurion.engine.async;
 import centurion.engine.crypto;
 import centurion.engine.extension;
@@ -30,7 +31,7 @@ namespace {
 
 static_assert(LUA_VERSION_NUM == 505, "centurion.engine.lua must be built against Lua 5.5");
 
-constexpr auto hook_granularity   = std::uint64_t{1000};
+using sandbox::hook_granularity;
 constexpr auto workflow_hash_seed = 0x43454E54U;
 
 struct allocator_state {
@@ -39,7 +40,6 @@ struct allocator_state {
 };
 
 struct evaluation_state {
-  std::uint64_t                                remaining_instructions_{};
   std::string_view                             input_json_;
   std::span<const store::activity>             activities_;
   std::span<const store::interaction>          interactions_;
@@ -237,20 +237,8 @@ auto limited_allocate(void* context, void* memory, std::size_t old_size, std::si
   return resized;
 }
 
-auto current_evaluation(lua_State* state) noexcept -> evaluation_state& {
-  return **static_cast<evaluation_state**>(lua_getextraspace(state));
-}
-
-auto instruction_hook(lua_State* state, lua_Debug*) -> void {
-  auto& evaluation = current_evaluation(state);
-  if (evaluation.remaining_instructions_ <= hook_granularity) {
-    luaL_error(state, "workflow instruction limit exceeded");
-    return;
-  }
-  evaluation.remaining_instructions_ -= hook_granularity;
-}
-
 auto complete_workflow(lua_State* state) -> int {
+  sandbox::refuse_while_unwinding(state, "workflow.complete");
   auto& evaluation = *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
   if (evaluation.result_json_) {
     return luaL_error(state, "workflow.complete may be called only once");
@@ -262,17 +250,18 @@ auto complete_workflow(lua_State* state) -> int {
 }
 
 auto workflow_input(lua_State* state) -> int {
+  sandbox::refuse_while_unwinding(state, "workflow.input");
   const auto& evaluation = *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
   lua_pushlstring(state, evaluation.input_json_.data(), evaluation.input_json_.size());
   return 1;
 }
 
 auto stop_evaluation(lua_State* state, int& sentinel) -> int {
-  lua_pushlightuserdata(state, std::addressof(sentinel));
-  return lua_error(state);
+  return sandbox::raise_boundary(state, std::addressof(sentinel));
 }
 
 auto run_activity(lua_State* state) -> int {
+  sandbox::refuse_while_unwinding(state, "workflow.activity");
   auto& evaluation = *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
   if (evaluation.result_json_) {
     return luaL_error(state, "workflow.activity cannot be called after workflow.complete");
@@ -372,8 +361,9 @@ auto run_activity(lua_State* state) -> int {
  * the run, never from Lua, so a script cannot attribute its hold to another run.
  */
 auto record_liveness_decision(lua_State* state, bool acquire) -> int {
-  auto&       evaluation = *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
-  const auto* verb       = acquire ? "workflow.hold" : "workflow.release";
+  const auto* verb = acquire ? "workflow.hold" : "workflow.release";
+  sandbox::refuse_while_unwinding(state, verb);
+  auto& evaluation = *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
   if (evaluation.result_json_) {
     return luaL_error(state, "%s cannot be called after workflow.complete", verb);
   }
@@ -420,6 +410,7 @@ auto release_liveness(lua_State* state) -> int {
 }
 
 auto run_interaction(lua_State* state) -> int {
+  sandbox::refuse_while_unwinding(state, "workflow.interact");
   auto& evaluation = *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
   if (evaluation.result_json_)
     return luaL_error(state, "workflow.interact cannot be called after workflow.complete");
@@ -500,34 +491,43 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
   const auto                                        close_state = [](lua_State* value) { lua_close(value); };
   std::unique_ptr<lua_State, decltype(close_state)> owner(state, close_state);
   evaluation_state                                  execution{
-      .remaining_instructions_ = limits.instructions_,
-      .input_json_             = context.run_.input_json_,
-      .activities_             = context.activities_,
-      .interactions_           = context.interactions_,
-      .replayed_commands_      = {},
-      .activity_               = std::nullopt,
-      .replayed_interactions_  = {},
-      .interaction_            = std::nullopt,
-      .command_order_          = {},
-      .command_keys_           = {},
-      .activity_ordinal_       = 0,
-      .interaction_ordinal_    = 0,
-      .liveness_journal_       = context.liveness_journal_,
-      .replayed_liveness_      = {},
-      .liveness_decisions_     = {},
-      .liveness_ordinal_       = 0,
-      .result_json_            = std::nullopt,
-      .error_json_             = std::nullopt,
-      .contract_resolver_      = resolver,
+      .input_json_            = context.run_.input_json_,
+      .activities_            = context.activities_,
+      .interactions_          = context.interactions_,
+      .replayed_commands_     = {},
+      .activity_              = std::nullopt,
+      .replayed_interactions_ = {},
+      .interaction_           = std::nullopt,
+      .command_order_         = {},
+      .command_keys_          = {},
+      .activity_ordinal_      = 0,
+      .interaction_ordinal_   = 0,
+      .liveness_journal_      = context.liveness_journal_,
+      .replayed_liveness_     = {},
+      .liveness_decisions_    = {},
+      .liveness_ordinal_      = 0,
+      .result_json_           = std::nullopt,
+      .error_json_            = std::nullopt,
+      .contract_resolver_     = resolver,
   };
-  *static_cast<evaluation_state**>(lua_getextraspace(state)) = std::addressof(execution);
-  lua_sethook(state, instruction_hook, LUA_MASKCOUNT, static_cast<int>(hook_granularity));
+  sandbox::control control{.remaining_instructions_ = limits.instructions_, .memory_limit_ = limits.memory_bytes_};
+  sandbox::attach(state, control);
+  lua_sethook(state, sandbox::instruction_hook, LUA_MASKCOUNT, static_cast<int>(hook_granularity));
+
+  // `lua-5.5-v5` opens its standard-library subset and `json` (ADR-0007) before the `workflow` table is set, so
+  // nothing the libraries do can touch it. Opening allocates, so it runs protected against the memory limit.
+  if (api == host_api::durable_v5) {
+    lua_pushcfunction(state, sandbox::open_v5);
+    if (lua_pcall(state, 0, 0, 0) != LUA_OK) {
+      return failure_result("lua_memory_limit");
+    }
+  }
 
   lua_createtable(state, 0,
-                  api == host_api::completion_v0 ? 1
-                  : api == host_api::durable_v1  ? 3
-                  : api == host_api::durable_v4  ? 6
-                                                 : 4);
+                  api == host_api::completion_v0                               ? 1
+                  : api == host_api::durable_v1                                ? 3
+                  : api == host_api::durable_v4 || api == host_api::durable_v5 ? 6
+                                                                               : 4);
   lua_pushlightuserdata(state, std::addressof(execution));
   lua_pushcclosure(state, complete_workflow, 1);
   lua_setfield(state, -2, "complete");
@@ -538,7 +538,8 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
     lua_pushlightuserdata(state, std::addressof(execution));
     lua_pushcclosure(state, run_activity, 1);
     lua_setfield(state, -2, "activity");
-    if (api == host_api::durable_v2 || api == host_api::durable_v3 || api == host_api::durable_v4) {
+    if (api == host_api::durable_v2 || api == host_api::durable_v3 || api == host_api::durable_v4 ||
+        api == host_api::durable_v5) {
       lua_pushlightuserdata(state, std::addressof(execution));
       lua_pushcclosure(state, run_interaction, 1);
       lua_setfield(state, -2, "interact");
@@ -546,7 +547,7 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
     // Registered only for `durable_v4`. An older definition therefore finds `workflow.hold` nil and
     // calling it is an ordinary "attempt to call a nil value" runtime error -- the surface it was
     // admitted with, rather than a capability it silently gained because a newer one exists.
-    if (api == host_api::durable_v4) {
+    if (api == host_api::durable_v4 || api == host_api::durable_v5) {
       lua_pushlightuserdata(state, std::addressof(execution));
       lua_pushcclosure(state, hold_liveness, 1);
       lua_setfield(state, -2, "hold");
@@ -564,8 +565,10 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
   }
   const auto runtime_status = lua_pcall(state, 0, 0, 0);
   if (runtime_status != LUA_OK) {
-    if (lua_islightuserdata(state, -1)) {
-      auto* sentinel = lua_touserdata(state, -1);
+    // The decision a boundary recorded, not the error value that reached the top: on v5 a `__close` handler runs
+    // during the unwind and may raise something else, which must not change where the evaluation stopped.
+    if (control.unwinding_ == sandbox::unwind::boundary) {
+      const auto* sentinel = control.boundary_;
       if (sentinel == std::addressof(activity_boundary_sentinel)) {
         return workflow::evaluation_result{
             .status_                = workflow::evaluation_status::schedule_activity,
@@ -624,9 +627,9 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
                               std::move(execution.replayed_liveness_));
       }
     }
-    return failure_result(runtime_status == LUA_ERRMEM ? "lua_memory_limit" : "lua_runtime_error",
-                          std::move(execution.replayed_commands_), std::nullopt, std::move(execution.replayed_interactions_),
-                          std::move(execution.command_order_));
+    const auto out_of_memory = runtime_status == LUA_ERRMEM || control.unwinding_ == sandbox::unwind::memory;
+    return failure_result(out_of_memory ? "lua_memory_limit" : "lua_runtime_error", std::move(execution.replayed_commands_),
+                          std::nullopt, std::move(execution.replayed_interactions_), std::move(execution.command_order_));
   }
   if (!execution.result_json_) {
     return failure_result("workflow_incomplete", std::move(execution.replayed_commands_), std::nullopt,
@@ -670,6 +673,8 @@ auto engine_version(host_api api) noexcept -> std::string_view {
     return "lua-5.5-v3";
   case host_api::durable_v4:
     return "lua-5.5-v4";
+  case host_api::durable_v5:
+    return "lua-5.5-v5";
   }
   std::unreachable();
 }
@@ -679,7 +684,7 @@ auto make_evaluator(sandbox_limits limits) -> std::expected<workflow::evaluator,
 }
 
 auto make_evaluator(host_api api, sandbox_limits limits) -> std::expected<workflow::evaluator, std::string> {
-  if (api == host_api::durable_v3 || api == host_api::durable_v4) {
+  if (api == host_api::durable_v3 || api == host_api::durable_v4 || api == host_api::durable_v5) {
     return std::unexpected(std::format("the {} host surface requires a contract resolver", engine_version(api)));
   }
   if (limits.memory_bytes_ < 64U * 1024U || limits.instructions_ < hook_granularity) {
@@ -693,8 +698,8 @@ auto make_evaluator(host_api api, sandbox_limits limits) -> std::expected<workfl
 
 auto make_evaluator(host_api api, contract_resolver resolver, sandbox_limits limits)
     -> std::expected<workflow::evaluator, std::string> {
-  if (api != host_api::durable_v3 && api != host_api::durable_v4) {
-    return std::unexpected("a contract resolver is accepted only for the durable_v3 and durable_v4 host surfaces");
+  if (api != host_api::durable_v3 && api != host_api::durable_v4 && api != host_api::durable_v5) {
+    return std::unexpected("a contract resolver is accepted only for the durable_v3 to durable_v5 host surfaces");
   }
   if (!resolver) {
     return std::unexpected(std::format("the {} host surface requires a non-empty contract resolver", engine_version(api)));
