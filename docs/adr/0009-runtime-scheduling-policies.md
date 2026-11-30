@@ -1,6 +1,6 @@
-# ADR 0009 — Scheduling policies in the engine runtime
+# ADR 0009 — Scheduling policies in the engine
 
-**Status** · Proposed
+**Status** · Accepted (owner decision, 2026-11-30)
 
 ## Context
 
@@ -50,13 +50,13 @@ public API consumers compose the engine with.
 ## Decision
 
 Separate **what** the engine does on each pass from **when** passes run.
-The engine owns both, and the "when" becomes a policy chosen in
-`runtime_options`.
+The engine owns both, in a new domain module, **`centurion.engine.scheduler`**,
+and the "when" becomes a policy chosen in `runtime_options`.
 
 ### One pass
 
-`runtime` gains one internal operation, a **pass**, that does in a fixed
-order what the two supervisor loops do today:
+The scheduler owns one operation, a **pass**, that does in a fixed order
+what the two supervisor loops do today:
 
 1. reconcile run controls: pause and cancel intents, quiescence, interaction expiry
 2. recover expired activity leases, and reconcile what recovery parks
@@ -77,7 +77,7 @@ activities are claimed. No policy may reorder or skip a step.
 
 ### Wake sources
 
-The runtime knows four reasons to run another pass:
+The scheduler knows four reasons to run another pass:
 
 - **A commit in this process.** The run notifier fires on every commit,
   including those from activity completion and scheduling.
@@ -101,19 +101,38 @@ serve), timed out, or quiescent with a next deadline. The CLI maps these to
 its exit codes. A blocked `--wait` exits with `run_waiting` at once,
 instead of after its timeout.
 
+### Where it lives
+
+`centurion.engine.scheduler` is a domain module between the workers and the
+runtime. It depends on `store`, `workflow`, `activity`, `async` and
+`notify`, and `runtime` depends on it.
+
+- **It owns** the pass, the deadline queries' use, the wake sources, the
+  three policies and their results, and run-control reconciliation
+  (`reconcile_run_controls` moves here from `runtime`, since it is step 1 of
+  the pass).
+- **It doesn't own** composition (opening the store, registering
+  evaluators and extensions), startup recovery of runs
+  (`recover_workflows`), bundles or run starts. Those stay in `runtime`.
+- **It doesn't depend on `extension`.** What recovery parks is still
+  reconciled through a hook the runtime supplies, as `after_recovery_` is
+  supplied today.
+
 ### The public surface
 
-- `runtime_options::scheduling_` holds one of `daemon_policy`,
-  `command_policy` or `immediate_policy`, each with its own settings:
-  concurrency limits, the fallback interval, and, for `command`, the target
-  run and the timeout.
+- `scheduler` exports the policy settings (`daemon_policy`,
+  `command_policy`, `immediate_policy`): concurrency limits, the fallback
+  interval, and, for `command`, the timeout. It also exports the result
+  type naming why a policy returned.
+- `runtime_options::scheduling_` holds the concurrency limits and the
+  fallback interval the runtime passes to the scheduler.
 - `runtime::start` and `runtime::stop` serve `daemon`.
 - `runtime::run_until_settled(run_id, timeout)` serves `command`, and
   replaces `wait_until_settled` with its 20 ms polling.
 - `runtime::drain(clock)` serves `immediate`. Its clock is supplied by the
   caller, so a test can step time across a deadline and drain again.
-- `workflow_supervisor` and `activity_supervisor` stop being part of the
-  composition API. Their loop bodies become the pass. The workers
+- `workflow_supervisor` and `activity_supervisor` are removed from
+  `workflow` and `activity`. Their loop bodies become the pass. The workers
   (`workflow_worker`, `activity_worker`) keep their current interfaces.
 
 ### What doesn't change
@@ -152,25 +171,24 @@ instead of after its timeout.
   as today. A per-root or weighted fairness rule for busy daemons can be
   added to `daemon_policy` later without changing the pass.
 
-## Open questions for the owner
+## Decisions on the open questions
 
-1. **A fixed set of engine-owned policies**, or a public interface that lets
-   a consumer write its own? Recommended: the fixed set, selected and tuned
-   through options. The pass order is a correctness property, and a public
-   interface would invite policies that break it. An interface can come
-   later if a consumer needs one.
-2. **Where it lives.** Recommended: in `centurion.engine.runtime`, which
-   already composes the workers. A separate `centurion.engine.scheduler`
-   domain is the alternative if it grows.
-3. **The `daemon` fallback interval** of 1 s. It bounds how long a write
+The owner decided these on 2026-11-30:
+
+1. **A fixed set of engine-owned policies**, selected and tuned through
+   options, not a public policy interface. The pass order is a correctness
+   property, and a public interface would invite policies that break it.
+   An interface can come later, through a new ADR, if a consumer needs one.
+2. **A separate `centurion.engine.scheduler` module**, not part of
+   `centurion.engine.runtime`.
+3. **The `daemon` fallback interval is 1 s.** It bounds how long a write
    from another process can go unnoticed.
-4. **Order relative to P6.** Recommended: implement this before P6's
-   `lua-5.5-v5` work, because the herdr-prompter scenarios that P6 unblocks
-   will run through `--wait` and `drain`.
+4. **This lands before P6's `lua-5.5-v5` work**, because the herdr-prompter
+   scenarios that P6 unblocks will run through `--wait` and `drain`.
 
 ## References
 
-- The supervisors: `src/workflow/workflow.cpp` (`workflow_supervisor::run`), `src/activity/activity.cpp` (`activity_supervisor::run`)
+- The supervisors it replaces: `src/workflow/workflow.cpp` (`workflow_supervisor::run`), `src/activity/activity.cpp` (`activity_supervisor::run`)
 - The composition: `src/runtime/runtime.cpp` (`runtime::start`, `wait_until_settled`)
 - Executors: `centurion.engine.async` (`thread_executor`, `manual_executor`, `task_scope`)
 - The notifier: `centurion.engine.notify` (`run_notifier`)

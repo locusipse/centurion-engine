@@ -28,7 +28,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0006](0006-consumer-registered-builtin-workflows.md) | Consumer-registered built-in workflows | Accepted |
 | [0007](0007-lua-v5-standard-library-and-json.md) | `lua-5.5-v5`: a safe standard library and JSON values | Accepted |
 | [0008](0008-regular-expressions-over-re2.md) | Regular expressions in the sandbox, over RE2 | Accepted |
-| [0009](0009-runtime-scheduling-policies.md) | Scheduling policies in the engine runtime | Proposed |
+| [0009](0009-runtime-scheduling-policies.md) | Scheduling policies in the engine | Accepted |
 
 ## Add or supersede a decision
 
