@@ -34,10 +34,11 @@ if ! diff -r "${work}/src" "${tree}"; then
   exit 1
 fi
 
-# Confirm git tracks every file, including ones hidden by upstream .gitignore files.
+# Confirm git tracks every file and symlink, including ones hidden by upstream
+# .gitignore files.
 root="$(git -C "${tree}" rev-parse --show-toplevel)"
 tracked="$(git -C "${root}" ls-files -- "$(cd "${tree}" && pwd -P | sed "s|^$(cd "${root}" && pwd -P)/||")" | wc -l | tr -d ' ')"
-files="$(cd "${work}/src" && find . -type f | wc -l | tr -d ' ')"
+files="$(cd "${work}/src" && find . \( -type f -o -type l \) | wc -l | tr -d ' ')"
 if [[ "${tracked}" -ne "${files}" ]]; then
   echo "verify-vendor: archive has ${files} files but git tracks ${tracked} under ${tree}; use git add -f" >&2
   exit 1

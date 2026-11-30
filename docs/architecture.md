@@ -25,7 +25,7 @@ src/cmds/centurion-engine ──► src/<domain> ──► src/libs/<library> �
 
 | Layer | Directory | Holds |
 |---|---|---|
-| lib | `src/libs/<library>/` | facilities with no workflow concepts: version, error, JSON, logging, async (libuv), notify, crypto, identity |
+| lib | `src/libs/<library>/` | facilities with no workflow concepts: version, error, JSON, logging, async, notify, crypto |
 | domain | `src/<domain>/` | the engine itself: store, workflow, lua, activity, extension, and the runtime composition |
 | cmd | `src/cmds/<command>/` | the `centurion-engine` entry point; the reusable CLI library is a domain module so consumers can extend it |
 
@@ -45,13 +45,12 @@ repository.
 | Engine module | Layer | From Centurion | Phase | Status |
 |---|---|---|---|---|
 | `version` | lib | (new) | P0 | built |
-| `error` | lib | `etc.error` | P1 | planned |
-| `json` | lib | `etc.json` | P1 | planned |
-| `log` | lib | `etc.log` | P1 | planned |
-| `async` | lib | `centurion.async` | P1 | planned |
-| `notify` | lib | `centurion.notify` | P1 | planned |
-| `crypto` | lib | `centurion.crypto` | P1 | planned |
-| `identity` | lib | `centurion.identity` | P1 | planned |
+| `async` | lib | `centurion.async`, without `io_executor` | P1 | built |
+| `notify` | lib | `centurion.notify` | P1 | built |
+| `crypto` | lib | `centurion.crypto` | P1 | built |
+| `error` | lib | `etc.error` | before P2 | planned |
+| `json` | lib | `etc.json` | before P2 | planned |
+| `log` | lib | `etc.log` | before P2 | planned |
 | `store` | domain | engine part of `centurion.store` | P2 | planned |
 | `workflow` | domain | `centurion.workflow` | P3 | planned |
 | `activity` | domain | `centurion.activity` | P3 | planned |
@@ -59,6 +58,15 @@ repository.
 | `lua` | domain | `centurion.lua` | P3 | planned |
 | `runtime` | domain | minimal composition (plan 3.4) | P4 | planned |
 | `cli` | domain | (new) | P4 | planned |
+
+Not moving:
+
+- `io_executor` (the libuv-backed executor in `centurion.async`) stays in
+  Centurion, which uses it for its HTTP client and gRPC listeners. It
+  implements the engine's `executor` interface.
+- `centurion.identity` holds the fixed IDs of Centurion's own built-in
+  workflows. The engine's store should not know a consumer's workflows; how
+  built-ins are registered is settled with the P2 store split.
 
 Each domain module is its own domain directory under `src/` (for example
 `src/store/`), with its allowed edges declared next to it, mirroring the

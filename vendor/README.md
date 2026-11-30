@@ -10,7 +10,9 @@ packages and lists what each one is used for.
 
 | Directory | Package | Source archive |
 |---|---|---|
+| `botan/d9ea/` | Botan 3.12.0 | `https://github.com/randombit/botan/archive/3.12.0.tar.gz` |
 | `catch2/2535/` | Catch2 3.16.1 | `https://codeload.github.com/catchorg/Catch2/tar.gz/refs/tags/v3.16.1` |
+| `uuidv7/395d/` | uuidv7-h 0.1.6 | `https://github.com/LiosK/uuidv7-h/archive/refs/tags/v0.1.6.tar.gz` |
 
 The SHA256 for each archive is pinned in `cmake/dependencies.cmake`. The
 `<hash>.hash` files are CPM's own bookkeeping. The `*.lock` files are

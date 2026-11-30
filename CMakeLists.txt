@@ -10,7 +10,7 @@ include(cmake/import-std-gate.cmake)
 project(centurion_engine
   VERSION 0.1.0
   DESCRIPTION "Durable, deterministic Lua workflow engine"
-  # C is required by the vendored C dependencies (SQLite, Lua, libuv) from P1 on.
+  # C is required by the vendored C dependencies (SQLite and Lua, from P2 on).
   LANGUAGES C CXX)
 
 # A consumer that builds the engine as a subproject brings its own toolchain;
