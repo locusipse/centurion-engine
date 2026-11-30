@@ -92,6 +92,8 @@ binary's activity worker claims the activity, finds no handler for its type,
 and fails it terminally, and the run fails with it (exit 3 with `--wait`).
 Don't point `centurion-workflow` at a database whose activities another
 process serves, or it will claim and fail them the same way.
+[ADR-0010](adr/0010-claim-only-served-activities.md) proposes that workers
+claim only the activities they serve.
 
 ## Exit codes
 
