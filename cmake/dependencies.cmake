@@ -10,6 +10,14 @@
 include_guard(GLOBAL)
 
 set(CPM_SOURCE_CACHE "${PROJECT_SOURCE_DIR}/vendor" CACHE PATH "Committed third-party source cache")
+# Built as a subproject, the consumer has usually set this cache variable to its
+# own vendor/ first. The engine's packages are committed here, so a normal
+# variable (visible to the engine's directories only) points CPM back at them;
+# without it CPM downloads them into the consumer's tree. A package both pin
+# (Glaze) is added once, by whichever project declares it first.
+if(NOT PROJECT_IS_TOP_LEVEL)
+  set(CPM_SOURCE_CACHE "${PROJECT_SOURCE_DIR}/vendor")
+endif()
 # Never substitute an ambient installation for a pinned package.
 set(CPM_USE_LOCAL_PACKAGES OFF CACHE BOOL "" FORCE)
 set(CPM_LOCAL_PACKAGES_ONLY OFF CACHE BOOL "" FORCE)

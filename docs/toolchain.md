@@ -75,4 +75,9 @@ A consumer that builds the engine from source as a subproject brings its own
 toolchain. It must also be C++26 with `import std` from a clang/libc++ pair,
 because clang refuses to import modules built for a different language
 standard. The engine's tests, lint targets and toolchain checks are skipped
-when it is not the top-level project.
+when it is not the top-level project. Its packages still come from its own
+`vendor/`, whatever `CPM_SOURCE_CACHE` the consumer sets; a package both
+projects pin (Glaze) is added once, by whichever declares it first, so pin
+the same version. Set `CENTURION_ENGINE_SANITIZER` to match the consumer's
+sanitizer build: the engine's libraries and Lua's `ldo.c` are instrumented
+by it, and ThreadSanitizer needs every library instrumented.
