@@ -21,12 +21,14 @@
 #     LAYER cmd|service|tool
 #     ENTRY <main.cpp>           # excluded from the colocated test binary
 #     [OUTPUT_NAME <name>]
+#     [INTERFACES <file.cppm>...] # the binary's own modules (context, handlers),
+#                                 # private to it and compiled into its tests
 #     [SOURCES <file>...]
 #     [DEPS <target>...]
 #     [TEST_DEPS <target>...])
 #
-# Colocated tests are the *.t.cpp files in the calling directory (not
-# recursive). They build into <target>_tests and are registered per case.
+# Colocated tests are the *.t.cpp files in the calling directory (for an
+# executable, also in its subdirectories, such as handlers/<domain>/). They build into <target>_tests and are registered per case.
 
 include_guard(GLOBAL)
 
@@ -75,8 +77,12 @@ function(_ce_apply_policy target)
 endfunction()
 
 function(_ce_add_colocated_tests owner)
-  cmake_parse_arguments(PARSE_ARGV 1 arg "" "" "SOURCES;LINK")
-  file(GLOB tests CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.t.cpp")
+  cmake_parse_arguments(PARSE_ARGV 1 arg "RECURSE" "" "SOURCES;INTERFACES;LINK")
+  if(arg_RECURSE)
+    file(GLOB_RECURSE tests CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.t.cpp")
+  else()
+    file(GLOB tests CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.t.cpp")
+  endif()
   if(NOT tests OR NOT BUILD_TESTING OR NOT PROJECT_IS_TOP_LEVEL)
     return()
   endif()
@@ -86,6 +92,13 @@ function(_ce_add_colocated_tests owner)
 
   set(test_target "${owner}_tests")
   add_executable("${test_target}" ${arg_SOURCES} ${tests})
+  if(arg_INTERFACES)
+    target_sources("${test_target}"
+      PRIVATE
+        FILE_SET CXX_MODULES
+        BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}"
+        FILES ${arg_INTERFACES})
+  endif()
   _ce_apply_policy("${test_target}")
   target_link_libraries("${test_target}" PRIVATE ${arg_LINK} Catch2::Catch2WithMain)
   centurion_engine_register_test_target("${test_target}")
@@ -143,7 +156,7 @@ function(centurion_engine_add_module name)
 endfunction()
 
 function(centurion_engine_add_executable target)
-  cmake_parse_arguments(PARSE_ARGV 1 arg "" "LAYER;ENTRY;OUTPUT_NAME" "SOURCES;DEPS;TEST_DEPS")
+  cmake_parse_arguments(PARSE_ARGV 1 arg "" "LAYER;ENTRY;OUTPUT_NAME" "INTERFACES;SOURCES;DEPS;TEST_DEPS")
   if(NOT arg_LAYER MATCHES "^(cmd|service|tool)$")
     message(FATAL_ERROR "centurion_engine_add_executable(${target}): LAYER must be cmd, service or tool")
   endif()
@@ -152,6 +165,13 @@ function(centurion_engine_add_executable target)
   endif()
 
   add_executable("${target}" "${arg_ENTRY}" ${arg_SOURCES})
+  if(arg_INTERFACES)
+    target_sources("${target}"
+      PRIVATE
+        FILE_SET CXX_MODULES
+        BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}"
+        FILES ${arg_INTERFACES})
+  endif()
   _ce_apply_policy("${target}")
   target_link_libraries("${target}" PRIVATE ${arg_DEPS})
   if(arg_OUTPUT_NAME)
@@ -166,7 +186,8 @@ function(centurion_engine_add_executable target)
 
   # Command and service tests compile the implementation sources with Catch2's
   # entry point instead of the application's main().
-  _ce_add_colocated_tests("${target}" SOURCES ${arg_SOURCES} LINK ${arg_DEPS} ${arg_TEST_DEPS})
+  _ce_add_colocated_tests("${target}" RECURSE SOURCES ${arg_SOURCES} INTERFACES ${arg_INTERFACES}
+    LINK ${arg_DEPS} ${arg_TEST_DEPS})
 endfunction()
 
 # Writes <build>/test-executables.txt, listing every colocated test binary, for

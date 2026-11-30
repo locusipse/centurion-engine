@@ -16,7 +16,7 @@ read from that checkout. Where this plan goes beyond the code, it says so.
   contracts, migrations, coroutine rules, versioned Lua host surfaces) carry
   over from Centurion. See [ADR-0001](adr/0001-conventions-naming-and-public-dependencies.md)
   and [architecture](architecture.md).
-- **Names:** modules `centurion.engine.*`, CLI binary `centurion-engine`
+- **Names:** modules `centurion.engine.*`, CLI binary `centurion-workflow`
   (ADR-0001).
 - **The CLI runs the engine in-process** against one SQLite file. There is no
   daemon, no gRPC and no TUI in the engine.
@@ -176,9 +176,11 @@ everything that isn't in the core module set.
 
 ## 4. The engine CLI
 
-Binary `centurion-engine` (decided, ADR-0001; Centurion's CLI is already
-`centurion`). It is built from a library target, `centurion_engine::cli`, so
-consumers can add commands.
+Binary `centurion-workflow` (decided, ADR-0001; Centurion's CLI is already
+`centurion`). Its command handlers belong to the binary, one directory per
+domain under `src/cmds/centurion-workflow/handlers/`, over a lib-layer
+CLI11 wrapper, `centurion_engine::cli` (revised 2026-11-29; see
+[the CLI guide](cli.md#layout)).
 
 | Command | Purpose |
 |---|---|
@@ -198,7 +200,8 @@ How it's used: one process runs the supervisors for as long as there's work
 read-only commands work against the same file at any time (WAL mode).
 
 **Extension API** (for consumers): register activity handlers on the
-`extension::registry`, register extra CLI subcommands, embed bundles in the
+`extension::registry`, build a binary on `centurion_engine::cli` and
+`centurion_engine::runtime` with its own handlers, embed bundles in the
 binary or point at a bundle directory, and declare the consumer's own schema
 (see gap G6).
 
@@ -229,7 +232,7 @@ Each phase ends with a green build and green tests on the `debug` and
 | P1 Move the leaf modules | `async` (without `io_executor` and libuv), `notify`, `crypto` and their tests; `identity` is deferred to P2 (see [architecture](architecture.md#module-map)) | their tests pass in the engine |
 | P2 Split `store` (per ADR-0002 to ADR-0006) | in three stages: P2a the SQLite layer, migrator and engine schema; P2b workflow and activity; P2c run control, interactions and bundles. The engine repositories and their tests (`workflow_repository_tests`, `activity_repository_tests`, `run_control_repository_tests`, `interaction_repository_tests`, `workflow_bundle_tests`, `activity_contract_tests`, `activity_effect_record_tests`, `store_tests` where they apply); the engine migration series (3.3) | store tests pass against the engine schema |
 | P3 Move the engine modules | `workflow`, `lua`, `activity`, `extension` and their tests (`tests/workflow`, `tests/lua`, `tests/activity`, `tests/extension`) | the replay, nondeterminism, recovery and extension tests pass |
-| P4 Runtime and CLI | the minimal composition (3.4), `centurion_engine::cli`, the `centurion-engine` binary, an end-to-end test: install a bundle, run it, replay it, export it | `script run` completes a sample workflow; `run replay` reports no divergence; a forced edit reports `nondeterministic` |
+| P4 Runtime and CLI | the minimal composition (3.4), `centurion_engine::cli`, the `centurion-workflow` binary, an end-to-end test: install a bundle, run it, replay it, export it | `script run` completes a sample workflow; `run replay` reports no divergence; a forced edit reports `nondeterministic` |
 | P5 Centurion consumes the engine | a Centurion ADR (next number: **0058**) for depending on the engine and moving Centurion to C++26 (ADR-0001); Centurion's store keeps only its non-core repositories; the schema baseline migration (3.3 step 3) with backfills of `engine_requests` and `run_owners`; built-ins and `identity` move to Centurion (ADR-0006); the duplicated modules are deleted | Centurion's full test suite passes against the engine; the existing source-consumer tests still pass |
 | P6 Gaps for herdr-prompter | engine ADRs and implementations for G1 and G8 (and G2/G6 as decided) | herdr-prompter's T-071 scenario runs against fake activities |
 | P7 Public release | resolve the `etc` blocker, add the licence and DCO, documentation | the repository can be made public |
@@ -259,7 +262,7 @@ P5 can run in parallel with P6. Nothing in herdr-prompter waits on P5.
 Decided on 2026-11-29 and recorded in
 [ADR-0001](adr/0001-conventions-naming-and-public-dependencies.md): replace
 `etc` with public libraries; module names `centurion.engine.*`; CLI binary
-`centurion-engine`; conventions from `conventions-cpp` with C++26.
+`centurion-workflow`; conventions from `conventions-cpp` with C++26.
 
 Still open:
 

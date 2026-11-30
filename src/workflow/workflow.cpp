@@ -795,4 +795,88 @@ auto workflow_supervisor::run() -> async::task<std::expected<void, error>> {
   co_return std::expected<void, error>{};
 }
 
+auto replay(store::workflow_repository& workflows, store::activity_repository& activities,
+            store::interaction_repository* interactions, const evaluator_registry& registry, std::string_view run_id,
+            std::optional<std::string> source) -> async::task<std::expected<replay_report, error>> {
+  auto run = workflows.run(run_id);
+  if (!run) {
+    co_return std::unexpected(error(error_code::store, std::string(run.error().message())));
+  }
+  if (!*run) {
+    co_return std::unexpected(error(error_code::store, std::format("workflow run {} does not exist", run_id)));
+  }
+  auto definition = workflows.definition((**run).definition_id_);
+  if (!definition || !*definition) {
+    co_return std::unexpected(error(error_code::store, "the run's workflow definition is missing"));
+  }
+  auto registration = registry.find((**definition).engine_version_);
+  if (!registration) {
+    co_return std::unexpected(error(error_code::invalid_configuration,
+                                    std::format("no evaluator serves engine version {}", (**definition).engine_version_)));
+  }
+  auto history = workflows.events(run_id);
+  if (!history) {
+    co_return std::unexpected(error(error_code::store, std::string(history.error().message())));
+  }
+  auto recorded_activities = load_activities(*history, activities);
+  if (!recorded_activities) {
+    co_return std::unexpected(error(error_code::store, std::string(recorded_activities.error().message())));
+  }
+  std::vector<store::interaction> recorded_interactions;
+  if (interactions != nullptr) {
+    auto loaded = load_interactions(*history, *interactions);
+    if (!loaded) {
+      co_return std::unexpected(error(error_code::store, std::string(loaded.error().message())));
+    }
+    recorded_interactions = std::move(*loaded);
+  }
+  auto journal = parse_liveness_journal(*history);
+  if (!journal) {
+    co_return std::unexpected(error(error_code::store, std::string(journal.error().message())));
+  }
+  auto evaluated_definition = std::move(**definition);
+  if (source) {
+    evaluated_definition.source_ = std::move(*source);
+  }
+  evaluation_result result;
+  try {
+    result = co_await registration->handler_(evaluation_context{
+        .definition_       = evaluated_definition,
+        .run_              = **run,
+        .history_          = *history,
+        .activities_       = *recorded_activities,
+        .interactions_     = recorded_interactions,
+        .cancellation_     = {},
+        .liveness_journal_ = *journal,
+    });
+    result = validate_result(std::move(result));
+  } catch (...) {
+    result = internal_failure();
+  }
+  auto const commands = result.replayed_commands_.size() + result.replayed_interactions_.size();
+  auto const report   = [&](replay_verdict verdict, std::string detail) {
+    return replay_report{.verdict_ = verdict, .status_ = result.status_, .detail_ = std::move(detail), .commands_ = commands};
+  };
+  if (!replay_matches(result, *recorded_activities, recorded_interactions, *history, *journal)) {
+    co_return report(replay_verdict::diverged, "the source issues different commands than the recorded history");
+  }
+  switch ((**run).status_) {
+  case store::run_status::completed:
+    if (result.status_ != evaluation_status::completed || result.result_json_ != (**run).result_json_) {
+      co_return report(replay_verdict::diverged, "the run completed, but the source does not reach the same result");
+    }
+    break;
+  case store::run_status::failed:
+    if (result.status_ != evaluation_status::failed) {
+      co_return report(replay_verdict::diverged, "the run failed, but the source does not fail");
+    }
+    break;
+  case store::run_status::nondeterministic:
+    co_return report(replay_verdict::diverged, "the run was already marked nondeterministic");
+  default:
+    break;
+  }
+  co_return report(replay_verdict::consistent, std::format("reproduced {} recorded command(s)", commands));
+}
+
 } // namespace centurion::engine::workflow

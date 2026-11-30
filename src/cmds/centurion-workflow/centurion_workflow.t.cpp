@@ -1,0 +1,142 @@
+// Drives the centurion-workflow command tree end to end through make_application, against a
+// temporary database: install a bundle, run it, replay it (and an edited source), control a
+// waiting run, export a run, and the exit codes scripts branch on.
+#include <catch2/catch_test_macros.hpp>
+
+import centurion.engine.cmd.centurion_workflow.application;
+import centurion.engine.cmd.centurion_workflow.context;
+import centurion.engine.runtime;
+import std;
+
+namespace {
+
+namespace cw = centurion::engine::cmd::centurion_workflow;
+
+class workspace {
+  std::filesystem::path _path;
+
+public:
+  workspace()
+      : _path(std::filesystem::temp_directory_path() /
+              std::format("centurion-cli-{}", std::chrono::steady_clock::now().time_since_epoch().count())) {
+    std::filesystem::create_directories(_path);
+  }
+  ~workspace() {
+    std::error_code ignored;
+    std::filesystem::remove_all(_path, ignored);
+  }
+  workspace(workspace const&)                    = delete;
+  auto operator=(workspace const&) -> workspace& = delete;
+
+  [[nodiscard]] auto path(std::string_view relative = {}) const -> std::string {
+    return (_path / relative).string();
+  }
+  auto write(std::string_view relative, std::string_view text) const -> void {
+    std::filesystem::create_directories((_path / relative).parent_path());
+    std::ofstream(_path / relative, std::ios::binary) << text;
+  }
+};
+
+struct outcome {
+  int         code_{};
+  std::string out_;
+  std::string err_;
+};
+
+auto invoke(workspace const& space, std::vector<std::string> words) -> outcome {
+  auto application =
+      cw::make_application(centurion::engine::runtime::runtime_options{.poll_interval_ = std::chrono::milliseconds{10}});
+  REQUIRE(application.has_value());
+  std::vector<std::string> argv{"centurion-workflow", "--database", space.path("engine.db")};
+  argv.insert(argv.end(), words.begin(), words.end());
+  std::vector<char const*> pointers;
+  for (auto const& word : argv) {
+    pointers.push_back(word.c_str());
+  }
+  std::ostringstream out;
+  std::ostringstream err;
+  auto const         code = application->run(pointers, out, err);
+  return outcome{.code_ = code, .out_ = out.str(), .err_ = err.str()};
+}
+
+auto first_run_id(workspace const& space) -> std::string {
+  auto listed = invoke(space, {"run", "list", "--all"});
+  REQUIRE(listed.code_ == 0);
+  return listed.out_.substr(0, listed.out_.find(' '));
+}
+
+constexpr std::string_view manifest =
+    R"({"schema_version":1,"name":"greet","version":1,"entry":"main.lua","lua_version":"5.5",)"
+    R"("engine_version":"lua-5.5-v2","input_contract":{"schema_version":1,"additional_properties":false,)"
+    R"("required":{"who":"string"}},"authorized_principals":["local"]})";
+
+} // namespace
+
+TEST_CASE("the command set installs, runs, replays and exports a bundle", "[cli][e2e]") {
+  workspace space;
+  space.write("bundles/greet/bundle.json", manifest);
+  space.write("bundles/greet/main.lua", "return workflow.complete(workflow.input())\n");
+
+  CHECK(invoke(space, {"db", "migrate"}).out_.starts_with("applied 1 migration"));
+  CHECK(invoke(space, {"db", "status"}).out_.find("applied") != std::string::npos);
+  auto installed = invoke(space, {"bundle", "install", space.path("bundles")});
+  REQUIRE(installed.code_ == 0);
+  CHECK(installed.out_.starts_with("installed greet@1"));
+  CHECK(invoke(space, {"bundle", "install", space.path("bundles")}).out_.starts_with("unchanged greet@1"));
+  CHECK(invoke(space, {"bundle", "list"}).out_.find("greet@1  (published)") != std::string::npos);
+
+  auto refused = invoke(space, {"run", "start", "greet", "--input", "{}"});
+  CHECK(refused.code_ == static_cast<int>(cw::exit_code::failure));
+  CHECK(refused.err_ == "error: invalid_argument: input is missing required field who\n");
+
+  auto ran = invoke(space, {"run", "start", "greet", "--input", R"({"who":"x"})", "--wait", "--timeout", "20"});
+  REQUIRE(ran.code_ == 0);
+  CHECK(ran.out_.find("completed") != std::string::npos);
+  auto const run_id = first_run_id(space);
+
+  auto history = invoke(space, {"run", "history", run_id});
+  CHECK(history.out_.find("workflow.completed") != std::string::npos);
+
+  auto replayed = invoke(space, {"--json", "run", "replay", run_id});
+  CHECK(replayed.code_ == 0);
+  CHECK(replayed.out_.find(R"("verdict":"consistent")") != std::string::npos);
+
+  space.write("edited.lua", "return workflow.complete('{\"who\":\"y\"}')\n");
+  auto diverged = invoke(space, {"run", "replay", run_id, "--source", space.path("edited.lua")});
+  CHECK(diverged.code_ == static_cast<int>(cw::exit_code::diverged));
+  CHECK(diverged.out_.starts_with("nondeterministic: "));
+
+  auto exported = invoke(space, {"run", "export", run_id});
+  REQUIRE(exported.code_ == 0);
+  CHECK(exported.out_.starts_with(R"({"record":"run")"));
+  CHECK(exported.out_.find(R"({"record":"definition")") != std::string::npos);
+  CHECK(std::ranges::count(exported.out_, '\n') == 6);
+
+  CHECK(invoke(space, {"bundle", "retire", "greet@1"}).out_ == "retired greet@1\n");
+  CHECK(invoke(space, {"run", "start", "greet", "--input", R"({"who":"x"})"}).err_.starts_with("error: not_found"));
+}
+
+TEST_CASE("a script waiting on an answer exits as waiting and can be cancelled", "[cli][e2e]") {
+  workspace space;
+  space.write(
+      "ask.lua",
+      R"lua(return workflow.complete(workflow.interact("approve", [[{"version":1,"prompt":"Go?","type":"approval"}]])))lua");
+  CHECK(invoke(space, {"script", "check", space.path("ask.lua")}).out_.starts_with("first evaluation: request_interaction"));
+  auto waiting = invoke(space, {"script", "run", space.path("ask.lua"), "--wait", "--timeout", "20"});
+  CHECK(waiting.code_ == static_cast<int>(cw::exit_code::run_waiting));
+  CHECK(waiting.out_.find("waiting_user") != std::string::npos);
+
+  auto const run_id    = first_run_id(space);
+  auto       cancelled = invoke(space, {"run", "cancel", run_id});
+  CHECK(cancelled.code_ == 0);
+  CHECK(invoke(space, {"run", "show", run_id}).out_.find("cancel") != std::string::npos);
+}
+
+TEST_CASE("usage errors exit with the usage code", "[cli]") {
+  workspace space;
+  CHECK(invoke(space, {}).code_ == static_cast<int>(cw::exit_code::usage));
+  CHECK(invoke(space, {"run"}).code_ == static_cast<int>(cw::exit_code::usage));
+  CHECK(invoke(space, {"run", "show"}).code_ == static_cast<int>(cw::exit_code::usage));
+  CHECK(invoke(space, {"bundle", "publish", "greet"}).code_ == static_cast<int>(cw::exit_code::usage));
+  CHECK(invoke(space, {"--help"}).code_ == 0);
+}

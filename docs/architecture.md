@@ -11,23 +11,26 @@ then, Centurion's `docs/workflow-engine.md` at `b98cb4aa` is the reference.
 - The project prefix is `centurion.engine`. A module is
   `centurion.engine.<name>` and its namespace is `centurion::engine::<name>`.
   The directory names `libs/` and `cmds/` do not appear in module names.
+- A binary's own modules are `centurion.engine.cmd.<binary>.<name>`, with
+  the binary's name in `snake_case`: `centurion.engine.cmd.centurion_workflow.handlers.run`.
+  They are private to the executable target.
 - A module's CMake target is `centurion_engine_<name>` with the alias
   `centurion_engine::<name>`. Consumers link the alias.
-- The CLI binary is `centurion-engine`.
+- The library is `centurion-engine`; its CLI binary is `centurion-workflow`.
 
 Recorded in [ADR-0001](adr/0001-conventions-naming-and-public-dependencies.md).
 
 ## Layers
 
 ```text
-src/cmds/centurion-engine ──► src/<domain> ──► src/libs/<library> ──► vendor/
+src/cmds/centurion-workflow ──► src/<domain> ──► src/libs/<library> ──► vendor/
 ```
 
 | Layer | Directory | Holds |
 |---|---|---|
-| lib | `src/libs/<library>/` | facilities with no workflow concepts: version, error, JSON, logging, async, notify, crypto |
+| lib | `src/libs/<library>/` | facilities with no workflow concepts: version, error, JSON, logging, async, notify, crypto, command-line parsing |
 | domain | `src/<domain>/` | the engine itself: store, workflow, lua, activity, extension, and the runtime composition |
-| cmd | `src/cmds/<command>/` | the `centurion-engine` entry point; the reusable CLI library is a domain module so consumers can extend it |
+| cmd | `src/cmds/<command>/` | a binary: its entry point, its context, and its command handlers in `handlers/<domain>/` |
 
 `cmake/architecture.cmake` enforces this at configure time: libraries depend
 only on libraries, a domain module depends on libraries and on domains it is
@@ -57,8 +60,9 @@ repository.
 | `activity` | domain | `centurion.activity` | P3 | built |
 | `extension` | domain | `centurion.extension` | P3 | built |
 | `lua` | domain | `centurion.lua` | P3 | built |
-| `runtime` | domain | minimal composition (plan 3.4) | P4 | planned |
-| `cli` | domain | (new) | P4 | planned |
+| `runtime` | domain | minimal composition (plan 3.4): recovery, run control, supervisors, bundle loading and starts | P4 | built |
+| `cli` | lib | `etc.argpcli` (over CLI11): command trees, global options, help and usage | P4 | built |
+| `centurion-workflow` | cmd | (new) the engine's binary, with a handler family per domain ([CLI](cli.md)) | P4 | built |
 
 Not moving:
 

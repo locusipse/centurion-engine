@@ -219,6 +219,42 @@ public:
   [[nodiscard]] auto size() const -> std::size_t;
 };
 
+/** @brief What a replay found. */
+export enum class replay_verdict {
+  consistent, /**< The frozen source reproduces the recorded history (and outcome, for a finished run). */
+  diverged,   /**< The source issues different commands than history records, or reaches a different outcome. */
+};
+
+/** @brief The result of replaying one run against its frozen source, read-only. */
+export struct replay_report {
+  replay_verdict    verdict_;    /**< Whether history was reproduced. */
+  evaluation_status status_;     /**< What the evaluation decided. */
+  std::string       detail_;     /**< Why the verdict, in one line. */
+  std::size_t       commands_{}; /**< Recorded commands the evaluation consumed. */
+};
+
+/**
+ * @brief Re-evaluate one run against its frozen source and its recorded history, changing nothing.
+ *
+ * The evaluation sees exactly what the workflow worker would give it, and the result is checked with
+ * the worker's own rule: every recorded activity, interaction and hold decision must be reproduced,
+ * in order. A finished run must also reach the same outcome: a completed run the same result, a failed
+ * run a failure. A run still in progress is consistent when it reproduces everything recorded so far.
+ *
+ * @param workflows Run, definition and history source.
+ * @param activities Activity projections for the run's activity commands.
+ * @param interactions Interaction projections, or null when the run has none.
+ * @param registry Evaluators by engine version.
+ * @param run_id The run to replay.
+ * @param source Source to replay instead of the frozen one (to test an edit against real history),
+ *               or empty for the frozen source.
+ * @return The report, `invalid_configuration` when no evaluator serves the run's engine version, or a
+ *         store error.
+ */
+export auto replay(store::workflow_repository& workflows, store::activity_repository& activities,
+                   store::interaction_repository* interactions, const evaluator_registry& registry, std::string_view run_id,
+                   std::optional<std::string> source = std::nullopt) -> async::task<std::expected<replay_report, error>>;
+
 /** @brief UTC wall-clock source used for durable workflow timestamps. */
 export using clock_source = std::function<store::timestamp()>;
 

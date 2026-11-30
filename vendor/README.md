@@ -14,6 +14,7 @@ packages and lists what each one is used for.
 | `glaze/30c4/` | Glaze 9.1.0 | `https://codeload.github.com/stephenberry/glaze/tar.gz/refs/tags/v9.1.0` |
 | `lua/0b10/` | Lua 5.5.0 | `https://www.lua.org/ftp/lua-5.5.0.tar.gz` |
 | `quill/254b/` | Quill 13.1.0 | `https://codeload.github.com/odygrd/quill/tar.gz/refs/tags/v13.1.0` |
+| `cli11/643a/` | CLI11 2.7.2 | `https://codeload.github.com/CLIUtils/CLI11/tar.gz/refs/tags/v2.7.2` |
 | `catch2/2535/` | Catch2 3.16.1 | `https://codeload.github.com/catchorg/Catch2/tar.gz/refs/tags/v3.16.1` |
 | `sqlite/b9c7/` | SQLite 3.53.3 (amalgamation) | `https://sqlite.org/2026/sqlite-amalgamation-3530300.zip` |
 | `uuidv7/395d/` | uuidv7-h 0.1.6 | `https://github.com/LiosK/uuidv7-h/archive/refs/tags/v0.1.6.tar.gz` |
