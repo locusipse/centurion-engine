@@ -444,14 +444,21 @@ auto task<void>::promise_type::stop_token() const noexcept -> std::stop_token {
 task_scope::task_scope(executor& target) noexcept : _executor(std::addressof(target)) {
 }
 
+task_scope::task_scope(executor& target, std::function<void()> on_child_completed) noexcept
+    : _executor(std::addressof(target)), _on_child_completed(std::move(on_child_completed)) {
+}
+
 task_scope::~task_scope() {
   request_stop();
   drain();
 }
 
 auto task_scope::child_completed(std::exception_ptr failure) -> void {
+  // Copied under the lock: once the count drops, a joiner may destroy this scope.
+  std::function<void()> observer;
   {
     std::scoped_lock lock(_mutex);
+    observer = _on_child_completed;
     if (failure) {
       _failures.push_back(std::move(failure));
     }
@@ -459,6 +466,9 @@ auto task_scope::child_completed(std::exception_ptr failure) -> void {
     --_children;
   }
   _completed.notify_all();
+  if (observer) {
+    observer();
+  }
 }
 
 auto task_scope::drain() noexcept -> void {
