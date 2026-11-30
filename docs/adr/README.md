@@ -26,6 +26,8 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0004](0004-composable-engine-transactions.md) | Composable engine transactions | Accepted |
 | [0005](0005-engine-schema-ownership-and-sqlite-layer.md) | Engine schema ownership and the SQLite layer | Accepted |
 | [0006](0006-consumer-registered-builtin-workflows.md) | Consumer-registered built-in workflows | Accepted |
+| [0007](0007-lua-v5-standard-library-and-json.md) | `lua-5.5-v5`: a safe standard library and JSON values | Proposed |
+| [0008](0008-regular-expressions-over-re2.md) | Regular expressions in the sandbox, over RE2 | Proposed |
 
 ## Add or supersede a decision
 
