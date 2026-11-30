@@ -116,8 +116,15 @@ endif()
 
 # Lua 5.5.0: the workflow language, embedded by centurion.engine.lua.
 # https://www.lua.org. The release has no CMake build; it is compiled here as a
-# static library. The sandbox opens no standard library (see the Lua module),
-# so the I/O and OS libraries are compiled but never reachable from scripts.
+# static library. Only lua-5.5-v5 opens standard libraries, and only a subset
+# of base, string, table, utf8 and math (ADR-0007), so the I/O, OS, debug,
+# package and coroutine libraries are compiled but never reachable from scripts.
+#
+# table.sort picks a random pivot for long arrays, seeded from the clock and a
+# stack address, which would make the order of equal elements differ between
+# evaluations of one run. l_randomizePivot is Lua's configuration macro for that
+# seed; it is fixed here to a constant, so sorting is deterministic and still
+# not trivially quadratic on sorted input.
 #
 # Lua is compiled as C++, which Lua supports: lua_error then throws instead of
 # calling longjmp, so the destructors of C++ objects in host functions run when
@@ -142,6 +149,13 @@ if(lua_ADDED)
   set_target_properties(centurion_engine_lua_c PROPERTIES CXX_STANDARD 20 CXX_SCAN_FOR_MODULES OFF)
   add_library(Lua::Lua ALIAS centurion_engine_lua_c)
   target_include_directories(centurion_engine_lua_c SYSTEM PUBLIC "${lua_SOURCE_DIR}/src")
+  set_property(SOURCE "${lua_SOURCE_DIR}/src/ltablib.c" APPEND PROPERTY COMPILE_OPTIONS "-Dl_randomizePivot(L)=0x2545F491u")
+  # Lua raises errors by throwing from luaD_throw. Under AddressSanitizer an uninstrumented throw leaves the
+  # instrumented frames it unwinds poisoned, and a later unwind through them trips ASan's own checks. Compiling
+  # ldo.c with ASan makes the throw call __asan_handle_no_return first, which clears that poison.
+  if(CENTURION_ENGINE_SANITIZER STREQUAL "address+undefined")
+    set_property(SOURCE "${lua_SOURCE_DIR}/src/ldo.c" APPEND PROPERTY COMPILE_OPTIONS -fsanitize=address -fno-omit-frame-pointer)
+  endif()
   target_link_libraries(centurion_engine_lua_c PUBLIC ${CMAKE_DL_LIBS})
   if(UNIX)
     target_link_libraries(centurion_engine_lua_c PUBLIC m)

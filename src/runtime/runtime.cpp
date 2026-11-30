@@ -277,8 +277,8 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   s.interactions = std::make_unique<store::interaction_repository>(s.database, hook);
   s.bundles      = std::make_unique<store::bundle_repository>(s.database);
 
-  auto const register_lua = [&s](lua::host_api                                   api,
-                                 std::expected<workflow::evaluator, std::string> evaluator) -> std::expected<void, error> {
+  auto const register_lua = [&s](lua::host_api api, std::expected<workflow::evaluator, std::string> evaluator,
+                                 bool default_surface = true) -> std::expected<void, error> {
     if (!evaluator) {
       return std::unexpected(error(error_code::registration, evaluator.error()));
     }
@@ -287,7 +287,9 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
     if (!registered) {
       return std::unexpected(error(error_code::registration, std::string(registered.error().message())));
     }
-    s.default_engine_version = std::string(lua::engine_version(api));
+    if (default_surface) {
+      s.default_engine_version = std::string(lua::engine_version(api));
+    }
     return {};
   };
   for (auto const api : {lua::host_api::completion_v0, lua::host_api::durable_v1, lua::host_api::durable_v2}) {
@@ -299,7 +301,8 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   // Consumer extensions (Centurion ADR-0052): record each frozen contract before adapting it, adapt
   // the registry into the activity registry, register the contract-resolving host surfaces, and claim
   // only the contracts this process can resolve.
-  std::optional<std::vector<std::string>> resolvable_contracts;
+  std::optional<std::vector<std::string>>      resolvable_contracts;
+  std::unordered_map<std::string, std::string> recorded_contract_ids;
   if (s.options.extensions_) {
     auto const& extensions   = *s.options.extensions_;
     auto        contract_ids = extension::record_contract_ids(extensions, *s.activities, s.identifiers, utc_now());
@@ -321,12 +324,24 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
       resolvable_contracts->push_back(contract_id);
       s.resolvable_contracts.push_back(contract_id);
     }
+    recorded_contract_ids = *contract_ids;
     for (auto const api : {lua::host_api::durable_v3, lua::host_api::durable_v4}) {
       if (auto registered = register_lua(api, lua::make_evaluator(api, lua::make_contract_resolver(extensions, *contract_ids)));
           !registered) {
         return std::unexpected(std::move(registered.error()));
       }
     }
+  }
+
+  // `lua-5.5-v5` (ADR-0007) is served always. Without extensions its resolver registers nothing, so a v5 script
+  // that schedules an activity is refused as v4's is. It isn't the default surface: a script picks it by name,
+  // so a script written for the default keeps the surface it was written for.
+  auto v5_resolver = s.options.extensions_ ? lua::make_contract_resolver(*s.options.extensions_, std::move(recorded_contract_ids))
+                                           : lua::contract_resolver{[](std::string_view) { return lua::contract_lookup{}; }};
+  if (auto registered =
+          register_lua(lua::host_api::durable_v5, lua::make_evaluator(lua::host_api::durable_v5, std::move(v5_resolver)), false);
+      !registered) {
+    return std::unexpected(std::move(registered.error()));
   }
 
   auto workflow_worker =

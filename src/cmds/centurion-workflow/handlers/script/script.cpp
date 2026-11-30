@@ -86,9 +86,11 @@ auto script_run(cli::arguments const& args, context& invocation) -> exit_code {
 auto add_script_commands(cli::application& application, runtime::runtime_options const& base)
     -> std::expected<void, std::string> {
   application.describe({"script"}, "check or run a Lua script directly");
-  auto const file    = cli::positional_spec{.name_ = "file", .help_ = "Lua script"};
-  auto const input   = cli::option_spec{.name_ = "input", .help_ = "input JSON", .default_ = "{}"};
-  auto const version = cli::option_spec{.name_ = "engine-version", .help_ = "Lua host surface (default: the newest)"};
+  auto const file  = cli::positional_spec{.name_ = "file", .help_ = "Lua script"};
+  auto const input = cli::option_spec{.name_ = "input", .help_ = "input JSON", .default_ = "{}"};
+  auto const version =
+      cli::option_spec{.name_ = "engine-version",
+                       .help_ = "Lua host surface, such as lua-5.5-v5 (default: lua-5.5-v4 with extensions, else lua-5.5-v2)"};
   std::vector<cli::command> commands{
       {.path_        = {"script", "check"},
        .help_        = "evaluate a script once against an empty history, storing nothing",

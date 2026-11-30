@@ -83,8 +83,14 @@ ADR-0047 and ADR-0055, and the bundle tables are described in the
 
 `lua-5.5-v0` to `lua-5.5-v2` are always served. `lua-5.5-v3` and `lua-5.5-v4`
 resolve extension activity contracts, so they are served only when a
-consumer supplies an `extension::registry`. `script` commands default to the
-newest surface the runtime serves.
+consumer supplies an `extension::registry`. `lua-5.5-v5` adds a
+standard-library subset and `json`
+([ADR-0007](adr/0007-lua-v5-standard-library-and-json.md)) and is always
+served. Without extensions it resolves no contracts, so a v5 script can
+complete, interact and hold, but scheduling an activity fails it with
+`unknown_contract`. `script` commands default to `lua-5.5-v4` when the
+runtime has extensions and to `lua-5.5-v2` otherwise; pass
+`--engine-version lua-5.5-v5` to use v5.
 
 The engine's own binary registers no activities, so its runs can complete,
 interact, hold and release. A run that schedules an activity waits in

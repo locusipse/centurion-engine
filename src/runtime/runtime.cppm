@@ -113,8 +113,9 @@ public:
   auto operator=(runtime const&) -> runtime& = delete;
 
   /// Opens and migrates the database and composes everything, without recovering or starting.
-  /// The Lua host surfaces `lua-5.5-v0` to `lua-5.5-v2` are always registered; `lua-5.5-v3` and
-  /// `lua-5.5-v4`, which resolve extension contracts, only when @p options supplies extensions.
+  /// The Lua host surfaces `lua-5.5-v0` to `lua-5.5-v2` and `lua-5.5-v5` are always registered;
+  /// `lua-5.5-v3` and `lua-5.5-v4` only when @p options supplies extensions. v5 resolves the extensions'
+  /// contracts when there are any, and none otherwise. The default surface is the newest of the others.
   /// @param options The composition.
   /// @return The runtime, or an `open` or `registration` error.
   [[nodiscard]] static auto open(runtime_options options) -> std::expected<runtime, error>;
