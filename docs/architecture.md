@@ -60,7 +60,7 @@ repository.
 | `activity` | domain | `centurion.activity` | P3 | built |
 | `extension` | domain | `centurion.extension` | P3 | built |
 | `lua` | domain | `centurion.lua` | P3 | built |
-| `scheduler` | domain | (new, [ADR-0009](adr/0009-runtime-scheduling-policies.md)) the pass and when it runs; replaces the workflow and activity supervisors and takes run-control reconciliation from `runtime` | after P4 | built: the pass and the daemon loop |
+| `scheduler` | domain | (new, [ADR-0009](adr/0009-runtime-scheduling-policies.md)) the pass and when it runs; replaces the workflow and activity supervisors and takes run-control reconciliation from `runtime` | after P4 | built |
 | `runtime` | domain | minimal composition (plan 3.4): recovery, bundle loading and starts, and starting the scheduler | P4 | built |
 | `cli` | lib | `etc.argpcli` (over CLI11): command trees, global options, help and usage | P4 | built |
 | `centurion-workflow` | cmd | (new) the engine's binary, with a handler family per domain ([CLI](cli.md)) | P4 | built |

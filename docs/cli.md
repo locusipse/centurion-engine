@@ -98,11 +98,19 @@ a process that serves that activity picks it up.
 | 1 | the command failed, or a request was refused (`error: <code>: <message>`) |
 | 2 | invalid arguments |
 | 3 | with `--wait`, the run ended `failed`, `cancelled` or `nondeterministic` |
-| 4 | with `--wait`, the run is waiting on something outside the engine: an interaction answer, or a resume |
+| 4 | with `--wait`, the run is waiting on something outside the engine (an interaction answer, a resume), or nothing in this process can move it (`blocked: <reason>` on stderr) |
 | 5 | `run replay` diverged from the recorded history |
 
 `--wait` returns once the run is *settled*: it has finished, or it is waiting
-on something outside the engine (`waiting_user`, `paused`).
+on something outside the engine (`waiting_user`, `paused`). It also returns,
+at once, when the run is *blocked*: the scheduler has gone idle, with nothing
+in flight and nothing it can dispatch, and no timer or expiry falls before
+`--timeout`. A run for a host surface this binary doesn't serve, or one that
+needs a resume, is blocked. The run prints as usual, the reason follows on
+stderr, and the exit code is 4. Only a run that is still moving when
+`--timeout` passes is an error (`did not settle in time`, exit 1). This is
+the `command` scheduling policy
+([ADR-0009](adr/0009-runtime-scheduling-policies.md)).
 
 ## Layout
 
