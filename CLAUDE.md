@@ -13,6 +13,7 @@ Find the area you're touching and read that source of truth first.
 | If the work is about… | Read first |
 |---|---|
 | What moves from Centurion, in what order, gaps for consumers | [docs/extraction-plan.md](docs/extraction-plan.md) |
+| Splitting Centurion's `store`: function map, cross-boundary items, decisions D1–D6 | [docs/store-split-map.md](docs/store-split-map.md) |
 | Layers, module names, where code goes, the module map | [docs/architecture.md](docs/architecture.md) |
 | Recorded architecture decisions | [docs/adr/README.md](docs/adr/README.md) |
 | C++ style, modules, naming, Doxygen, CMake, tests | [docs/conventions/README.md](docs/conventions/README.md) |

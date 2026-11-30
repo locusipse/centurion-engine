@@ -21,6 +21,11 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | ADR | Title | Status |
 |---|---|---|
 | [0001](0001-conventions-naming-and-public-dependencies.md) | Conventions, naming and public dependencies | Proposed |
+| [0002](0002-engine-owned-request-idempotency.md) | Engine-owned request idempotency | Accepted |
+| [0003](0003-generic-run-ownership.md) | Generic run ownership | Accepted |
+| [0004](0004-composable-engine-transactions.md) | Composable engine transactions | Accepted |
+| [0005](0005-engine-schema-ownership-and-sqlite-layer.md) | Engine schema ownership and the SQLite layer | Accepted |
+| [0006](0006-consumer-registered-builtin-workflows.md) | Consumer-registered built-in workflows | Accepted |
 
 ## Add or supersede a decision
 

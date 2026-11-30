@@ -123,6 +123,9 @@ before cutting: list every function in `store.cpp` with the repositories it
 touches, and treat any cross-boundary transaction as a design question, not
 a mechanical move.
 
+The map is [store-split-map.md](store-split-map.md): 453 functions, 25
+cross-boundary items, and decisions D1 to D6 for the owner.
+
 ### 3.3 Splitting the schema
 
 Core tables and the Centurion migrations that create or alter them:
@@ -153,9 +156,14 @@ Plan:
    Centurion's later migrations keep their non-core tables and their
    references to core tables.
 4. `run_control_outcomes` and `bundle_run_admissions` reference
-   `rpc_requests` because of Centurion's RPC idempotency ledger. In the
-   engine, the request identity becomes an opaque caller-supplied key.
-   **This needs an engine ADR.**
+   `rpc_requests` because of Centurion's RPC idempotency ledger. **Decided:**
+   the engine owns its idempotency record, `engine_requests`
+   ([ADR-0002](adr/0002-engine-owned-request-idempotency.md)); run
+   ownership replaces the console joins ([ADR-0003](adr/0003-generic-run-ownership.md));
+   consumers compose through an engine transaction handle
+   ([ADR-0004](adr/0004-composable-engine-transactions.md)); the engine has
+   its own version table and a documented read-only schema subset
+   ([ADR-0005](adr/0005-engine-schema-ownership-and-sqlite-layer.md)).
 
 ### 3.4 A minimal runtime composition
 
@@ -219,10 +227,10 @@ Each phase ends with a green build and green tests on the `debug` and
 |---|---|---|
 | P0 Bootstrap | `CLAUDE.md`, `docs/` (imported conventions, architecture, ADR index and ADR-0001, dependencies, toolchain), `CMakeLists.txt`, `CMakePresets.json` (LLVM toolchain file, `import std`, Ninja, CMake 4.5), `cmake/` helpers (targets, architecture check, lint), `Makefile` gates, Catch2 vendored under `vendor/` (each later phase vendors what it uses), CI | an empty library and a test target build on macOS and Linux |
 | P1 Move the leaf modules | `async` (without `io_executor` and libuv), `notify`, `crypto` and their tests; `identity` is deferred to P2 (see [architecture](architecture.md#module-map)) | their tests pass in the engine |
-| P2 Split `store` | engine repositories and their tests (`workflow_repository_tests`, `activity_repository_tests`, `run_control_repository_tests`, `interaction_repository_tests`, `workflow_bundle_tests`, `activity_contract_tests`, `activity_effect_record_tests`, `store_tests` where they apply); the engine migration series (3.3) | store tests pass against the engine schema |
+| P2 Split `store` (per ADR-0002 to ADR-0006) | engine repositories and their tests (`workflow_repository_tests`, `activity_repository_tests`, `run_control_repository_tests`, `interaction_repository_tests`, `workflow_bundle_tests`, `activity_contract_tests`, `activity_effect_record_tests`, `store_tests` where they apply); the engine migration series (3.3) | store tests pass against the engine schema |
 | P3 Move the engine modules | `workflow`, `lua`, `activity`, `extension` and their tests (`tests/workflow`, `tests/lua`, `tests/activity`, `tests/extension`) | the replay, nondeterminism, recovery and extension tests pass |
 | P4 Runtime and CLI | the minimal composition (3.4), `centurion_engine::cli`, the `centurion-engine` binary, an end-to-end test: install a bundle, run it, replay it, export it | `script run` completes a sample workflow; `run replay` reports no divergence; a forced edit reports `nondeterministic` |
-| P5 Centurion consumes the engine | a Centurion ADR (next number: **0058**) for depending on the engine and moving Centurion to C++26 (ADR-0001); Centurion's store keeps only its non-core repositories; the schema baseline migration (3.3 step 3); the duplicated modules are deleted | Centurion's full test suite passes against the engine; the existing source-consumer tests still pass |
+| P5 Centurion consumes the engine | a Centurion ADR (next number: **0058**) for depending on the engine and moving Centurion to C++26 (ADR-0001); Centurion's store keeps only its non-core repositories; the schema baseline migration (3.3 step 3) with backfills of `engine_requests` and `run_owners`; built-ins and `identity` move to Centurion (ADR-0006); the duplicated modules are deleted | Centurion's full test suite passes against the engine; the existing source-consumer tests still pass |
 | P6 Gaps for herdr-prompter | engine ADRs and implementations for G1 and G8 (and G2/G6 as decided) | herdr-prompter's T-071 scenario runs against fake activities |
 | P7 Public release | resolve the `etc` blocker, add the licence and DCO, documentation | the repository can be made public |
 
