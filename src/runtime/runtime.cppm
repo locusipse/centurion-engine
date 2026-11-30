@@ -85,9 +85,12 @@ export struct runtime_options {
 /// @return Whether it is settled.
 export [[nodiscard]] auto settled(store::run_status status) noexcept -> bool;
 
+/// @cond internal
+struct internals; // The implementation unit's helpers over `runtime::state`.
+/// @endcond
+
 /// One process's engine: a database, its repositories, the evaluators, the workers and, once started,
 /// the scheduler's loop on a thread executor. Move-only; destruction stops it.
-struct internals; // The implementation unit's helpers over `runtime::state`.
 
 export class runtime {
   struct state;
