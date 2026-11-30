@@ -68,8 +68,21 @@ while IFS= read -r -d '' file; do
     mismatched=$((mismatched + 1))
   fi
 done < <(cd "${work}/src" && find . -type f -print0)
+# A symlink is committed as mode 120000 with its link text as the blob.
+# git hash-object reads through a link, so staging one by hand with it
+# commits the target's contents instead.
+while IFS= read -r -d '' link; do
+  rel="${link#./}"
+  expected_blob="$(printf '%s' "$(readlink "${work}/src/${rel}")" | git -C "${root}" hash-object --stdin)"
+  staged="$(git -C "${root}" ls-files -s -- "${prefix}/${rel}" | awk '{print $1 " " $2}')"
+  if [[ "${staged}" != "120000 ${expected_blob}" ]]; then
+    echo "verify-vendor: ${prefix}/${rel} is not committed as the symlink the archive holds" >&2
+    mismatched=$((mismatched + 1))
+  fi
+done < <(cd "${work}/src" && find . -type l -print0)
 if [[ "${mismatched}" -ne 0 ]]; then
-  echo "verify-vendor: ${mismatched} file(s) differ in the index; stage them with git hash-object -w --no-filters and git update-index --cacheinfo" >&2
+  echo "verify-vendor: ${mismatched} file(s) differ in the index; stage files with git hash-object -w --no-filters" \
+    "and symlinks with printf '%s' \"\$(readlink <link>)\" | git hash-object -w --stdin, then git update-index --cacheinfo" >&2
   exit 1
 fi
 

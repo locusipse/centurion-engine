@@ -44,13 +44,21 @@ scripts/verify-vendor.sh <archive-url> <sha256> vendor/<name>/<hash>
 ```
 
 The script downloads the archive and checks its SHA256. Then it diffs every
-file, confirms git tracks all of them, and compares the committed bytes with
-the archive's. Upstream `.gitignore` files can hide files from `git add`, and
+file, confirms git tracks all of them, and compares the committed bytes (and
+symlinks) with the archive's. Upstream `.gitignore` files can hide files from `git add`, and
 upstream `.gitattributes` files (Glaze's `* text=auto eol=lf`) make git
 rewrite line endings on add. Stage such a file with its exact bytes:
 
 ```sh
 git update-index --cacheinfo 100644,$(git hash-object -w --no-filters <file>),<file>
+```
+
+Never stage a symlink that way: `hash-object` reads through the link and
+commits the target's contents. Stage a symlink from its link text, which is
+what the script checks for each of the archive's symlinks:
+
+```sh
+git update-index --cacheinfo 120000,$(printf '%s' "$(readlink <link>)" | git hash-object -w --stdin),<link>
 ```
 
 ## Recorded modifications
