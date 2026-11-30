@@ -8,27 +8,9 @@
 import centurion.engine.store;
 import std;
 
+#include "store_testing.hpp"
+
 namespace {
-
-class interaction_workspace {
-  std::filesystem::path _path;
-
-public:
-  interaction_workspace()
-      : _path(std::filesystem::temp_directory_path() /
-              std::format("centurion-interactions-{}", std::chrono::steady_clock::now().time_since_epoch().count())) {
-    std::filesystem::create_directories(_path);
-  }
-
-  ~interaction_workspace() {
-    std::error_code ignored;
-    std::filesystem::remove_all(_path, ignored);
-  }
-
-  [[nodiscard]] auto database_path() const -> std::filesystem::path {
-    return _path / "centurion.db";
-  }
-};
 
 constexpr auto at(std::int64_t offset = 0) -> centurion::engine::store::timestamp {
   return centurion::engine::store::timestamp(std::chrono::milliseconds(1'760'000'000'000 + offset));
@@ -140,9 +122,9 @@ auto rpc(std::string request_id, char hash) -> centurion::engine::store::request
 } // namespace
 
 TEST_CASE("interactions admit replay recover page answer and expire atomically", "[interaction][recovery][store][transaction]") {
-  interaction_workspace                         workspace;
-  auto                                          database = open_database(workspace.database_path());
-  centurion::engine::store::workflow_repository workflows(database);
+  centurion::engine::store::testing::memory_database workspace;
+  auto                                               database = open_database(workspace.database_path());
+  centurion::engine::store::workflow_repository      workflows(database);
   REQUIRE(workflows.insert_definition(definition()).has_value());
   REQUIRE(workflows.create_run(new_run()).has_value());
   REQUIRE(workflows

@@ -100,3 +100,13 @@ Unit and component tests sit next to their module as `*.t.cpp` and build into
 Centurion's `tests/<module>/` suites move next to the module they test.
 System scenarios (for example the CLI's install, run, replay and export
 flow) go in `integration_tests/<domain>/`.
+
+Store tests open their databases through
+[`src/store/store_testing.hpp`](../src/store/store_testing.hpp). The default
+is `memory_database`, a uniquely named in-memory database on SQLite's memdb
+VFS that every connection to its path shares. Tests that make a claim about
+the file use `file_database`, a SQLite file in its own temporary directory:
+committed state surviving a reopen, WAL mode, or contention between
+connections. Any path the store opens can be in memory, because
+`store::database` asks SQLite whether the database has a file rather than
+matching `:memory:`.

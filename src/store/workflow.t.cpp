@@ -10,30 +10,9 @@ import centurion.engine.store;
 import centurion.engine.crypto;
 import std;
 
+#include "store_testing.hpp"
+
 namespace {
-
-class repository_workspace {
-  std::filesystem::path _path;
-
-public:
-  explicit repository_workspace(std::string_view name)
-      : _path(std::filesystem::temp_directory_path() /
-              std::format("centurion-{}-{}", name, std::chrono::steady_clock::now().time_since_epoch().count())) {
-    std::filesystem::create_directories(_path);
-  }
-
-  ~repository_workspace() {
-    std::error_code ignored;
-    std::filesystem::remove_all(_path, ignored);
-  }
-
-  repository_workspace(const repository_workspace&)                    = delete;
-  auto operator=(const repository_workspace&) -> repository_workspace& = delete;
-
-  [[nodiscard]] auto path() const noexcept -> const std::filesystem::path& {
-    return _path;
-  }
-};
 
 constexpr auto test_time(std::int64_t offset = 0) -> centurion::engine::store::timestamp {
   return centurion::engine::store::timestamp(std::chrono::milliseconds(1'750'000'000'000 + offset));
@@ -140,8 +119,8 @@ auto transition_to(centurion::engine::store::run_status expected_status, std::ui
 TEST_CASE("workflow definitions are immutable and uniquely versioned", "[store][workflow]") {
   using centurion::engine::store::error_code;
 
-  repository_workspace workspace("workflow-definition");
-  auto                 connection = open_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("workflow-definition");
+  auto                                               connection = open_database(workspace.database_path());
   migrate_database(connection);
   centurion::engine::store::workflow_repository repository(connection);
 
@@ -173,8 +152,8 @@ TEST_CASE("workflow definitions are immutable and uniquely versioned", "[store][
 
 TEST_CASE("workflow definition summary pages are bounded ordered and cursor stable",
           "[store][workflow][query][pagination][bounds]") {
-  repository_workspace workspace("workflow-definition-page");
-  auto                 connection = open_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("workflow-definition-page");
+  auto                                               connection = open_database(workspace.database_path());
   migrate_database(connection);
   centurion::engine::store::workflow_repository repository(connection);
 
@@ -216,8 +195,8 @@ TEST_CASE("workflow definition summary pages are bounded ordered and cursor stab
 }
 
 TEST_CASE("a request key is bound to its operation and digest", "[store][workflow][request]") {
-  repository_workspace workspace("ledger-operation-conflict");
-  auto                 connection = open_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("ledger-operation-conflict");
+  auto                                               connection = open_database(workspace.database_path());
   migrate_database(connection);
   centurion::engine::store::workflow_repository repository(connection);
   REQUIRE(repository.insert_definition(sample_definition()).has_value());
@@ -245,8 +224,8 @@ TEST_CASE("a request key is bound to its operation and digest", "[store][workflo
 }
 
 TEST_CASE("a request key is isolated by its scope", "[store][workflow][request][scope]") {
-  repository_workspace workspace("ledger-principal-isolation");
-  auto                 connection = open_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("ledger-principal-isolation");
+  auto                                               connection = open_database(workspace.database_path());
   migrate_database(connection);
   centurion::engine::store::workflow_repository repository(connection);
   REQUIRE(repository.insert_definition(sample_definition()).has_value());
@@ -278,8 +257,8 @@ TEST_CASE("a request key is isolated by its scope", "[store][workflow][request][
 }
 
 TEST_CASE("run creation rolls back the request row and the domain change together", "[store][workflow][request][transaction]") {
-  repository_workspace workspace("ledger-atomic-rollback");
-  auto                 connection = open_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("ledger-atomic-rollback");
+  auto                                               connection = open_database(workspace.database_path());
   migrate_database(connection);
   centurion::engine::store::workflow_repository repository(connection);
   REQUIRE(repository.insert_definition(sample_definition()).has_value());
@@ -315,8 +294,8 @@ TEST_CASE("run creation rolls back the request row and the domain change togethe
 }
 
 TEST_CASE("run creation and event history survive database reopen", "[store][workflow][recovery]") {
-  repository_workspace workspace("workflow-reopen");
-  const auto           database_path = workspace.path() / "centurion.db";
+  centurion::engine::store::testing::file_database workspace("workflow-reopen");
+  const auto                                       database_path = workspace.database_path();
 
   {
     auto connection = open_database(database_path);
@@ -350,8 +329,8 @@ TEST_CASE("run creation and event history survive database reopen", "[store][wor
 TEST_CASE("child and continuation runs inherit their durable root", "[store][workflow][lineage]") {
   using centurion::engine::store::error_code;
 
-  repository_workspace workspace("workflow-lineage");
-  auto                 connection = open_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("workflow-lineage");
+  auto                                               connection = open_database(workspace.database_path());
   migrate_database(connection);
   centurion::engine::store::workflow_repository repository(connection);
   REQUIRE(repository.insert_definition(sample_definition()).has_value());
@@ -423,8 +402,8 @@ TEST_CASE("run admission rejects correctly fingerprinted policy values beyond re
       admission_snapshots(1'048'576U, 1'048'576U, 1'048'576U, 4U, 16U, 1'800'000U, 86'400'001U),
   };
   for (std::size_t index = 0; index < requests.size(); ++index) {
-    repository_workspace workspace(std::format("workflow-admission-ceiling-{}", index));
-    auto                 connection = open_database(workspace.path() / "centurion.db");
+    centurion::engine::store::testing::memory_database workspace(std::format("workflow-admission-ceiling-{}", index));
+    auto                                               connection = open_database(workspace.database_path());
     migrate_database(connection);
     centurion::engine::store::workflow_repository repository(connection);
     REQUIRE(repository.insert_definition(sample_definition()).has_value());
@@ -442,8 +421,8 @@ TEST_CASE("run admission rejects correctly fingerprinted policy values beyond re
 TEST_CASE("run projection and event append commit atomically", "[store][workflow][transaction]") {
   using centurion::engine::store::error_code;
 
-  repository_workspace workspace("workflow-atomicity");
-  auto                 connection = open_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("workflow-atomicity");
+  auto                                               connection = open_database(workspace.database_path());
   migrate_database(connection);
   centurion::engine::store::workflow_repository repository(connection);
   REQUIRE(repository.insert_definition(sample_definition()).has_value());
@@ -466,8 +445,8 @@ TEST_CASE("legal run transitions preserve ordered history", "[store][workflow][s
   using centurion::engine::store::error_code;
   using centurion::engine::store::run_status;
 
-  repository_workspace workspace("workflow-transitions");
-  auto                 connection = open_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("workflow-transitions");
+  auto                                               connection = open_database(workspace.database_path());
   migrate_database(connection);
   centurion::engine::store::workflow_repository repository(connection);
   REQUIRE(repository.insert_definition(sample_definition()).has_value());
@@ -506,8 +485,8 @@ TEST_CASE("legal run transitions preserve ordered history", "[store][workflow][s
 TEST_CASE("startup scan returns only non-terminal workflow runs", "[store][workflow][recovery]") {
   using centurion::engine::store::run_status;
 
-  repository_workspace workspace("workflow-recovery-scan");
-  auto                 connection = open_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("workflow-recovery-scan");
+  auto                                               connection = open_database(workspace.database_path());
   migrate_database(connection);
   centurion::engine::store::workflow_repository repository(connection);
   REQUIRE(repository.insert_definition(sample_definition()).has_value());
@@ -543,8 +522,8 @@ TEST_CASE("startup scan returns only non-terminal workflow runs", "[store][workf
 TEST_CASE("resuming a suspended workflow increments its durable recovery count", "[store][workflow][recovery]") {
   using centurion::engine::store::run_status;
 
-  repository_workspace workspace("workflow-resume-count");
-  auto                 connection = open_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("workflow-resume-count");
+  auto                                               connection = open_database(workspace.database_path());
   migrate_database(connection);
   centurion::engine::store::workflow_repository repository(connection);
   REQUIRE(repository.insert_definition(sample_definition()).has_value());
@@ -571,9 +550,9 @@ TEST_CASE("concurrent stale transitions accept exactly one writer", "[store][wor
   using centurion::engine::store::error_code;
   using centurion::engine::store::run_status;
 
-  repository_workspace workspace("workflow-concurrency");
-  const auto           database_path = workspace.path() / "centurion.db";
-  auto                 owner         = open_database(database_path);
+  centurion::engine::store::testing::file_database workspace("workflow-concurrency");
+  const auto                                       database_path = workspace.database_path();
+  auto                                             owner         = open_database(database_path);
   migrate_database(owner);
   centurion::engine::store::workflow_repository owner_repository(owner);
   REQUIRE(owner_repository.insert_definition(sample_definition()).has_value());
@@ -623,8 +602,8 @@ TEST_CASE("concurrent stale transitions accept exactly one writer", "[store][wor
 }
 
 TEST_CASE("a recorded refusal is replayed for the same request", "[store][workflow][request]") {
-  repository_workspace workspace("request-refusal");
-  auto                 connection = open_database(workspace.path() / "engine.db");
+  centurion::engine::store::testing::memory_database workspace("request-refusal");
+  auto                                               connection = open_database(workspace.database_path());
   migrate_database(connection);
   centurion::engine::store::workflow_repository repository(connection);
   REQUIRE(repository.insert_definition(sample_definition()).has_value());
@@ -646,8 +625,8 @@ TEST_CASE("a recorded refusal is replayed for the same request", "[store][workfl
 }
 
 TEST_CASE("a missing definition is a recorded not_found refusal", "[store][workflow][request]") {
-  repository_workspace workspace("request-not-found");
-  auto                 connection = open_database(workspace.path() / "engine.db");
+  centurion::engine::store::testing::memory_database workspace("request-not-found");
+  auto                                               connection = open_database(workspace.database_path());
   migrate_database(connection);
   centurion::engine::store::workflow_repository repository(connection);
 
@@ -670,8 +649,8 @@ TEST_CASE("a missing definition is a recorded not_found refusal", "[store][workf
 
 TEST_CASE("request identities and bundle admissions are validated before any write", "[store][workflow][request]") {
   using centurion::engine::store::error_code;
-  repository_workspace workspace("request-validation");
-  auto                 connection = open_database(workspace.path() / "engine.db");
+  centurion::engine::store::testing::memory_database workspace("request-validation");
+  auto                                               connection = open_database(workspace.database_path());
   migrate_database(connection);
   centurion::engine::store::workflow_repository repository(connection);
   REQUIRE(repository.insert_definition(sample_definition()).has_value());
@@ -710,8 +689,8 @@ TEST_CASE("request identities and bundle admissions are validated before any wri
 }
 
 TEST_CASE("run creation composes into a caller's transaction", "[store][workflow][compose]") {
-  repository_workspace workspace("compose");
-  auto                 connection = open_database(workspace.path() / "engine.db");
+  centurion::engine::store::testing::memory_database workspace("compose");
+  auto                                               connection = open_database(workspace.database_path());
   migrate_database(connection);
   std::vector<std::string>                      notified;
   centurion::engine::store::workflow_repository repository(
@@ -749,8 +728,8 @@ TEST_CASE("run creation composes into a caller's transaction", "[store][workflow
 
 TEST_CASE("a consumer's built-in definition reconciles once and refuses drift", "[store][workflow][builtin]") {
   using centurion::engine::store::builtin_reconciliation;
-  repository_workspace workspace("builtin");
-  auto                 connection = open_database(workspace.path() / "engine.db");
+  centurion::engine::store::testing::memory_database workspace("builtin");
+  auto                                               connection = open_database(workspace.database_path());
   migrate_database(connection);
   centurion::engine::store::workflow_repository repository(connection);
 

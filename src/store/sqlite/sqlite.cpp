@@ -87,7 +87,14 @@ auto valid_table_name(std::string_view table) -> bool {
       table, [](char character) { return std::isalnum(static_cast<unsigned char>(character)) != 0 || character == '_'; });
 }
 
-auto configure_journal(sqlite3* connection, bool in_memory) -> std::expected<void, error> {
+// Whether the main database has no file behind it: `:memory:`, a shared-cache memory URI, or a
+// memdb VFS name. SQLite reports no file name for these, and they cannot be in WAL mode.
+auto in_memory(sqlite3* connection) -> bool {
+  auto const* file = sqlite3_db_filename(connection, "main");
+  return file == nullptr || *file == '\0';
+}
+
+auto configure_journal(sqlite3* connection) -> std::expected<void, error> {
   statement journal;
   if (auto prepared = journal.prepare(connection, "PRAGMA journal_mode = WAL"); !prepared) {
     return prepared;
@@ -96,7 +103,7 @@ auto configure_journal(sqlite3* connection, bool in_memory) -> std::expected<voi
     return std::unexpected(sqlite_error(connection, "enable WAL journal mode"));
   }
   auto const* mode = reinterpret_cast<char const*>(sqlite3_column_text(journal.get(), 0));
-  if (mode == nullptr || (!in_memory && std::string_view(mode) != "wal")) {
+  if (mode == nullptr || (!in_memory(connection) && std::string_view(mode) != "wal")) {
     return std::unexpected(error(error_code::sqlite, "SQLite did not enter WAL journal mode"));
   }
   return {};
@@ -603,7 +610,7 @@ auto database::open(options configuration) -> std::expected<database, error> {
   if (auto result = execute_sql(implementation->connection, "PRAGMA foreign_keys = ON", "enable foreign keys"); !result) {
     return std::unexpected(std::move(result.error()));
   }
-  if (auto result = configure_journal(implementation->connection, path_text == ":memory:"); !result) {
+  if (auto result = configure_journal(implementation->connection); !result) {
     return std::unexpected(std::move(result.error()));
   }
   auto const* synchronous =
