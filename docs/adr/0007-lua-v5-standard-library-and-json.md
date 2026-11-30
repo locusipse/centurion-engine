@@ -1,6 +1,6 @@
 # ADR 0007 — `lua-5.5-v5`: a safe standard library and JSON values
 
-**Status** · Proposed
+**Status** · Accepted (owner decision, 2026-11-30)
 
 ## Context
 
@@ -176,20 +176,18 @@ an edit to the list.
   wrapper, the `tostring`, `format` and `setmetatable` changes, and the
   frozen-surface test.
 
-## Open questions for the owner
+## Decisions on the open questions
 
-1. **Leave out Lua patterns** (`find`, `match`, `gmatch`, `gsub`) on v5,
-   and route all searching through RE2? Recommended. The alternative keeps
-   them and accepts a host stall that nothing bounds.
-2. **Leave out coroutines** on v5? Recommended. They can be added on a later
-   version with the same rethrow rule as `pcall` if a scenario needs them.
-3. **`workflow.input()` keeps returning a string** on v5, and scripts call
-   `json.decode(workflow.input())`? Recommended, because it keeps v5 a pure
-   superset of v4. herdr-prompter's library hides it. The alternative
-   returns the decoded value on v5.
-4. **The metering rate** of one instruction per 16 bytes, against the
-   default budget of 1,000,000 instructions and 4 MiB of memory. That
-   admits about 16 MB of string work per evaluation.
+The owner accepted the recommendations on 2026-11-30:
+
+1. **Lua's pattern functions** (`find`, `match`, `gmatch`, `gsub`) are left
+   out of v5. All searching goes through RE2 ([ADR-0008](0008-regular-expressions-over-re2.md)).
+2. **Coroutines** are left out of v5. A later version can add them with the
+   same rethrow rule as `pcall` if a scenario needs them.
+3. **`workflow.input()` keeps returning a string** on v5. Scripts call
+   `json.decode(workflow.input())`, so v5 stays a pure superset of v4.
+4. **The metering rate** is one instruction per 16 bytes read or written,
+   against the default budget of 1,000,000 instructions and 4 MiB of memory.
 
 ## References
 

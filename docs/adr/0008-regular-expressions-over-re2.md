@@ -1,6 +1,6 @@
 # ADR 0008 — Regular expressions in the sandbox, over RE2
 
-**Status** · Proposed
+**Status** · Accepted (owner decision, 2026-11-30)
 
 ## Context
 
@@ -124,18 +124,18 @@ captures stay fixed.
   upgraded. That's the same maintenance the Lua and SQLite targets already
   carry.
 
-## Open questions for the owner
+## Decisions on the open questions
 
-1. **The limits**: 4 KiB per pattern, 1 MiB of RE2 memory per pattern, and
-   32 cached patterns per evaluation. These are generous for reply rules.
-   Smaller limits would bound memory tighter.
-2. **The function set**: `find`, `match`, `gmatch`, `gsub` and `escape`,
-   matching `string`'s shape. A `regex.split`, or captures returned as a
-   table keyed by group name, can be added on a later version if scenarios
-   ask for them.
-3. **Building RE2 under our own target**, rather than running its CMake
-   with a generated Abseil package config. Recommended, because it keeps
-   the "never `find_package`" rule absolute.
+The owner accepted the recommendations on 2026-11-30:
+
+1. **The limits** are 4 KiB per pattern, 1 MiB of RE2 memory per compiled
+   pattern, and 32 cached patterns per evaluation.
+2. **The function set** is `find`, `match`, `gmatch`, `gsub` and `escape`.
+   `regex.split`, or captures keyed by group name, can come on a later
+   version if scenarios ask for them.
+3. **RE2 is compiled by a first-party target** over its vendored sources,
+   linking the vendored Abseil. RE2's own CMake, and its
+   `find_package(absl)`, never run.
 
 ## References
 
