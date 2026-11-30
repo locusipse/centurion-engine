@@ -10,4 +10,4 @@ centurion_engine_add_module(runtime
        centurion_engine::activity centurion_engine::scheduler
   PRIVATE_DEPS centurion_engine::async centurion_engine::crypto centurion_engine::json centurion_engine::log
                centurion_engine::lua centurion_engine::notify
-  TEST_DEPS SQLite::SQLite3)
+  TEST_DEPS SQLite::SQLite3 centurion_engine::async)
