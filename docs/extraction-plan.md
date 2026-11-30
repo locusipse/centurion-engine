@@ -177,8 +177,10 @@ everything that isn't in the core module set.
 ## 4. The engine CLI
 
 Binary `centurion-workflow` (decided, ADR-0001; Centurion's CLI is already
-`centurion`). It is built from a library target, `centurion_engine::cli`, so
-consumers can add commands.
+`centurion`). Its command handlers belong to the binary, one directory per
+domain under `src/cmds/centurion-workflow/handlers/`, over a lib-layer
+CLI11 wrapper, `centurion_engine::cli` (revised 2026-11-29; see
+[the CLI guide](cli.md#layout)).
 
 | Command | Purpose |
 |---|---|
@@ -198,7 +200,8 @@ How it's used: one process runs the supervisors for as long as there's work
 read-only commands work against the same file at any time (WAL mode).
 
 **Extension API** (for consumers): register activity handlers on the
-`extension::registry`, register extra CLI subcommands, embed bundles in the
+`extension::registry`, build a binary on `centurion_engine::cli` and
+`centurion_engine::runtime` with its own handlers, embed bundles in the
 binary or point at a bundle directory, and declare the consumer's own schema
 (see gap G6).
 

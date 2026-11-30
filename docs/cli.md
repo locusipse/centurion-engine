@@ -1,0 +1,179 @@
+# The `centurion-workflow` CLI
+
+`centurion-workflow` runs the engine in-process against one SQLite file.
+There's no daemon: a command that needs workflows to make progress (`--wait`,
+`serve`) runs the supervisors itself, and every other command reads or writes
+the store and exits. Read-only commands can run against the same file at any
+time, because the database is in WAL mode.
+
+The binary lives in `src/cmds/centurion-workflow/` ([layout](#layout)). It
+drives `centurion.engine.runtime`
+([architecture](architecture.md#module-map)).
+
+## Global options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--database PATH` | `$CENTURION_WORKFLOW_DATABASE`, else `centurion-workflow.db` | the SQLite file; it is migrated whenever a runtime opens it |
+| `--principal NAME` | `local` | who is acting: the bundle authorization and run-owner identity |
+| `--json` | off | machine-readable output (one JSON document, or JSON lines for `run history`) |
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `db migrate` | apply pending engine migrations |
+| `db status` | list the engine migrations and whether each one is applied |
+| `bundle install <dir>` | install and publish one bundle directory, or every bundle directory directly under `<dir>` |
+| `bundle list` | the bundles the principal may start; the published version is marked |
+| `bundle publish <name@ver>` / `bundle retire <name@ver>` | choose the version a bare-name start selects, or stop admitting new runs of a version |
+| `script check <file> [--input JSON] [--engine-version V]` | evaluate the script once against an empty history and store nothing: what a new run's first step would decide, including syntax and runtime errors |
+| `script run <file> [--input JSON] [--engine-version V] [--wait] [--timeout S]` | install the script as a `generated` definition named `script:<stem>` and start a run of it, owned by the principal |
+| `run start <name[@ver]> [--input JSON] [--key K] [--wait] [--timeout S]` | start a bundle run: the published version, or the version named |
+| `run list [--all]` | runs that aren't finished, or every run, newest first |
+| `run show <id>` | one run: status, result, error |
+| `run history <id>` | the run's event history |
+| `run pause` / `run resume` / `run cancel <id> [--lineage REF] [--key K]` | durable run control, authorized against the run's owners |
+| `run replay <id> [--source FILE]` | re-evaluate the run against its frozen source, or against `FILE`, and report any divergence; read-only |
+| `run export <id>` | JSON lines: the run, its definition and source, every event, every activity, and every interaction |
+| `serve` | recover, then run workflows until interrupted (SIGINT or SIGTERM) |
+
+### Bundles
+
+A bundle is a directory holding `bundle.json` and a Lua entry file. The
+manifest is a closed schema, so an unknown key is refused rather than
+ignored:
+
+```json
+{
+  "schema_version": 1,
+  "name": "greet",
+  "version": 1,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v2",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": false,
+    "required": { "who": "string" }
+  },
+  "authorized_principals": ["local"]
+}
+```
+
+The entry has to stay inside the bundle directory. Installing is idempotent
+over the whole frozen tuple: the source, the contract and the principals. A
+changed bundle under an installed `name@version` is refused, which catches
+"edited the Lua but forgot to bump the version".
+
+A start checks the input against the contract. The input must be a JSON
+object with every required field present and of its declared type (`null`,
+`number`, `string`, `boolean`, `object`, `array` or `any`), and with no other
+fields unless `additional_properties` is true.
+
+An unknown bundle, an unauthorized principal and a retired version all get
+the same `not_found` answer, so a start can't discover what is installed.
+Refusals are recorded under the request identity (principal and `--key`), so
+retrying a refused or accepted request returns the same answer. Reusing a key
+for a different start is a conflict. These rules come from Centurion's
+ADR-0047 and ADR-0055, and the bundle tables are described in the
+[data model](data-model.md).
+
+### Host surfaces
+
+`lua-5.5-v0` to `lua-5.5-v2` are always served. `lua-5.5-v3` and `lua-5.5-v4`
+resolve extension activity contracts, so they are served only when a
+consumer supplies an `extension::registry`. `script` commands default to the
+newest surface the runtime serves.
+
+The engine's own binary registers no activities, so its runs can complete,
+interact, hold and release, but a run that schedules an activity waits until
+a process that serves that activity picks it up.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | success; with `--wait`, the run completed |
+| 1 | the command failed, or a request was refused (`error: <code>: <message>`) |
+| 2 | invalid arguments |
+| 3 | with `--wait`, the run ended `failed`, `cancelled` or `nondeterministic` |
+| 4 | with `--wait`, the run is waiting on something outside the engine: an interaction answer, or a resume |
+| 5 | `run replay` diverged from the recorded history |
+
+`--wait` returns once the run is *settled*: it has finished, or it is waiting
+on something outside the engine (`waiting_user`, `paused`).
+
+## Layout
+
+```text
+src/libs/cli/                      centurion.engine.cli: the CLI11 wrapper (no workflow concepts)
+src/cmds/centurion-workflow/
+  main.cpp                         builds the application and runs it
+  application.cppm                 make_application: globals plus every handler family
+  context.cppm                     exit codes, the per-invocation context, bind()
+  handlers/shared/                 rendering, failure reporting, driving a run to settlement
+  handlers/db/                     db migrate, db status
+  handlers/bundle/                 bundle install, list, publish, retire
+  handlers/script/                 script check, script run
+  handlers/run/                    run start, list, show, history, pause, resume, cancel, replay, export
+  handlers/serve/                  serve
+  centurion_workflow.t.cpp         end-to-end tests through make_application
+```
+
+Each `handlers/<domain>/` directory owns one command family. It exports
+`add_<domain>_commands(application, base)`, and its handlers take
+`(cli::arguments const&, context&)` and return an `exit_code`. `bind` turns
+a handler into the library's handler and opens a fresh `context` for each
+invocation from the global options. The binary's modules are
+`centurion.engine.cmd.centurion_workflow.*`, and they're private to the
+executable.
+
+The handlers belong to this binary. If a second binary ever lands under
+`src/cmds/`, `handlers/` moves up to a common level and each binary picks
+the families it wants.
+
+### Building another binary
+
+A consumer such as herdr-prompter builds its own binary the same way. It
+uses `centurion.engine.cli` for parsing and `centurion.engine.runtime` for
+the engine, writes its own handlers, and supplies its activities through
+`runtime_options::extensions_`, which turns on the contract-resolving host
+surfaces:
+
+```cpp
+import centurion.engine.cli;
+import centurion.engine.runtime;
+
+auto main(int argc, char** argv) -> int {
+  namespace cli = centurion::engine::cli;
+  namespace rt  = centurion::engine::runtime;
+  auto options        = rt::runtime_options{.extensions_ = make_extensions()};
+  cli::application app("herdr-prompter", "Prompt agents through durable workflows");
+  app.add_global({.name_ = "database", .help_ = "SQLite database file", .default_ = "herdr.db"});
+  app.add(cli::command{
+      .path_    = {"prompt", "send"},
+      .help_    = "send a prompt",
+      .options_ = {{.name_ = "to", .help_ = "pane"}},
+      .handler_ = [options](cli::arguments const& args, cli::streams& io) {
+        auto run_options            = options;
+        run_options.database_.path_ = *args.value("database");
+        auto host                   = rt::runtime::open(run_options);
+        // ...
+        return 0;
+      }});
+  return app.run({argv, static_cast<std::size_t>(argc)}, std::cout, std::cerr);
+}
+```
+
+The library refuses a command path or a global option that is already
+registered.
+
+## Not yet
+
+- `run history --follow`, listed in the [extraction plan](extraction-plan.md#4-the-engine-cli),
+  isn't built yet. Re-run `run history`, or use `--wait` on the start.
+- Answering interactions from the CLI isn't built. The plan doesn't list it,
+  and consumers answer through their own commands.
+- Embedding bundles in a consumer's binary (plan section 4) isn't built:
+  point `bundle install` at a directory instead.
