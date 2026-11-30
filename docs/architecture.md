@@ -53,10 +53,10 @@ repository.
 | `log` | lib | `etc.log` (over Quill) | before P2 | built |
 | `store.sqlite` | domain | the SQLite layer of `centurion.store` (connection, transactions, helpers, migrator) | P2a | built |
 | `store` | domain | engine part of `centurion.store`: the schema (P2a), the workflow and activity repositories (P2b), run control, interactions and bundles (P2c) | P2 | built |
-| `workflow` | domain | `centurion.workflow` | P3 | planned |
-| `activity` | domain | `centurion.activity` | P3 | planned |
-| `extension` | domain | `centurion.extension` | P3 | planned |
-| `lua` | domain | `centurion.lua` | P3 | planned |
+| `workflow` | domain | `centurion.workflow` | P3 | built |
+| `activity` | domain | `centurion.activity` | P3 | built |
+| `extension` | domain | `centurion.extension` | P3 | built |
+| `lua` | domain | `centurion.lua` | P3 | built |
 | `runtime` | domain | minimal composition (plan 3.4) | P4 | planned |
 | `cli` | domain | (new) | P4 | planned |
 
@@ -75,6 +75,12 @@ repository classes), `:detail` (an internal partition with the helpers the
 repositories share), and one implementation unit per repository
 (`workflow.cpp`, `activity.cpp`, and in P2c `control.cpp`, `interaction.cpp`
 and `bundle.cpp`).
+
+Domain edges, declared in `src/CMakeLists.txt` and enforced at configure
+time: `workflow`, `activity`, `extension` and `lua` build on `store`;
+`extension` builds on `activity`; `lua` builds on `workflow` and `extension`.
+Tests may cross these edges (the workflow worker's tests evaluate through
+`lua`).
 
 Each domain module is its own domain directory under `src/` (for example
 `src/store/`), with its allowed edges declared next to it, mirroring the

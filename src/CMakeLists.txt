@@ -3,3 +3,16 @@
 
 add_subdirectory(libs)
 add_subdirectory(store)
+add_subdirectory(workflow)
+add_subdirectory(activity)
+add_subdirectory(extension)
+add_subdirectory(lua)
+
+# Domain edges (docs/architecture.md): every engine domain builds on the store.
+centurion_engine_allow_domain_dependency(workflow store)
+centurion_engine_allow_domain_dependency(activity store)
+centurion_engine_allow_domain_dependency(extension store)
+centurion_engine_allow_domain_dependency(extension activity)
+centurion_engine_allow_domain_dependency(lua store)
+centurion_engine_allow_domain_dependency(lua workflow)
+centurion_engine_allow_domain_dependency(lua extension)

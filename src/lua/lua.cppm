@@ -1,0 +1,126 @@
+/**
+ * @file
+ * @brief Defines the sandboxed Lua evaluator factory and compatibility surface.
+ *
+ * Daemon composition uses this module to create resource-bounded evaluators for versioned workflow definitions; the
+ * resulting evaluator speaks only the durable command protocol owned by `centurion.engine.workflow`. The `durable_v3` and
+ * `durable_v4` surfaces resolve a scheduled activity's effect class and pinned contract row from `centurion.engine.extension`'s
+ * registered, authorized descriptors instead of accepting a caller-controlled assertion, while every older surface
+ * keeps emitting exactly the legacy builtin `pure`, contract-less command it always has, so an already-committed
+ * run never silently replays against the new binding.
+ * @see centurion.engine.workflow
+ * @see centurion.engine.extension
+ * @see centurion.engine.store
+ */
+export module centurion.engine.lua;
+
+import centurion.engine.extension;
+import centurion.engine.store;
+import centurion.engine.workflow;
+import std;
+
+namespace centurion::engine::lua {
+
+/** @brief Resource ceilings applied independently to every fresh Lua evaluation. */
+export struct sandbox_limits {
+  std::size_t   memory_bytes_{4U * 1024U * 1024U}; /**< Maximum Lua allocator ownership. */
+  std::uint64_t instructions_{1'000'000};          /**< Approximate VM instruction ceiling. */
+};
+
+/** @brief Frozen host-function surface selected by a workflow engine version. */
+export enum class host_api {
+  completion_v0, /**< Completion-only compatibility surface for `lua-5.5`. */
+  durable_v1,    /**< Input and durable activity surface for `lua-5.5-v1`. */
+  durable_v2,    /**< V1 plus durable operator interactions for `lua-5.5-v2`. */
+  durable_v3,    /**< V2 plus contract-resolved activity effect/policy for `lua-5.5-v3`. */
+  /**
+   * @brief V3 plus the journaled liveness-hold pair for `lua-5.5-v4` (ADR-0054).
+   *
+   * A *new* frozen version rather than an addition to `lua-5.5-v3`, because the surface a run was
+   * admitted with is part of what its committed history means. A definition already committed against
+   * `lua-5.5-v3` must keep seeing exactly the surface it was admitted with -- `workflow.hold` absent
+   * and calling it an error -- rather than silently gaining a capability its author never declared.
+   */
+  durable_v4,
+};
+
+/**
+ * @brief Outcome of resolving one contract-qualified activity name against this host's registered extensions.
+ *
+ * Only `durable_v3` and `durable_v4` consult a resolver, and only when scheduling a new activity command: a replayed command
+ * reuses the effect and contract row already recorded for it, so an uninstalled or redefined extension never
+ * changes what an already-committed decision meant.
+ */
+export struct contract_lookup {
+  bool                       registered_{}; /**< Whether a descriptor is registered under this qualified name. */
+  bool                       authorized_{}; /**< Whether that descriptor has a recorded capability grant. */
+  store::activity_effect     effect_{store::activity_effect::unsafe}; /**< Frozen effect; valid only when `registered_`. */
+  std::optional<std::string> contract_id_{}; /**< Durable contract row id; valid only when `registered_ && authorized_`. */
+};
+
+/**
+ * @brief Resolves a contract-qualified activity name against this host's registered, authorized extensions.
+ *
+ * The Lua binding never accepts effect class or capability grant from workflow source or caller input; both
+ * come exclusively from what this resolver reports, so a workflow script can neither downgrade an unsafe
+ * contract to `pure` nor widen a capability grant beyond what was authorized.
+ */
+export using contract_resolver = std::function<contract_lookup(std::string_view qualified_name)>;
+
+/**
+ * @brief Return the frozen Lua language compatibility line.
+ * @return `"5.5"` for definitions accepted by this adapter.
+ */
+export auto language_version() noexcept -> std::string_view;
+
+/**
+ * @brief Return the immutable engine version associated with a host surface.
+ * @param api Host-function compatibility surface.
+ * @return Exact engine-version registry key.
+ */
+export auto engine_version(host_api api) noexcept -> std::string_view;
+
+/**
+ * @brief Create a fresh-state, source-only Lua workflow evaluator.
+ * @param limits Per-evaluation memory and instruction ceilings.
+ * @return Evaluator compatible with `engine_version = "lua-5.5"`, or a configuration diagnostic.
+ * @note The initial host surface contains only `workflow.complete(result_json)` and opens no standard libraries.
+ */
+export auto make_evaluator(sandbox_limits limits = {}) -> std::expected<workflow::evaluator, std::string>;
+
+/**
+ * @brief Create a fresh-state, source-only Lua workflow evaluator for a frozen host surface.
+ * @param api Host-function compatibility surface. `durable_v3` and `durable_v4` are rejected here: they
+ *            require a contract resolver, supplied through the other `make_evaluator` overload.
+ * @param limits Per-evaluation memory and instruction ceilings.
+ * @return Evaluator compatible with `engine_version(api)`, or a configuration diagnostic.
+ */
+export auto make_evaluator(host_api api, sandbox_limits limits = {}) -> std::expected<workflow::evaluator, std::string>;
+
+/**
+ * @brief Create a fresh-state, source-only Lua workflow evaluator for the contract-resolving host surface.
+ *
+ * The returned evaluator invokes @p resolver only when it is about to schedule a *new* activity command,
+ * never when replaying one already present in `evaluation_context::activities_`, so a host that no longer
+ * registers or authorizes an extension a completed run once used can still replay that run's history.
+ *
+ * @param api Host-function compatibility surface; only `durable_v3` and `durable_v4` are accepted.
+ * @param resolver Resolves a contract-qualified activity name against this host's registered extensions.
+ *                 Must outlive every evaluation the returned evaluator performs.
+ * @param limits Per-evaluation memory and instruction ceilings.
+ * @return Evaluator compatible with `engine_version(api)`, or a configuration diagnostic.
+ */
+export auto make_evaluator(host_api api, contract_resolver resolver, sandbox_limits limits = {})
+    -> std::expected<workflow::evaluator, std::string>;
+
+/**
+ * @brief Build a contract resolver backed directly by a live extension registry and a name-to-row-id map.
+ * @param source Registry describing what this host implements and has authorized.
+ * @param contract_ids Qualified name to durable contract row id, from `extension::record_contract_ids`; moved into
+ *                     the returned resolver, which owns its own copy.
+ * @return A resolver valid for as long as @p source outlives it.
+ */
+export auto make_contract_resolver(const extension::registry& source, std::unordered_map<std::string, std::string> contract_ids)
+    -> contract_resolver;
+
+} // namespace centurion::engine::lua
