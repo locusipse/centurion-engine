@@ -87,8 +87,11 @@ consumer supplies an `extension::registry`. `script` commands default to the
 newest surface the runtime serves.
 
 The engine's own binary registers no activities, so its runs can complete,
-interact, hold and release, but a run that schedules an activity waits until
-a process that serves that activity picks it up.
+interact, hold and release. A run that schedules an activity fails: the
+binary's activity worker claims the activity, finds no handler for its type,
+and fails it terminally, and the run fails with it (exit 3 with `--wait`).
+Don't point `centurion-workflow` at a database whose activities another
+process serves, or it will claim and fail them the same way.
 
 ## Exit codes
 
