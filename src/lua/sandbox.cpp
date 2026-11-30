@@ -3,7 +3,8 @@
  * @brief Implements the sandbox controls and the `lua-5.5-v5` standard-library subset and `json` table (ADR-0007).
  *
  * Every v5 library function is reached through `metered`, which charges the instruction budget for the string
- * bytes the function reads and writes. The replacements for `pcall`, `xpcall`, `tostring`, `string.format` and
+ * bytes the function reads and writes. `pairs` and `next` visit keys in a sorted order (ADR-0011), because Lua's own
+ * order depends on addresses for reference keys. The replacements for `pcall`, `xpcall`, `tostring`, `string.format` and
  * `setmetatable` close the ways the stock functions would let a script catch the engine's own unwinds, see an
  * address, or depend on when the collector runs.
  * @see centurion.engine.lua
@@ -36,9 +37,8 @@ constexpr auto json_max_depth    = std::size_t{256};
 constexpr auto json_array_mark   = lua_Integer{1};
 constexpr auto json_object_mark  = lua_Integer{2};
 
-constexpr auto base_functions =
-    std::to_array<char const*>({"assert", "error", "getmetatable", "ipairs", "next", "pairs", "rawequal", "rawget", "rawlen",
-                                "rawset", "select", "tonumber", "type"});
+constexpr auto base_functions = std::to_array<char const*>(
+    {"assert", "error", "getmetatable", "ipairs", "rawequal", "rawget", "rawlen", "rawset", "select", "tonumber", "type"});
 constexpr auto string_functions =
     std::to_array<char const*>({"byte", "char", "len", "lower", "upper", "rep", "reverse", "sub", "pack", "packsize", "unpack"});
 constexpr auto table_functions = std::to_array<char const*>({"concat", "insert", "move", "pack", "remove", "sort", "unpack"});
@@ -246,6 +246,176 @@ auto safe_setmetatable(lua_State* state) -> int {
   lua_settop(state, 2);
   lua_setmetatable(state, 1);
   return 1;
+}
+
+// ---- Sorted iteration (ADR-0011) ------------------------------------------------------------------------------
+
+// A table key in the order `pairs` and `next` visit: numbers by value, then strings by their bytes, then
+// booleans. Reference keys have no place in it, because Lua hashes them by address.
+struct sorted_key {
+  int         rank_{};
+  bool        integer_{};
+  lua_Integer whole_{};
+  double      real_{};
+  std::string text_{};
+  bool        flag_{};
+};
+
+constexpr auto unordered_key_message =
+    "%s: a table, function or userdata key has no order that is the same on every evaluation (ADR-0011)";
+
+auto make_sorted_key(lua_State* state, int index, char const* function) -> sorted_key {
+  switch (lua_type(state, index)) {
+  case LUA_TNUMBER:
+    if (lua_isinteger(state, index) != 0) {
+      return sorted_key{.rank_ = 0, .integer_ = true, .whole_ = lua_tointeger(state, index)};
+    }
+    return sorted_key{.rank_ = 0, .real_ = static_cast<double>(lua_tonumber(state, index))};
+  case LUA_TSTRING: {
+    auto       length = std::size_t{};
+    auto const text   = lua_tolstring(state, index, &length);
+    return sorted_key{.rank_ = 1, .text_ = std::string(text, length)};
+  }
+  case LUA_TBOOLEAN:
+    return sorted_key{.rank_ = 2, .flag_ = lua_toboolean(state, index) != 0};
+  default:
+    luaL_error(state, unordered_key_message, function);
+    return {};
+  }
+}
+
+// Compares an integer with a float exactly: -1, 0 or 1. A key is never NaN.
+auto compare_mixed(lua_Integer whole, double real) noexcept -> int {
+  if (real >= 0x1p63) {
+    return -1;
+  }
+  if (real < -0x1p63) {
+    return 1;
+  }
+  auto const floor = std::floor(real);
+  auto const lower = static_cast<lua_Integer>(floor);
+  if (whole != lower) {
+    return whole < lower ? -1 : 1;
+  }
+  return real > floor ? -1 : 0;
+}
+
+auto key_less(sorted_key const& left, sorted_key const& right) noexcept -> bool {
+  if (left.rank_ != right.rank_) {
+    return left.rank_ < right.rank_;
+  }
+  switch (left.rank_) {
+  case 0:
+    if (left.integer_ && right.integer_) {
+      return left.whole_ < right.whole_;
+    }
+    if (!left.integer_ && !right.integer_) {
+      return left.real_ < right.real_;
+    }
+    return left.integer_ ? compare_mixed(left.whole_, right.real_) < 0 : compare_mixed(right.whole_, left.real_) > 0;
+  case 1:
+    // std::string compares chars as unsigned char, so this is byte order, never the locale's collation.
+    return left.text_ < right.text_;
+  default:
+    return !left.flag_ && right.flag_;
+  }
+}
+
+auto push_sorted_key(lua_State* state, sorted_key const& key) -> void {
+  switch (key.rank_) {
+  case 0:
+    if (key.integer_) {
+      lua_pushinteger(state, key.whole_);
+    } else {
+      lua_pushnumber(state, static_cast<lua_Number>(key.real_));
+    }
+    return;
+  case 1:
+    lua_pushlstring(state, key.text_.data(), key.text_.size());
+    return;
+  default:
+    lua_pushboolean(state, key.flag_ ? 1 : 0);
+    return;
+  }
+}
+
+// Iterates the snapshot in upvalue 1 from the position in upvalue 2, skipping keys whose value is now nil.
+auto sorted_iterator(lua_State* state) -> int {
+  auto position = lua_tointeger(state, lua_upvalueindex(2));
+  while (true) {
+    ++position;
+    if (lua_rawgeti(state, lua_upvalueindex(1), position) == LUA_TNIL) {
+      return 1;
+    }
+    lua_pushvalue(state, -1);
+    if (lua_rawget(state, 1) != LUA_TNIL) {
+      lua_pushinteger(state, position);
+      lua_replace(state, lua_upvalueindex(2));
+      return 2;
+    }
+    lua_pop(state, 2);
+  }
+}
+
+// `pairs`: `__pairs` if the value has one; otherwise a sorted snapshot of the keys, charged one instruction each.
+auto sorted_pairs(lua_State* state) -> int {
+  luaL_checkany(state, 1);
+  if (luaL_getmetafield(state, 1, "__pairs") != LUA_TNIL) {
+    lua_pushvalue(state, 1);
+    lua_call(state, 1, 3);
+    return 3;
+  }
+  luaL_checktype(state, 1, LUA_TTABLE);
+  auto keys = std::vector<sorted_key>{};
+  lua_pushnil(state);
+  while (lua_next(state, 1) != 0) {
+    lua_pop(state, 1);
+    keys.push_back(make_sorted_key(state, -1, "pairs"));
+  }
+  charge(state, keys.size());
+  std::ranges::sort(keys, key_less);
+  lua_createtable(state, static_cast<int>(std::min<std::size_t>(keys.size(), std::numeric_limits<int>::max())), 0);
+  auto position = lua_Integer{};
+  for (auto const& key : keys) {
+    push_sorted_key(state, key);
+    lua_rawseti(state, -2, ++position);
+  }
+  lua_pushinteger(state, 0);
+  lua_pushcclosure(state, sorted_iterator, 2);
+  lua_pushvalue(state, 1);
+  lua_pushnil(state);
+  return 3;
+}
+
+// `next`: the smallest key greater than the given one (or the smallest, given nil), found by scanning every key
+// and charged one instruction per key.
+auto sorted_next(lua_State* state) -> int {
+  luaL_checktype(state, 1, LUA_TTABLE);
+  lua_settop(state, 2);
+  auto after = std::optional<sorted_key>{};
+  if (!lua_isnil(state, 2)) {
+    after = make_sorted_key(state, 2, "next");
+  }
+  auto best  = std::optional<sorted_key>{};
+  auto count = std::uint64_t{};
+  lua_pushnil(state);
+  while (lua_next(state, 1) != 0) {
+    lua_pop(state, 1);
+    ++count;
+    auto key = make_sorted_key(state, -1, "next");
+    if ((!after || key_less(*after, key)) && (!best || key_less(key, *best))) {
+      best = std::move(key);
+    }
+  }
+  charge(state, count);
+  if (!best) {
+    lua_pushnil(state);
+    return 1;
+  }
+  push_sorted_key(state, *best);
+  lua_pushvalue(state, -1);
+  lua_rawget(state, 1);
+  return 2;
 }
 
 // ---- json ------------------------------------------------------------------------------------------------------
@@ -620,6 +790,10 @@ auto open_v5(lua_State* state) -> int {
   lua_newtable(state);
   auto const kept = lua_gettop(state);
   copy_metered(state, globals, base_functions);
+  push_metered(state, sorted_pairs);
+  lua_setfield(state, kept, "pairs");
+  push_metered(state, sorted_next);
+  lua_setfield(state, kept, "next");
   push_metered(state, safe_pcall);
   lua_setfield(state, kept, "pcall");
   push_metered(state, safe_xpcall);

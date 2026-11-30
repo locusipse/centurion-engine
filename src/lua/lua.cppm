@@ -48,7 +48,8 @@ export enum class host_api {
    * Opens `string`, `table`, `utf8` and `math` subsets and most of the base library, each function charged
    * against the instruction budget for the string bytes it reads and writes. `pcall` and `xpcall` never catch the
    * engine's own unwinds (a durable boundary, the instruction budget, the memory limit); `tostring` and
-   * `string.format` never render an address; `setmetatable` refuses `__gc` and `__mode`. Every `workflow.*`
+   * `string.format` never render an address; `setmetatable` refuses `__gc` and `__mode`; `pairs` and `next` visit
+   * keys in a sorted order and refuse reference keys (ADR-0011). Every `workflow.*`
    * function behaves exactly as on v4.
    */
   durable_v5,

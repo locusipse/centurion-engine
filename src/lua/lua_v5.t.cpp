@@ -342,3 +342,70 @@ workflow.complete('{"caught":true}'))lua",
                             lua::sandbox_limits{.memory_bytes_ = 1024U * 1024U, .instructions_ = 100'000'000});
   CHECK(failed_with(result, "lua_memory_limit"));
 }
+
+// ---- Sorted iteration (ADR-0011) -----------------------------------------------------------------------------
+
+TEST_CASE("lua-5.5-v5 pairs and next visit numbers, then strings by bytes, then booleans", "[lua][v5][iteration]") {
+  auto       result = evaluate_v5(R"lua(
+local t = {b = 1, a = 2, [3] = true, [1.5] = 1, [-1] = 0, [true] = 1, [false] = 0, ["10"] = 1, [2] = 1, B = 1}
+local by_pairs, by_next = {}, {}
+for k in pairs(t) do by_pairs[#by_pairs + 1] = tostring(k) end
+local k = next(t)
+while k ~= nil do by_next[#by_next + 1] = tostring(k); k = next(t, k) end
+workflow.complete(json.encode({by_pairs, by_next})))lua");
+  auto const order  = std::string{R"(["-1","1.5","2","3","10","B","a","b","false","true"])"};
+  CHECK(completed_with(result) == std::format("[{},{}]", order, order));
+}
+
+TEST_CASE("lua-5.5-v5 pairs compares integer and float keys exactly", "[lua][v5][iteration]") {
+  auto result = evaluate_v5(R"lua(
+local t = {[math.maxinteger] = "max", [1e300] = "big", [math.mininteger] = "min", [-1e300] = "small", [0.5] = "half",
+           [0] = "zero", [9007199254740993] = "odd", [9007199254740992.0] = "even"}
+local seen = {}
+for _, v in pairs(t) do seen[#seen + 1] = v end
+workflow.complete(json.encode(seen)))lua");
+  CHECK(completed_with(result) == R"(["small","min","zero","half","even","odd","max","big"])");
+}
+
+TEST_CASE("lua-5.5-v5 pairs and next refuse reference keys with a catchable error", "[lua][v5][iteration]") {
+  auto checked = evaluate_v5(R"lua(
+local key = {}
+local t = {a = 1, [key] = 2}
+local ok_pairs, message = pcall(pairs, t)
+local ok_next = pcall(next, {[json.null] = 1})
+local ok_after = pcall(next, {a = 1}, type)
+workflow.complete(json.encode({ok_pairs, message:sub(-10), ok_next, ok_after, t[key]})))lua");
+  CHECK(completed_with(checked) == R"json([false,"(ADR-0011)",false,false,2])json");
+}
+
+TEST_CASE("lua-5.5-v5 pairs skips keys cleared during the loop and honours __pairs", "[lua][v5][iteration]") {
+  auto result = evaluate_v5(R"lua(
+local t = {a = 1, b = 2, c = 3, d = 4}
+local seen = {}
+for k in pairs(t) do
+  seen[#seen + 1] = k
+  if k == "a" then t.c = nil end
+  t[k] = nil
+end
+local custom = setmetatable({}, {__pairs = function(self)
+  local done = false
+  return function() if done then return nil end done = true return "only", 1 end, self, nil
+end})
+for k, v in pairs(custom) do seen[#seen + 1] = k .. v end
+workflow.complete(json.encode({seen, next(t) == nil})))lua");
+  CHECK(completed_with(result) == R"([["a","b","d","only1"],true])");
+}
+
+TEST_CASE("lua-5.5-v5 next charges the budget for every key it scans", "[lua][v5][iteration][metering]") {
+  // 2,000 keys walked with next scan 4,000,000 keys in all: far over the budget, though pairs is cheap.
+  auto const limits = lua::sandbox_limits{.memory_bytes_ = 4U * 1024U * 1024U, .instructions_ = 1'000'000};
+  auto const fill   = std::string{"local t = {} for i = 1, 2000 do t[i] = i end\n"};
+  auto       walked = evaluate_v5(fill + R"lua(local k = next(t) while k do k = next(t, k) end
+workflow.complete("{}"))lua",
+                                  limits);
+  CHECK(failed_with(walked, "lua_runtime_error"));
+  auto paired = evaluate_v5(fill + R"lua(for k in pairs(t) do end
+workflow.complete("{}"))lua",
+                            limits);
+  CHECK(completed_with(paired) == "{}");
+}
