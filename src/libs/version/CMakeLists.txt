@@ -1,0 +1,7 @@
+centurion_engine_add_module(version
+  LAYER lib
+  INTERFACES version.cppm)
+target_compile_definitions(centurion_engine_version PRIVATE
+  CENTURION_ENGINE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+  CENTURION_ENGINE_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+  CENTURION_ENGINE_VERSION_PATCH=${PROJECT_VERSION_PATCH})

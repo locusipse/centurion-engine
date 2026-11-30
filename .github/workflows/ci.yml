@@ -1,0 +1,47 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.os }} / ${{ matrix.preset }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+        preset: [debug, asan]
+    steps:
+      - uses: actions/checkout@v4
+
+      # One LLVM installation provides clang, libc++ with its std module,
+      # clang-format and clang-tidy (docs/toolchain.md). Homebrew supplies the
+      # same versions on both platforms.
+      - name: Set up Homebrew (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+          echo "/home/linuxbrew/.linuxbrew/sbin" >> "$GITHUB_PATH"
+
+      - name: Install toolchain
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install llvm cmake ninja doxygen
+          cmake --version | head -1
+          "$(brew --prefix llvm)/bin/clang++" --version | head -1
+
+      - name: Full gate
+        if: matrix.preset == 'debug'
+        run: make test-all
+
+      - name: Sanitized tests
+        if: matrix.preset != 'debug'
+        run: make test PRESET=${{ matrix.preset }}

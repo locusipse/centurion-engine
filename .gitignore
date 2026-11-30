@@ -23,6 +23,7 @@
 *.dll
 *.so.*
 
+
 # Fortran module files
 *.mod
 *.smod
@@ -39,17 +40,20 @@
 *.app
 
 # Build directories
-[Bb]uild/
-[Bb]uild-*/
-cmake-build-*/
+build/
+Build/
+build-*/
 
 # CMake generated files
 CMakeFiles/
 CMakeCache.txt
 cmake_install.cmake
-Makefile
 install_manifest.txt
 compile_commands.json
+CMakeUserPresets.json
+
+# Separately fetched first-party dependencies
+external/
 
 # Temporary files
 *.tmp
@@ -57,12 +61,19 @@ compile_commands.json
 *.bak
 *.swp
 
-# vcpkg
-vcpkg_installed/
-
 # debug information files
 *.dwo
 
 # test output & cache
 Testing/
 .cache/
+doxygen-lint-output/
+
+# IDE build directories
+cmake-build-*/
+
+# vendor/ is the committed third-party source cache: never ignore anything in
+# it, even when an upstream tree contains names matched by the rules above.
+!/vendor/**
+# CPM's empty lock files are runtime state, not source.
+/vendor/**/*.lock

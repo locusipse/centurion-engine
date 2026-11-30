@@ -8,12 +8,16 @@ read from that checkout. Where this plan goes beyond the code, it says so.
 
 - **Scope:** the core engine module(s) and a CLI with workflow and script
   commands. Nothing else moves.
-- **Language and conventions:** C++23 and later, following Centurion's
-  conventions: modules first with no headers, CPM-vendored release archives
-  committed under `vendor/`, ADRs for architectural contracts, one source of
-  truth per fact, a docs routing table in `CLAUDE.md`, and the Doxygen policy.
-  Copy them from Centurion's `CLAUDE.md`, `docs/coding_style_guide.md` and
-  `docs/documentation-guide.md`.
+- **Language and conventions:** C++26 following the shared
+  `conventions-cpp` doctrine (as Tessera does): named modules and
+  `import std`, CPM-vendored release archives committed under `vendor/`,
+  colocated `*.t.cpp` tests, target helpers with an architecture check, and
+  the Doxygen policy. Engine-specific rules (ADRs for architectural
+  contracts, migrations, coroutine rules, versioned Lua host surfaces) carry
+  over from Centurion. See [ADR-0001](adr/0001-conventions-naming-and-public-dependencies.md)
+  and [architecture](architecture.md).
+- **Names:** modules `centurion.engine.*`, CLI binary `centurion-engine`
+  (ADR-0001).
 - **The CLI runs the engine in-process** against one SQLite file. There is no
   daemon, no gRPC and no TUI in the engine.
 - **Consumers extend it:** they link the core and CLI libraries, register
@@ -80,14 +84,17 @@ Vendored in Centurion: spdlog, simdjson, sqlite, lua 5.5.0, libuv, curl,
 ftxui, Catch2, Botan, uuidv7, `etc`, abseil, protobuf, grpc (+ zlib, c-ares,
 re2, BoringSSL).
 
-The engine needs: **sqlite, lua, libuv, Botan (minimised) + uuidv7, Catch2,
-`etc`** (which brings spdlog and simdjson). It drops gRPC, protobuf,
+The engine needs: **sqlite, lua, libuv, Botan (minimised) + uuidv7, Catch2**,
+plus public replacements for what `etc` provides (JSON, logging, argument
+parsing; see [dependencies](dependencies.md#planned-packages)). It drops gRPC, protobuf,
 abseil, BoringSSL, curl and FTXUI.
 
-**Blocker for a public release:** `etc` is a **private** repository
-(ADR-0028). The engine uses `etc.error`, `etc.json`, `etc.log` and (for the
-CLI) `etc.argpcli`. Either publish `etc`, or move those four modules into the
-engine. **Decision needed.**
+`etc` is a **private** repository (Centurion ADR-0028). The engine uses
+`etc.error`, `etc.json`, `etc.log` and (for the CLI) `etc.argpcli`.
+**Decided:** the engine replaces them with first-party modules over public
+packages ([ADR-0001](adr/0001-conventions-naming-and-public-dependencies.md),
+[dependencies](dependencies.md#planned-packages)), which also removes the
+blocker for a public release.
 
 ## 3. The boundary in detail
 
@@ -95,9 +102,8 @@ engine. **Decision needed.**
 
 `async`, `notify`, `crypto`, `identity`, `workflow`, `lua`, `activity`,
 `extension`, plus the core part of `store`. Module names change from
-`centurion.*` to `centurion.engine.*` (or the engine keeps `centurion.*` and
-Centurion renames its own; **decision needed**, and the first is less
-surprising).
+`centurion.*` to `centurion.engine.*` (decided, ADR-0001). Where each one
+lands is in the [module map](architecture.md#module-map).
 
 ### 3.2 Splitting `store` (the largest piece of work)
 
@@ -162,7 +168,7 @@ everything that isn't in the core module set.
 
 ## 4. The engine CLI
 
-Binary `centurion-engine` (the name is open: Centurion's CLI is already
+Binary `centurion-engine` (decided, ADR-0001; Centurion's CLI is already
 `centurion`). It is built from a library target, `centurion_engine::cli`, so
 consumers can add commands.
 
@@ -202,6 +208,7 @@ needs an engine ADR.
 | G5 | **One attempt and no timeout for every activity** | Sends must not be retried. Waits are long (up to an hour). | Fine as it is: one attempt is what a send needs, and the handler enforces its own deadline and heartbeats its lease. Check lease and heartbeat behaviour for hour-long activities. |
 | G6 | **No consumer-owned schema** | herdr-prompter keeps chat bindings, operator notes and fixture locks. | Either the consumer gets its own migration series in the same file (the engine's separate version table makes this possible), or it keeps a sidecar file. Decide with 3.3. |
 | G7 | **A failure reason doesn't reach every client surface** (a known Centurion defect in library-consumption.md) | herdr-prompter's stop outcomes (`blocked`, `needs_session` and so on) must be visible to the CLI and the viewer. | The embedded CLI reads the store directly, so it can show the reason. Make the failure payload structured (`{"outcome":..., "reason":...}`). |
+| G8 | **No regular expressions in the sandbox** | Reply rules such as T-071's B4 (`\bsign(ing)?[\s-]*off\b`) need alternation, word boundaries and Unicode classes; Lua patterns have none of them. | Decided: host functions over **RE2** on the same new engine version as G1. RE2 runs in linear time for any pattern, so a script cannot stall the host outside the instruction budget, and a pinned version gives the same answer on every platform. Patterns are compiled and cached per evaluation. Needs an ADR. |
 
 ## 6. Phases
 
@@ -210,13 +217,13 @@ Each phase ends with a green build and green tests on the `debug` and
 
 | Phase | Work | Exit criteria |
 |---|---|---|
-| P0 Bootstrap | `CLAUDE.md` (adapted from Centurion's), `docs/` (coding style, documentation guide, ADR index), `CMakeLists.txt`, `CMakePresets.json` (Homebrew LLVM, `import std`, Ninja), `cmake/CPM.cmake`, `cmake/dependencies.cmake` with the engine's dependencies only, vendored under `vendor/`, CI | an empty library and a test target build on macOS and Linux |
+| P0 Bootstrap | `CLAUDE.md`, `docs/` (imported conventions, architecture, ADR index and ADR-0001, dependencies, toolchain), `CMakeLists.txt`, `CMakePresets.json` (LLVM toolchain file, `import std`, Ninja, CMake 4.5), `cmake/` helpers (targets, architecture check, lint), `Makefile` gates, Catch2 vendored under `vendor/` (each later phase vendors what it uses), CI | an empty library and a test target build on macOS and Linux |
 | P1 Move the leaf modules | `async`, `notify`, `crypto`, `identity` and their tests | their tests pass in the engine |
 | P2 Split `store` | engine repositories and their tests (`workflow_repository_tests`, `activity_repository_tests`, `run_control_repository_tests`, `interaction_repository_tests`, `workflow_bundle_tests`, `activity_contract_tests`, `activity_effect_record_tests`, `store_tests` where they apply); the engine migration series (3.3) | store tests pass against the engine schema |
 | P3 Move the engine modules | `workflow`, `lua`, `activity`, `extension` and their tests (`tests/workflow`, `tests/lua`, `tests/activity`, `tests/extension`) | the replay, nondeterminism, recovery and extension tests pass |
 | P4 Runtime and CLI | the minimal composition (3.4), `centurion_engine::cli`, the `centurion-engine` binary, an end-to-end test: install a bundle, run it, replay it, export it | `script run` completes a sample workflow; `run replay` reports no divergence; a forced edit reports `nondeterministic` |
-| P5 Centurion consumes the engine | a Centurion ADR (next number: **0058**) for depending on the engine; Centurion's store keeps only its non-core repositories; the schema baseline migration (3.3 step 3); the duplicated modules are deleted | Centurion's full test suite passes against the engine; the existing source-consumer tests still pass |
-| P6 Gaps for herdr-prompter | engine ADRs and implementations for G1 (and G2/G6 as decided) | herdr-prompter's T-071 scenario runs against fake activities |
+| P5 Centurion consumes the engine | a Centurion ADR (next number: **0058**) for depending on the engine and moving Centurion to C++26 (ADR-0001); Centurion's store keeps only its non-core repositories; the schema baseline migration (3.3 step 3); the duplicated modules are deleted | Centurion's full test suite passes against the engine; the existing source-consumer tests still pass |
+| P6 Gaps for herdr-prompter | engine ADRs and implementations for G1 and G8 (and G2/G6 as decided) | herdr-prompter's T-071 scenario runs against fake activities |
 | P7 Public release | resolve the `etc` blocker, add the licence and DCO, documentation | the repository can be made public |
 
 P5 can run in parallel with P6. Nothing in herdr-prompter waits on P5.
@@ -229,20 +236,25 @@ P5 can run in parallel with P6. Nothing in herdr-prompter waits on P5.
 - **Schema identity across two projects.** Getting the baseline wrong
   corrupts existing Centurion databases. Test the P5 migration on a copy of a
   real database first.
-- **`etc` is private**, which blocks a public release (P7) but nothing
-  before it.
-- **Toolchain:** the build needs Homebrew LLVM with libc++ modules and
-  CMake 4.3+ (see Centurion's `docs/toolchain-parity.md`). Consumers inherit
-  that requirement.
+- **Replacing `etc`** adds package choices to P1 to P4 and means every move
+  rewrites its `etc` imports.
+- **C++26:** Centurion has to move from C++23 to C++26 before P5, because
+  clang won't import modules built for another standard.
+- **Toolchain:** the build needs LLVM clang 23+ with its libc++ modules and
+  CMake 4.5+ (see [toolchain](toolchain.md)). Consumers inherit that
+  requirement.
 - **Engine versions are frozen per definition.** New host functions (G1) go
   on a new engine version. Existing definitions keep theirs.
 
 ## 8. Open decisions (for the owner)
 
-1. Publish `etc`, or move `etc.error/json/log/argpcli` into the engine?
-2. Module names: `centurion.engine.*`, or keep `centurion.*` and rename in
-   Centurion?
-3. CLI binary name: `centurion-engine` or something shorter?
+Decided on 2026-11-29 and recorded in
+[ADR-0001](adr/0001-conventions-naming-and-public-dependencies.md): replace
+`etc` with public libraries; module names `centurion.engine.*`; CLI binary
+`centurion-engine`; conventions from `conventions-cpp` with C++26.
+
+Still open:
+
 4. Consumer schema (G6): a migration series in the same file, or a sidecar
    file?
 5. Multi-file bundles (G2): concatenate at build time (no engine change), or
