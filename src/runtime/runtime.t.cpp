@@ -32,8 +32,7 @@ public:
     return _path;
   }
   [[nodiscard]] auto options() const -> rt::runtime_options {
-    return rt::runtime_options{.database_      = st::options{.path_ = _path / "engine.db"},
-                               .poll_interval_ = std::chrono::milliseconds{10}};
+    return rt::runtime_options{.database_ = st::options{.path_ = _path / "engine.db"}};
   }
   auto write(std::filesystem::path const& relative, std::string_view text) const -> void {
     std::filesystem::create_directories((_path / relative).parent_path());

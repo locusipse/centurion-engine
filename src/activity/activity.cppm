@@ -3,7 +3,7 @@
  * @brief Defines the public durable activity-worker contract.
  *
  * This module connects typed activity handlers to the store-backed claim, heartbeat, cancellation, and completion
- * lifecycle consumed by workflow execution and daemon supervision.
+ * lifecycle consumed by workflow execution; `centurion.engine.scheduler` decides when the worker dispatches.
  * @see centurion.engine.store
  * @see centurion.engine.workflow
  */
@@ -188,74 +188,6 @@ public:
    * @return Current logical activity concurrency.
    */
   [[nodiscard]] auto active() const noexcept -> std::size_t;
-};
-
-/** @brief Polling and admission policy for continuous activity supervision. */
-export struct supervisor_config {
-  std::size_t               max_concurrency_; /**< Maximum simultaneously executing logical activities. */
-  std::chrono::milliseconds poll_interval_;   /**< Delay between durable work scans. */
-  /**
-   * Invoked after every successful recovery scan, with that scan's summary.
-   *
-   * Recovery parks work whose external effect it cannot classify, and something has to look at
-   * what the durable evidence proves about it. That reader lives above this module -- reconciling
-   * extension evidence is `centurion.engine.extension`'s job, and this module must not depend on it -- so
-   * the supervisor exposes the seam rather than the policy. A hook that throws is a programming
-   * error in the host, not a durable failure, so failures belong inside the hook.
-   */
-  std::function<void(store::activity_recovery)> after_recovery_{};
-};
-
-/** @brief Continuous durable timer, recovery, and activity dispatch supervisor. */
-export class activity_supervisor {
-  store::activity_repository*        _repository;
-  activity_worker*                   _worker;
-  supervisor_config                  _configuration;
-  clock_source                       _clock;
-  std::unique_ptr<async::task_scope> _work_scope;
-  bool                               _started{};
-
-  activity_supervisor(store::activity_repository& repository, activity_worker& worker, supervisor_config configuration,
-                      clock_source clock, async::executor& executor);
-
-public:
-  /** @brief Activity supervisors cannot be copied. */
-  activity_supervisor(const activity_supervisor&) = delete;
-
-  /** @brief Activity supervisors cannot be copy-assigned. */
-  auto operator=(const activity_supervisor&) -> activity_supervisor& = delete;
-
-  /**
-   * @brief Move a supervisor before its run coroutine starts.
-   * @param other Supervisor whose ownership transfers.
-   */
-  activity_supervisor(activity_supervisor&& other) noexcept = default;
-
-  /**
-   * @brief Replace this supervisor before either run coroutine starts.
-   * @param other Supervisor whose ownership transfers.
-   * @return This supervisor after replacement.
-   */
-  auto operator=(activity_supervisor&& other) noexcept -> activity_supervisor& = default;
-
-  /**
-   * @brief Validate policy and create a continuous activity supervisor.
-   * @param repository Durable activity and timer repository.
-   * @param worker Configured worker used for claims and child dispatch.
-   * @param configuration Concurrency bound and durable scan interval.
-   * @param clock UTC timestamp source shared with recovery and timers.
-   * @param executor Serialized executor owning the supervisor's private work scope.
-   * @return Configured supervisor or an invalid-configuration error.
-   */
-  [[nodiscard]] static auto create(store::activity_repository& repository, activity_worker& worker,
-                                   supervisor_config configuration, clock_source clock, async::executor& executor)
-      -> std::expected<activity_supervisor, error>;
-
-  /**
-   * @brief Poll, recover, and dispatch until the owning task requests cancellation.
-   * @return Successful shutdown or a classified durable/child failure.
-   */
-  auto run() -> async::task<std::expected<void, error>>;
 };
 
 } // namespace centurion::engine::activity

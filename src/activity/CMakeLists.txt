@@ -1,4 +1,4 @@
-# The activity supervisor: claims scheduled activities, runs their handlers
+# The activity worker: claims scheduled activities, runs their handlers
 # under leases, and records results, failures and retries.
 centurion_engine_add_module(activity
   LAYER domain
