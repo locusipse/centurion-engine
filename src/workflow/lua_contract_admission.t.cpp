@@ -665,8 +665,9 @@ return workflow.complete(result))lua");
   CHECK(scheduled.front().effect_ == centurion::engine::store::activity_effect::pure);
   CHECK_FALSE(scheduled.front().contract_id_.has_value());
 
-  // A dispatch worker whose only registration carries the `unsafe`-effect extension contract must refuse
-  // this legacy, contract-less activity rather than silently serving it under a mismatched contract.
+  // A dispatch worker whose only registration carries the `unsafe`-effect extension contract must never
+  // serve this legacy `pure`, contract-less activity under a mismatched contract. Since ADR-0010 it doesn't
+  // claim it at all: the registration's effect differs, so the activity stays pending, with no attempt.
   centurion::engine::activity::activity_registry activity_registrations;
   auto                                           adapted = extensions.adapt("acme.ship@2");
   REQUIRE(adapted.has_value());
@@ -687,16 +688,14 @@ return workflow.complete(result))lua");
       [&] { return activity_ids(); });
   REQUIRE(activity_worker.has_value());
   centurion::engine::async::task_scope activity_scope(activity_executor);
-  REQUIRE(activity_worker->dispatch_one(activity_scope).value());
-  REQUIRE(activity_executor.run_until_idle() > 0U);
+  CHECK_FALSE(activity_worker->dispatch_one(activity_scope).value());
   auto attempted = fixture.activities_.find(scheduled.front().id_);
   REQUIRE(attempted.has_value());
   REQUIRE(attempted->has_value());
-  CHECK((**attempted).status_ != centurion::engine::store::activity_status::completed);
+  CHECK((**attempted).status_ == centurion::engine::store::activity_status::pending);
   auto attempts = fixture.activities_.attempts(scheduled.front().id_);
   REQUIRE(attempts.has_value());
-  REQUIRE(attempts->size() == 1U);
-  CHECK(attempts->front().dispatch_ == centurion::engine::store::dispatch_state::not_dispatched);
+  CHECK(attempts->empty());
 }
 
 TEST_CASE("replay of a contract-resolved activity never re-consults the live resolver",

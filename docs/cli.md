@@ -31,7 +31,7 @@ drives `centurion.engine.runtime`
 | `script run <file> [--input JSON] [--engine-version V] [--wait] [--timeout S]` | install the script as a `generated` definition named `script:<stem>` and start a run of it, owned by the principal |
 | `run start <name[@ver]> [--input JSON] [--key K] [--wait] [--timeout S]` | start a bundle run: the published version, or the version named |
 | `run list [--all]` | runs that aren't finished, or every run, newest first |
-| `run show <id>` | one run: status, result, error |
+| `run show <id>` | one run: status, result, error, and its pending activities, marked by whether this binary serves them |
 | `run history <id>` | the run's event history |
 | `run pause` / `run resume` / `run cancel <id> [--lineage REF] [--key K]` | durable run control, authorized against the run's owners |
 | `run replay <id> [--source FILE]` | re-evaluate the run against its frozen source, or against `FILE`, and report any divergence; read-only |
@@ -87,13 +87,15 @@ consumer supplies an `extension::registry`. `script` commands default to the
 newest surface the runtime serves.
 
 The engine's own binary registers no activities, so its runs can complete,
-interact, hold and release. A run that schedules an activity fails: the
-binary's activity worker claims the activity, finds no handler for its type,
-and fails it terminally, and the run fails with it (exit 3 with `--wait`).
-Don't point `centurion-workflow` at a database whose activities another
-process serves, or it will claim and fail them the same way.
-[ADR-0010](adr/0010-claim-only-served-activities.md) proposes that workers
-claim only the activities they serve.
+interact, hold and release. A run that schedules an activity waits in
+`waiting_activity` until a process that serves that activity's type and
+effect class picks it up: a worker claims only what it serves
+([ADR-0010](adr/0010-claim-only-served-activities.md)). With `--wait`, such
+a run returns at once as blocked (exit 4), with `blocked: it waits on
+activity type <type> (<effect>), which no handler in this process serves`.
+`run show` lists the run's pending activities and whether this binary serves
+them. The binary can share a database with a consumer that serves its own
+activities, and never takes the consumer's work.
 
 ## Exit codes
 

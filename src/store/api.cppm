@@ -545,6 +545,42 @@ export struct schedule_activity_request {
   std::optional<std::string> contract_id_{};              /**< Pinned contract row; empty schedules a legacy builtin activity. */
 };
 
+/**
+ * @brief Name an effect class as the store records it: `pure`, `idempotent`, `reconcilable`, `at_most_once` or `unsafe`.
+ * @param effect The effect class.
+ * @return Its stable name.
+ */
+export [[nodiscard]] auto activity_effect_name(activity_effect effect) noexcept -> std::string_view;
+
+/** @brief One activity a worker can run: a registered type with the effect class its handler declares. */
+export struct served_activity {
+  std::string     activity_type_; /**< Registered activity type. */
+  activity_effect effect_;        /**< The effect class the registration declares. */
+
+  /**
+   * @brief Compare both fields.
+   * @param other Pair compared against this one.
+   * @return `true` when type and effect match.
+   */
+  [[nodiscard]] auto operator==(const served_activity& other) const -> bool = default;
+};
+
+/**
+ * @brief Pending work of one type, effect and contract, and whether the asking process serves it.
+ *
+ * Read by `activity_repository::pending_activities` (ADR-0010). Waiting-for-retry activities count as
+ * pending here, because they need a serving worker once their timer fires.
+ */
+export struct pending_activity_group {
+  std::string                activity_type_;       /**< Activity type. */
+  activity_effect            effect_;              /**< Recorded effect class. */
+  std::optional<std::string> contract_id_;         /**< Pinned contract row, or empty for an unpinned activity. */
+  bool                       served_{};            /**< Whether the asking process could claim these. */
+  std::size_t                activities_{};        /**< Pending and waiting-for-retry activities in the group. */
+  std::size_t                runs_{};              /**< Distinct runs they belong to. */
+  timestamp                  oldest_created_at_{}; /**< When the oldest of them was scheduled. */
+};
+
 /** @brief Worker request to claim the next eligible durable activity. */
 export struct claim_activity_request {
   std::string                worker_id_;                    /**< Worker acquiring the lease. */
@@ -553,8 +589,10 @@ export struct claim_activity_request {
   timestamp                  lease_expires_at_;             /**< Exclusive lease deadline. */
   std::optional<std::size_t> result_bytes_reservation_{};   /**< Bounded canonical result capacity for this attempt. */
   std::optional<std::size_t> evidence_bytes_reservation_{}; /**< Bounded canonical evidence capacity for this attempt. */
-  std::optional<std::vector<std::string>>
-      resolvable_contracts_{}; /**< Contract rows this worker can resolve; empty filter claims any contract. */
+  /** What this worker can run (ADR-0010). Only activities of these types and effect classes are claimed; empty claims nothing. */
+  std::vector<served_activity> served_{};
+  /** Contract rows this worker can resolve. A pinned activity is claimed only when its contract is listed. */
+  std::vector<std::string> resolvable_contracts_{};
 };
 
 /** @brief Frozen or legacy-unbounded budget projection for one root workflow run. */
@@ -874,6 +912,22 @@ public:
    */
   [[nodiscard]] auto unavailable_contracts(const std::vector<std::string>& resolvable_contract_ids) const
       -> std::expected<std::vector<unavailable_activity_contract>, error>;
+
+  /**
+   * @brief Group pending and waiting-for-retry activities, marking whether a process serving @p served could claim them.
+   *
+   * A pure read (ADR-0010). An activity is served when its type and effect class are in @p served and, if it
+   * is pinned to a contract, the contract is in @p resolvable_contract_ids: exactly `claim_next`'s rule.
+   *
+   * @param served The asking process's registrations.
+   * @param resolvable_contract_ids Contract rows the asking process can resolve.
+   * @param run_id Only this run's activities, or empty for every run.
+   * @return Groups by type, effect and contract, unserved first, then oldest first; or a classified error.
+   */
+  [[nodiscard]] auto pending_activities(const std::vector<served_activity>& served,
+                                        const std::vector<std::string>&     resolvable_contract_ids,
+                                        std::optional<std::string_view>     run_id = std::nullopt) const
+      -> std::expected<std::vector<pending_activity_group>, error>;
 
   /**
    * @brief Atomically claim the oldest eligible activity and create its attempt.

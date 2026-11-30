@@ -279,6 +279,17 @@ auto activity_registry::size() const -> std::size_t {
   return _registrations.size();
 }
 
+auto activity_registry::served() const -> std::vector<store::served_activity> {
+  std::shared_lock                    lock(_mutex);
+  std::vector<store::served_activity> pairs;
+  pairs.reserve(_registrations.size());
+  for (auto const& [type, registration] : _registrations) {
+    pairs.push_back(store::served_activity{.activity_type_ = type, .effect_ = registration.effect_});
+  }
+  std::ranges::sort(pairs, {}, &store::served_activity::activity_type_);
+  return pairs;
+}
+
 activity_worker::activity_worker(store::activity_repository& repository, activity_registry& registry, worker_config configuration,
                                  clock_source clock, identifier_source identifiers)
     : _repository(std::addressof(repository)), _registry(std::addressof(registry)), _configuration(std::move(configuration)),
@@ -305,8 +316,9 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
       .lease_expires_at_           = now + _configuration.lease_duration_,
       .result_bytes_reservation_   = _configuration.result_bytes_reservation_,
       .evidence_bytes_reservation_ = _configuration.evidence_bytes_reservation_,
+      .served_                     = _registry->served(),
       .resolvable_contracts_ =
-          _configuration.resolvable_contracts_ ? std::optional{_configuration.resolvable_contracts_()} : std::nullopt,
+          _configuration.resolvable_contracts_ ? _configuration.resolvable_contracts_() : std::vector<std::string>{},
   });
   if (!claimed) {
     return std::unexpected(error(error_code::store, std::string(claimed.error().message())));

@@ -160,12 +160,12 @@ auto schedule_effect(centurion::engine::store::activity_repository& activities, 
 
 auto claim(centurion::engine::store::activity_repository& activities, std::string_view worker, std::uint64_t attempt_id,
            std::int64_t now_offset, std::int64_t lease_offset) -> centurion::engine::store::activity_claim {
-  auto claimed = activities.claim_next(centurion::engine::store::claim_activity_request{
-      .worker_id_        = std::string(worker),
-      .attempt_id_       = evidence_uuid(attempt_id),
-      .now_              = evidence_time(now_offset),
-      .lease_expires_at_ = evidence_time(lease_offset),
-  });
+  auto claimed = activities.claim_next(
+      centurion::engine::store::claim_activity_request{.worker_id_        = std::string(worker),
+                                                       .attempt_id_       = evidence_uuid(attempt_id),
+                                                       .now_              = evidence_time(now_offset),
+                                                       .lease_expires_at_ = evidence_time(lease_offset),
+                                                       .served_ = centurion::engine::store::testing::every_effect("acme.spawn")});
   INFO((claimed.has_value() ? std::string_view{} : claimed.error().message()));
   REQUIRE(claimed.has_value());
   REQUIRE(claimed->has_value());

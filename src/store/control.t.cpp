@@ -379,7 +379,8 @@ TEST_CASE("run cancellation fences a leased activity and rejects its late result
   auto claim = activities.claim_next({.worker_id_        = "worker-one",
                                       .attempt_id_       = "019a0000-0000-7000-8000-000000000032",
                                       .now_              = at(5),
-                                      .lease_expires_at_ = at(100)});
+                                      .lease_expires_at_ = at(100),
+                                      .served_           = centurion::engine::store::testing::every_effect("fake.activity")});
   REQUIRE(claim.has_value());
   REQUIRE(claim->has_value());
   execute(workspace.database_path(), R"sql(

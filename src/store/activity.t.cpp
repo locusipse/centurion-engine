@@ -196,14 +196,14 @@ auto schedule_request(const centurion::engine::store::workflow_run& run, std::st
 
 auto claim_request(std::string attempt_id, std::string worker_id, std::int64_t now, std::int64_t expires)
     -> centurion::engine::store::claim_activity_request {
-  return centurion::engine::store::claim_activity_request{
-      .worker_id_                  = std::move(worker_id),
-      .attempt_id_                 = std::move(attempt_id),
-      .now_                        = activity_time(now),
-      .lease_expires_at_           = activity_time(expires),
-      .result_bytes_reservation_   = 64U,
-      .evidence_bytes_reservation_ = 64U,
-  };
+  return centurion::engine::store::claim_activity_request{.worker_id_                  = std::move(worker_id),
+                                                          .attempt_id_                 = std::move(attempt_id),
+                                                          .now_                        = activity_time(now),
+                                                          .lease_expires_at_           = activity_time(expires),
+                                                          .result_bytes_reservation_   = 64U,
+                                                          .evidence_bytes_reservation_ = 64U,
+                                                          .served_ =
+                                                              centurion::engine::store::testing::every_effect("fake.activity")};
 }
 
 auto complete_request(const centurion::engine::store::activity_claim& claim, std::string event_id, std::int64_t completed)
@@ -503,7 +503,7 @@ TEST_CASE("root descendants reserve UTF-8 bytes and settle aggregate capacity", 
       .lease_expires_at_           = activity_time(60),
       .result_bytes_reservation_   = 40U,
       .evidence_bytes_reservation_ = 40U,
-  });
+      .served_                     = centurion::engine::store::testing::every_effect("fake.activity")});
   REQUIRE(first_claim.has_value());
   REQUIRE(first_claim->has_value());
   REQUIRE((**first_claim).reservation_.has_value());
@@ -517,7 +517,7 @@ TEST_CASE("root descendants reserve UTF-8 bytes and settle aggregate capacity", 
       .lease_expires_at_           = activity_time(60),
       .result_bytes_reservation_   = 40U,
       .evidence_bytes_reservation_ = 40U,
-  });
+      .served_                     = centurion::engine::store::testing::every_effect("fake.activity")});
   REQUIRE_FALSE(aggregate_blocked.has_value());
   CHECK(aggregate_blocked.error().code() == error_code::conflict);
 
@@ -539,7 +539,7 @@ TEST_CASE("root descendants reserve UTF-8 bytes and settle aggregate capacity", 
       .lease_expires_at_           = activity_time(70),
       .result_bytes_reservation_   = 40U,
       .evidence_bytes_reservation_ = 40U,
-  });
+      .served_                     = centurion::engine::store::testing::every_effect("fake.activity")});
   REQUIRE(second_claim.has_value());
   REQUIRE(second_claim->has_value());
   REQUIRE((**second_claim).reservation_.has_value());
@@ -611,23 +611,21 @@ TEST_CASE("resource claims reject zero fallback capacity and retain the activity
                                            "zero-fallback", centurion::engine::store::activity_effect::idempotent, 'e', 10));
   REQUIRE(scheduled.has_value());
 
-  auto fallback = activities.claim_next({
-      .worker_id_        = "worker-zero-fallback",
-      .attempt_id_       = "01990000-0000-7000-8000-000000000e46",
-      .now_              = activity_time(20),
-      .lease_expires_at_ = activity_time(60),
-  });
+  auto fallback = activities.claim_next({.worker_id_        = "worker-zero-fallback",
+                                         .attempt_id_       = "01990000-0000-7000-8000-000000000e46",
+                                         .now_              = activity_time(20),
+                                         .lease_expires_at_ = activity_time(60),
+                                         .served_           = centurion::engine::store::testing::every_effect("fake.activity")});
   REQUIRE_FALSE(fallback.has_value());
   CHECK(fallback.error().code() == error_code::conflict);
 
-  auto explicit_zero = activities.claim_next({
-      .worker_id_                  = "worker-explicit-zero",
-      .attempt_id_                 = "01990000-0000-7000-8000-000000000e47",
-      .now_                        = activity_time(21),
-      .lease_expires_at_           = activity_time(60),
-      .result_bytes_reservation_   = 0U,
-      .evidence_bytes_reservation_ = 0U,
-  });
+  auto explicit_zero = activities.claim_next({.worker_id_                  = "worker-explicit-zero",
+                                              .attempt_id_                 = "01990000-0000-7000-8000-000000000e47",
+                                              .now_                        = activity_time(21),
+                                              .lease_expires_at_           = activity_time(60),
+                                              .result_bytes_reservation_   = 0U,
+                                              .evidence_bytes_reservation_ = 0U,
+                                              .served_ = centurion::engine::store::testing::every_effect("fake.activity")});
   REQUIRE_FALSE(explicit_zero.has_value());
   CHECK(explicit_zero.error().code() == error_code::conflict);
   auto pending = activities.find(scheduled->id_);
@@ -638,14 +636,13 @@ TEST_CASE("resource claims reject zero fallback capacity and retain the activity
   REQUIRE(attempts.has_value());
   CHECK(attempts->empty());
 
-  auto minimum = activities.claim_next({
-      .worker_id_                  = "worker-minimum",
-      .attempt_id_                 = "01990000-0000-7000-8000-000000000e48",
-      .now_                        = activity_time(22),
-      .lease_expires_at_           = activity_time(60),
-      .result_bytes_reservation_   = 1U,
-      .evidence_bytes_reservation_ = 1U,
-  });
+  auto minimum = activities.claim_next({.worker_id_                  = "worker-minimum",
+                                        .attempt_id_                 = "01990000-0000-7000-8000-000000000e48",
+                                        .now_                        = activity_time(22),
+                                        .lease_expires_at_           = activity_time(60),
+                                        .result_bytes_reservation_   = 1U,
+                                        .evidence_bytes_reservation_ = 1U,
+                                        .served_ = centurion::engine::store::testing::every_effect("fake.activity")});
   REQUIRE(minimum.has_value());
   REQUIRE(minimum->has_value());
   REQUIRE((**minimum).reservation_.has_value());
@@ -1015,6 +1012,49 @@ TEST_CASE("cancellation retires a pending durable retry timer", "[store][activit
   REQUIRE(timers->size() == 1U);
   CHECK(timers->front().status_ == centurion::engine::store::timer_status::cancelled);
   CHECK(activities.fire_due_timers(activity_time(100)).value() == 0U);
+}
+
+TEST_CASE("pending activities are grouped and marked by whether the asker serves them", "[store][activity][served]") {
+  centurion::engine::store::testing::memory_database workspace("pending-groups");
+  auto                                               connection = open_activity_database(workspace.database_path());
+  migrate_activity_database(connection);
+  centurion::engine::store::workflow_repository workflows(connection);
+  centurion::engine::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  auto run = create_running_run(workflows, "019a0000-0000-7000-8000-000000000210", "019a0000-0000-7000-8000-000000000211",
+                                "019a0000-0000-7000-8000-000000000212", "019a0000-0000-7000-8000-000000000213",
+                                "019a0000-0000-7000-8000-000000000290");
+  REQUIRE(activities
+              .schedule(schedule_request(run, "019a0000-0000-7000-8000-000000000220", "019a0000-0000-7000-8000-000000000221",
+                                         "grouped", centurion::engine::store::activity_effect::idempotent, '9', 10))
+              .has_value());
+
+  using centurion::engine::store::activity_effect;
+  auto const served =
+      activities.pending_activities({{.activity_type_ = "fake.activity", .effect_ = activity_effect::idempotent}}, {});
+  REQUIRE(served.has_value());
+  REQUIRE(served->size() == 1U);
+  CHECK(served->front().activity_type_ == "fake.activity");
+  CHECK(served->front().effect_ == activity_effect::idempotent);
+  CHECK(served->front().served_);
+  CHECK(served->front().activities_ == 1U);
+  CHECK(served->front().runs_ == 1U);
+  CHECK(served->front().oldest_created_at_ == activity_time(10));
+
+  // The same type under another effect is not the same registration.
+  auto const other_effect =
+      activities.pending_activities({{.activity_type_ = "fake.activity", .effect_ = activity_effect::pure}}, {});
+  REQUIRE(other_effect.has_value());
+  REQUIRE(other_effect->size() == 1U);
+  CHECK_FALSE(other_effect->front().served_);
+
+  auto const elsewhere = activities.pending_activities({}, {}, "019a0000-0000-7000-8000-0000000002ff");
+  REQUIRE(elsewhere.has_value());
+  CHECK(elsewhere->empty());
+
+  // Once claimed, it is no longer pending work.
+  REQUIRE(activities.claim_next(claim_request("019a0000-0000-7000-8000-000000000222", "worker-groups", 20, 60)).value());
+  CHECK(activities.pending_activities({}, {}).value().empty());
 }
 
 TEST_CASE("the next deadline follows leases and live retry timers", "[store][activity][deadline]") {
