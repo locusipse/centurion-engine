@@ -286,6 +286,33 @@ TEST_CASE("a database opens with WAL and foreign keys, and closes once", "[sqlit
   CHECK(connection.close().has_value());
 }
 
+TEST_CASE("a named in-memory database is shared by its connections", "[sqlite][database][memory]") {
+  // Both spellings SQLite offers for one in-memory database several connections share: the
+  // memdb VFS (a name starting with '/') and a shared-cache memory URI. Neither can be in WAL
+  // mode, and both must open; a second connection sees what the first wrote, and the data lives
+  // until the last connection closes.
+  for (auto const* uri :
+       {"file:/centurion-engine-memdb-test?vfs=memdb", "file:centurion-engine-shared-test?mode=memory&cache=shared"}) {
+    INFO(uri);
+    auto first = sqlite::database::open(sqlite::options{.path_ = uri});
+    REQUIRE(first.has_value());
+    CHECK(query_text(first->native_handle(), "pragma journal_mode") != "wal");
+    CHECK(query_text(first->native_handle(), "pragma foreign_keys") == "1");
+    REQUIRE(
+        sqlite::execute_sql(first->native_handle(), "create table shared(value integer); insert into shared values (7)", "seed")
+            .has_value());
+    {
+      auto second = sqlite::database::open(sqlite::options{.path_ = uri, .create_ = false});
+      REQUIRE(second.has_value());
+      CHECK(query_text(second->native_handle(), "select value from shared") == "7");
+    }
+    CHECK(first->close().has_value());
+    auto later = sqlite::database::open(sqlite::options{.path_ = uri});
+    REQUIRE(later.has_value());
+    CHECK(query_text(later->native_handle(), "select count(*) from sqlite_master where name = 'shared'") == "0");
+  }
+}
+
 TEST_CASE("a writer transaction inside another becomes a savepoint", "[sqlite][transaction]") {
   auto  connection = open_database(":memory:");
   auto* raw        = connection.native_handle();
