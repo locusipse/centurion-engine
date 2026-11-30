@@ -10,8 +10,8 @@ LLVM, and record the new versions here.
 | Ninja | 1.13.2 | 2026-11-29 |
 | Doxygen | 1.18.0 | 2026-11-29 |
 
-Linux is a target platform; CI builds it with Homebrew's LLVM
-(`.github/workflows/ci.yml`).
+Linux is a target platform, built with Homebrew's LLVM. There is no hosted
+CI: the local gates (`make test-all`, `make test PRESET=asan`) are the check.
 
 ## Requirements
 
