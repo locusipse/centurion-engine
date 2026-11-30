@@ -1,0 +1,209 @@
+// Tests for the engine schema (migrations/0001_engine_core): it applies and
+// reverts through _engine_migrations, owns exactly the engine tables, refers
+// to no consumer table, and enforces the ADR-0002/ADR-0003 invariants.
+#include <catch2/catch_test_macros.hpp>
+#include <sqlite3.h>
+
+import std;
+import centurion.engine.store;
+
+namespace store  = centurion::engine::store;
+namespace sqlite = centurion::engine::store::sqlite;
+
+namespace {
+
+auto open_memory() -> store::database {
+  auto connection = store::database::open(store::options{.path_ = ":memory:"});
+  REQUIRE(connection.has_value());
+  return std::move(*connection);
+}
+
+auto migrated() -> store::database {
+  auto connection = open_memory();
+  auto applied    = store::migrate(connection);
+  INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
+  REQUIRE(applied.has_value());
+  return connection;
+}
+
+auto rows(sqlite3* connection, std::string_view sql) -> std::vector<std::string> {
+  sqlite::statement query;
+  REQUIRE(query.prepare(connection, sql).has_value());
+  std::vector<std::string> result;
+  while (sqlite3_step(query.get()) == SQLITE_ROW) {
+    auto const* value = sqlite3_column_text(query.get(), 0);
+    result.emplace_back(value == nullptr ? "" : reinterpret_cast<char const*>(value));
+  }
+  return result;
+}
+
+auto run(sqlite3* connection, std::string_view sql) -> std::expected<void, store::error> {
+  return sqlite::execute_sql(connection, sql, "test statement");
+}
+
+auto failure(sqlite3* connection, std::string_view sql) -> std::string {
+  auto result = run(connection, sql);
+  REQUIRE_FALSE(result.has_value());
+  return std::string{result.error().message()};
+}
+
+std::set<std::string> const engine_tables{
+    "activities",
+    "activity_attempt_resource_reservations",
+    "activity_attempts",
+    "activity_contracts",
+    "activity_effect_records",
+    "bundle_run_admissions",
+    "durable_timers",
+    "engine_requests",
+    "interactions",
+    "run_control_outcomes",
+    "run_owners",
+    "run_resource_budgets",
+    "workflow_bundle_lifecycle",
+    "workflow_bundles",
+    "workflow_definitions",
+    "workflow_events",
+    "workflow_runs",
+};
+
+constexpr std::string_view definition_id = "01a2283b-86b0-7000-8000-000000000001";
+constexpr std::string_view run_id        = "01a2283b-86b0-7000-8000-000000000002";
+
+// A definition and a run, enough for the ownership tests.
+auto seed_run(sqlite3* connection) -> void {
+  auto seeded = run(connection, std::format(R"sql(
+insert into workflow_definitions (id, name, version, source, source_sha256, lua_version, engine_version, origin, created_at)
+values ('{0}', 'sample', 1, 'return 1', '{2}', '5.5', 'lua-5.5-v4', 'generated', 1);
+insert into workflow_runs (id, definition_id, root_run_id, status, input_json, policy_snapshot_json, budget_snapshot_json,
+  auto_resume, created_at, updated_at)
+values ('{1}', '{0}', '{1}', 'pending', '{{}}', '{{}}', '{{}}', 0, 1, 1);
+)sql",
+                                            definition_id, run_id, std::string(64, 'a')));
+  INFO((seeded.has_value() ? std::string_view{} : seeded.error().message()));
+  REQUIRE(seeded.has_value());
+}
+
+} // namespace
+
+TEST_CASE("the engine schema applies once and is recorded in _engine_migrations", "[store][schema]") {
+  auto connection = open_memory();
+  CHECK(store::migrate(connection).value() == 1U);
+  CHECK(store::migrate(connection).value() == 0U);
+  auto* raw = connection.native_handle();
+  CHECK(rows(raw, "select version from _engine_migrations") == std::vector<std::string>{"1"});
+  CHECK(rows(raw, "select count(*) from sqlite_master where name = '_sqlx_migrations'") == std::vector<std::string>{"0"});
+
+  auto const migrations = store::engine_migrations();
+  REQUIRE(migrations.has_value());
+  CHECK(migrations->table() == store::migrations_table);
+  auto status = migrations->status(connection);
+  REQUIRE(status.has_value());
+  REQUIRE(status->size() == 1U);
+  CHECK(status->front().description_ == "engine core");
+  CHECK(status->front().applied_);
+}
+
+TEST_CASE("the engine schema owns exactly the engine tables", "[store][schema]") {
+  auto connection = migrated();
+  auto tables =
+      rows(connection.native_handle(), "select name from sqlite_master where type = 'table' and name not like 'sqlite_%' "
+                                       "and name <> '_engine_migrations' order by name");
+  CHECK(std::set<std::string>(tables.begin(), tables.end()) == engine_tables);
+}
+
+TEST_CASE("no engine table or trigger refers to a consumer table", "[store][schema]") {
+  auto  connection = migrated();
+  auto* raw        = connection.native_handle();
+  for (auto const& table : engine_tables) {
+    for (auto const& parent : rows(raw, std::format("select \"table\" from pragma_foreign_key_list('{}')", table))) {
+      INFO(table << " -> " << parent);
+      CHECK(engine_tables.contains(parent));
+    }
+  }
+  for (auto const& sql : rows(raw, "select sql from sqlite_master where sql is not null")) {
+    for (auto const* consumer : {"rpc_requests", "console_", "agent_sessions", "agent_turns", "tool_calls", "artifacts"}) {
+      INFO(sql);
+      CHECK(sql.find(consumer) == std::string::npos);
+    }
+  }
+}
+
+TEST_CASE("reverting the engine schema removes every engine table", "[store][schema]") {
+  auto connection = migrated();
+  auto migrations = store::engine_migrations();
+  REQUIRE(migrations.has_value());
+  CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{1});
+  CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where type = 'table' and name not like 'sqlite_%' "
+                                         "and name <> '_engine_migrations'") == std::vector<std::string>{"0"});
+}
+
+TEST_CASE("the engine schema coexists with a consumer's series and foreign keys", "[store][schema]") {
+  auto             connection = migrated();
+  std::array const consumer_files{
+      sqlite::migration_file{.name_ = "0001_consumer_links.up.sql",
+                             .sql_  = "create table consumer_links (id integer primary key, "
+                                      "run_id text references workflow_runs (id) on delete restrict);"},
+      sqlite::migration_file{.name_ = "0001_consumer_links.down.sql", .sql_ = "drop table consumer_links;"},
+  };
+  auto consumer = store::migrator::from_files(consumer_files, "consumer", "_consumer_migrations");
+  REQUIRE(consumer.has_value());
+  CHECK(consumer->run(connection).value() == 1U);
+  CHECK(store::migrate(connection).value() == 0U);
+}
+
+TEST_CASE("engine_requests keeps the three-state outcome shape", "[store][schema][requests]") {
+  auto       connection = migrated();
+  auto*      raw        = connection.native_handle();
+  auto const digest     = std::string(64, 'a');
+  auto const insert     = [&](std::string_view key, std::string_view operation, std::string_view tail) {
+    return run(raw, std::format("insert into engine_requests (scope, request_key, operation, operation_digest, status, "
+                                "outcome_ref, error_code, error_message, created_at, completed_at) values "
+                                "('principal', '{}', '{}', '{}', {})",
+                                key, operation, digest, tail));
+  };
+  CHECK(insert("k1", "run.start", "'running', null, null, null, 1, null").has_value());
+  CHECK(insert("k2", "run.start", "'completed', 'run-1', null, null, 1, 2").has_value());
+  CHECK(insert("k3", "run.control", "'failed', null, 'not_found', 'no such run', 1, 2").has_value());
+  // Same scope and key: one request.
+  CHECK_FALSE(insert("k1", "run.start", "'running', null, null, null, 1, null").has_value());
+  // Unknown operation, and outcomes inconsistent with the status.
+  CHECK_FALSE(insert("k4", "run.delete", "'running', null, null, null, 1, null").has_value());
+  CHECK_FALSE(insert("k5", "run.start", "'completed', null, null, null, 1, 2").has_value());
+  CHECK_FALSE(insert("k6", "run.start", "'failed', 'run-1', 'x', 'y', 1, 2").has_value());
+  CHECK_FALSE(insert("k7", "run.start", "'running', 'run-1', null, null, 1, null").has_value());
+}
+
+TEST_CASE("run_owners: one lineage kind per run, unique owners, immutable rows", "[store][schema][owners]") {
+  auto  connection = migrated();
+  auto* raw        = connection.native_handle();
+  seed_run(raw);
+  auto const owner = [&](std::string_view principal, std::string_view kind, std::string_view ref) {
+    return run(raw, std::format("insert into run_owners (run_id, principal, lineage_kind, lineage_ref, created_at) "
+                                "values ('{}', '{}', '{}', {}, 1)",
+                                run_id, principal, kind, ref));
+  };
+  CHECK(owner("alice", "console", "'console-1'").has_value());
+  CHECK_FALSE(owner("", "console", "'console-3'").has_value()); // empty principal
+  CHECK(owner("alice", "console", "'console-2'").has_value());
+  CHECK_FALSE(owner("alice", "console", "'console-1'").has_value()); // duplicate
+  CHECK(failure(raw, std::format("insert into run_owners (run_id, principal, lineage_kind, lineage_ref, created_at) "
+                                 "values ('{}', 'bob', 'bundle', null, 1)",
+                                 run_id))
+            .find("exactly one lineage kind") != std::string::npos);
+  CHECK(failure(raw, "update run_owners set principal = 'mallory'").find("immutable") != std::string::npos);
+}
+
+TEST_CASE("run_owners: one owner per principal without a lineage ref", "[store][schema][owners]") {
+  auto  connection = migrated();
+  auto* raw        = connection.native_handle();
+  seed_run(raw);
+  auto const owner = [&](std::string_view principal) {
+    return run(raw, std::format("insert into run_owners (run_id, principal, lineage_kind, lineage_ref, created_at) "
+                                "values ('{}', '{}', 'bundle', null, 1)",
+                                run_id, principal));
+  };
+  CHECK(owner("alice").has_value());
+  CHECK_FALSE(owner("alice").has_value());
+  CHECK(owner("bob").has_value());
+}

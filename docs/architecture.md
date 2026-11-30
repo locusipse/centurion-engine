@@ -51,7 +51,8 @@ repository.
 | `error` | lib | `etc.error` | before P2 | built |
 | `json` | lib | `etc.json` (over Glaze) | before P2 | built |
 | `log` | lib | `etc.log` (over Quill) | before P2 | built |
-| `store` | domain | engine part of `centurion.store` | P2 | planned |
+| `store.sqlite` | domain | the SQLite layer of `centurion.store` (connection, transactions, helpers, migrator) | P2a | built |
+| `store` | domain | engine part of `centurion.store`: the schema (P2a), then the repositories (P2b, P2c) | P2 | schema built |
 | `workflow` | domain | `centurion.workflow` | P3 | planned |
 | `activity` | domain | `centurion.activity` | P3 | planned |
 | `extension` | domain | `centurion.extension` | P3 | planned |

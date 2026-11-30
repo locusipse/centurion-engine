@@ -94,6 +94,26 @@ if(uuidv7_ADDED)
   target_include_directories(centurion_engine_uuidv7 SYSTEM INTERFACE "${uuidv7_SOURCE_DIR}")
 endif()
 
+# SQLite: the engine's durable store, used through centurion.engine.store.sqlite.
+# https://sqlite.org. The amalgamation has no CMake build; it is compiled here
+# with the options Centurion used.
+CPMAddPackage(
+  NAME sqlite
+  VERSION 3.53.3
+  URL "https://sqlite.org/2026/sqlite-amalgamation-3530300.zip"
+  URL_HASH "SHA256=646421e12aac110282ef8cc68f1a62d4bb15fc7b8f09da0b53e29ee690500431"
+  DOWNLOAD_ONLY YES
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES)
+if(sqlite_ADDED)
+  add_library(centurion_engine_sqlite3 STATIC "${sqlite_SOURCE_DIR}/sqlite3.c")
+  add_library(SQLite::SQLite3 ALIAS centurion_engine_sqlite3)
+  target_include_directories(centurion_engine_sqlite3 SYSTEM PUBLIC "${sqlite_SOURCE_DIR}")
+  target_compile_definitions(centurion_engine_sqlite3
+    PRIVATE SQLITE_THREADSAFE=1 SQLITE_DEFAULT_FOREIGN_KEYS=1 SQLITE_DQS=0
+            SQLITE_OMIT_LOAD_EXTENSION=1 SQLITE_USE_URI=1)
+endif()
+
 # Glaze: JSON parsing behind centurion.engine.json (replaces etc.json's
 # simdjson). Header-only; used only in the module's implementation unit.
 CPMAddPackage(

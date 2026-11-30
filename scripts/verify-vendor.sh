@@ -27,7 +27,16 @@ if [[ "${actual}" != "${expected}" ]]; then
 fi
 
 mkdir "${work}/src"
-tar -xzf "${work}/archive.tgz" -C "${work}/src" --strip-components=1
+if [[ "${url}" == *.zip ]]; then
+  # A zip (the SQLite amalgamation) holds one top-level directory, like a tarball.
+  mkdir "${work}/unzipped"
+  unzip -q "${work}/archive.tgz" -d "${work}/unzipped"
+  shopt -s dotglob
+  mv "${work}"/unzipped/*/* "${work}/src/"
+  shopt -u dotglob
+else
+  tar -xzf "${work}/archive.tgz" -C "${work}/src" --strip-components=1
+fi
 
 if ! diff -r "${work}/src" "${tree}"; then
   echo "verify-vendor: ${tree} differs from ${url}" >&2

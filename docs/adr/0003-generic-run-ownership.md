@@ -38,6 +38,13 @@ transaction.
   An interaction may carry an opaque, nullable `requester_ref` with no
   foreign key; a consumer that wants it validated adds its own trigger.
 
+**Clarified while implementing (P2a, 2026-11-29).** `lineage_ref` is
+nullable, and it selects the arm: a request that names a `lineage_ref`
+matches only owner rows with that ref (Centurion's console arm, ref = the
+console session); a request that names none matches only rows without one
+(the bundle arm). This keeps Centurion ADR-0057's rule that the two bases are
+never a fallback chain, with nothing console-specific in the engine.
+
 ## Consequences
 
 - No engine code or schema refers to console or agent-session tables.
