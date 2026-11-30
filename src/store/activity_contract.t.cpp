@@ -9,30 +9,9 @@
 import centurion.engine.store;
 import std;
 
+#include "store_testing.hpp"
+
 namespace {
-
-class contract_workspace {
-  std::filesystem::path _path;
-
-public:
-  explicit contract_workspace(std::string_view name)
-      : _path(std::filesystem::temp_directory_path() / std::format("centurion-activity-contract-{}-{}", name,
-                                                                   std::chrono::steady_clock::now().time_since_epoch().count())) {
-    std::filesystem::create_directories(_path);
-  }
-
-  ~contract_workspace() {
-    std::error_code ignored;
-    std::filesystem::remove_all(_path, ignored);
-  }
-
-  contract_workspace(const contract_workspace&)                    = delete;
-  auto operator=(const contract_workspace&) -> contract_workspace& = delete;
-
-  [[nodiscard]] auto database_path() const -> std::filesystem::path {
-    return _path / "centurion.db";
-  }
-};
 
 constexpr auto contract_time(std::int64_t offset = 0) -> centurion::engine::store::timestamp {
   return centurion::engine::store::timestamp(std::chrono::milliseconds(1'790'000'000'000 + offset));
@@ -190,9 +169,9 @@ auto schedule_pinned(centurion::engine::store::activity_repository& activities, 
 } // namespace
 
 TEST_CASE("recording a contract is idempotent on its whole frozen tuple", "[store][contract][SCN-2656]") {
-  contract_workspace workspace("record");
-  auto               connection = open_database(workspace.database_path());
-  auto               migrations = load_migrations();
+  centurion::engine::store::testing::memory_database workspace("record");
+  auto                                               connection = open_database(workspace.database_path());
+  auto                                               migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
   centurion::engine::store::activity_repository activities(connection);
 
@@ -223,9 +202,9 @@ TEST_CASE("recording a contract is idempotent on its whole frozen tuple", "[stor
 }
 
 TEST_CASE("a recorded contract cannot be rewritten in place", "[store][contract][SCN-2656]") {
-  contract_workspace workspace("immutable");
-  auto               connection = open_database(workspace.database_path());
-  auto               migrations = load_migrations();
+  centurion::engine::store::testing::memory_database workspace("immutable");
+  auto                                               connection = open_database(workspace.database_path());
+  auto                                               migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
   centurion::engine::store::activity_repository activities(connection);
   auto recorded = activities.record_contract(centurion::engine::store::record_activity_contract_request{
@@ -246,9 +225,9 @@ TEST_CASE("a recorded contract cannot be rewritten in place", "[store][contract]
 }
 
 TEST_CASE("a pinned activity must agree with its recorded contract's type and effect", "[store][contract][SCN-2657]") {
-  contract_workspace workspace("consistency");
-  auto               connection = open_database(workspace.database_path());
-  auto               migrations = load_migrations();
+  centurion::engine::store::testing::memory_database workspace("consistency");
+  auto                                               connection = open_database(workspace.database_path());
+  auto                                               migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
   centurion::engine::store::workflow_repository workflows(connection);
   centurion::engine::store::activity_repository activities(connection);
@@ -271,9 +250,9 @@ TEST_CASE("a pinned activity must agree with its recorded contract's type and ef
 }
 
 TEST_CASE("claim admission filters pinned contracts without touching them", "[store][contract][SCN-2657]") {
-  contract_workspace workspace("claim-filter");
-  auto               connection = open_database(workspace.database_path());
-  auto               migrations = load_migrations();
+  centurion::engine::store::testing::memory_database workspace("claim-filter");
+  auto                                               connection = open_database(workspace.database_path());
+  auto                                               migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
   centurion::engine::store::workflow_repository workflows(connection);
   centurion::engine::store::activity_repository activities(connection);

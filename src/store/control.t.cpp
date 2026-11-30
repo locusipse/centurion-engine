@@ -10,27 +10,9 @@ import centurion.engine.store;
 import centurion.engine.crypto;
 import std;
 
+#include "store_testing.hpp"
+
 namespace {
-
-class control_workspace {
-  std::filesystem::path _path;
-
-public:
-  explicit control_workspace(std::string_view name)
-      : _path(std::filesystem::temp_directory_path() /
-              std::format("centurion-control-{}-{}", name, std::chrono::steady_clock::now().time_since_epoch().count())) {
-    std::filesystem::create_directories(_path);
-  }
-
-  ~control_workspace() {
-    std::error_code ignored;
-    std::filesystem::remove_all(_path, ignored);
-  }
-
-  [[nodiscard]] auto database_path() const -> std::filesystem::path {
-    return _path / "centurion.db";
-  }
-};
 
 constexpr auto at(std::int64_t offset = 0) -> centurion::engine::store::timestamp {
   return centurion::engine::store::timestamp(std::chrono::milliseconds(1'760'000'000'000 + offset));
@@ -209,8 +191,8 @@ auto check_same_run(const centurion::engine::store::workflow_run& actual, const 
 
 TEST_CASE("run control event fault rolls back ledger intent projection and recovers after restart",
           "[store][control][transaction][fault][recovery]") {
-  control_workspace workspace("fault-recovery");
-  auto              database = open_database(workspace.database_path());
+  centurion::engine::store::testing::file_database workspace("fault-recovery");
+  auto                                             database = open_database(workspace.database_path());
   REQUIRE(migrations().run(database).has_value());
   centurion::engine::store::workflow_repository workflows(database);
   REQUIRE(workflows.insert_definition(definition()).has_value());
@@ -259,8 +241,8 @@ end
 
 TEST_CASE("run control propagates, quiesces, resumes, replays, and cancels in durable order", "[store][control][transaction]") {
   using enum centurion::engine::store::run_control_operation;
-  control_workspace workspace("lifecycle");
-  auto              database = open_database(workspace.database_path());
+  centurion::engine::store::testing::file_database workspace("lifecycle");
+  auto                                             database = open_database(workspace.database_path());
   REQUIRE(migrations().run(database).has_value());
   centurion::engine::store::workflow_repository workflows(database);
   REQUIRE(workflows.insert_definition(definition()).has_value());
@@ -358,8 +340,8 @@ TEST_CASE("run control propagates, quiesces, resumes, replays, and cancels in du
 }
 
 TEST_CASE("run cancellation fences a leased activity and rejects its late result", "[store][control][activity][fence]") {
-  control_workspace workspace("activity-fence");
-  auto              database = open_database(workspace.database_path());
+  centurion::engine::store::testing::memory_database workspace("activity-fence");
+  auto                                               database = open_database(workspace.database_path());
   REQUIRE(migrations().run(database).has_value());
   centurion::engine::store::workflow_repository workflows(database);
   centurion::engine::store::activity_repository activities(database);
@@ -451,8 +433,8 @@ values ('019a0000-0000-7000-8000-000000000034',
 
 TEST_CASE("achieved control state requires the directly requested lineage", "[store][control][lineage]") {
   using enum centurion::engine::store::run_control_operation;
-  control_workspace workspace("lineage");
-  auto              database = open_database(workspace.database_path());
+  centurion::engine::store::testing::memory_database workspace("lineage");
+  auto                                               database = open_database(workspace.database_path());
   REQUIRE(migrations().run(database).has_value());
   centurion::engine::store::workflow_repository workflows(database);
   REQUIRE(workflows.insert_definition(definition()).has_value());
@@ -501,8 +483,8 @@ TEST_CASE("achieved control state requires the directly requested lineage", "[st
 }
 
 TEST_CASE("concurrent control writers serialize on the event cursor", "[store][control][concurrency]") {
-  control_workspace workspace("concurrent");
-  auto              first_database = open_database(workspace.database_path());
+  centurion::engine::store::testing::file_database workspace("concurrent");
+  auto                                             first_database = open_database(workspace.database_path());
   REQUIRE(migrations().run(first_database).has_value());
   centurion::engine::store::workflow_repository workflows(first_database);
   REQUIRE(workflows.insert_definition(definition()).has_value());
@@ -539,8 +521,8 @@ TEST_CASE("concurrent control writers serialize on the event cursor", "[store][c
 TEST_CASE("control authorization follows run owners and never falls back between arms", "[store][control][owners]") {
   using centurion::engine::store::error_code;
   using centurion::engine::store::run_control_operation;
-  control_workspace workspace("owners-arms");
-  auto              database = open_database(workspace.database_path());
+  centurion::engine::store::testing::memory_database workspace("owners-arms");
+  auto                                               database = open_database(workspace.database_path());
   REQUIRE(migrations().run(database).has_value());
   centurion::engine::store::workflow_repository    workflows(database);
   centurion::engine::store::run_control_repository controls(database);
@@ -586,8 +568,8 @@ TEST_CASE("control authorization follows run owners and never falls back between
 
 TEST_CASE("run owners are added once, share one lineage kind, and compose", "[store][control][owners]") {
   using centurion::engine::store::error_code;
-  control_workspace workspace("owners-add");
-  auto              database = open_database(workspace.database_path());
+  centurion::engine::store::testing::memory_database workspace("owners-add");
+  auto                                               database = open_database(workspace.database_path());
   REQUIRE(migrations().run(database).has_value());
   centurion::engine::store::workflow_repository    workflows(database);
   centurion::engine::store::run_control_repository controls(database);

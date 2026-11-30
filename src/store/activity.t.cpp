@@ -7,30 +7,9 @@
 import centurion.engine.store;
 import std;
 
+#include "store_testing.hpp"
+
 namespace {
-
-class activity_workspace {
-  std::filesystem::path _path;
-
-public:
-  explicit activity_workspace(std::string_view name)
-      : _path(std::filesystem::temp_directory_path() /
-              std::format("centurion-activity-{}-{}", name, std::chrono::steady_clock::now().time_since_epoch().count())) {
-    std::filesystem::create_directories(_path);
-  }
-
-  ~activity_workspace() {
-    std::error_code ignored;
-    std::filesystem::remove_all(_path, ignored);
-  }
-
-  activity_workspace(const activity_workspace&)                    = delete;
-  auto operator=(const activity_workspace&) -> activity_workspace& = delete;
-
-  [[nodiscard]] auto path() const noexcept -> const std::filesystem::path& {
-    return _path;
-  }
-};
 
 constexpr auto activity_time(std::int64_t offset = 0) -> centurion::engine::store::timestamp {
   return centurion::engine::store::timestamp(std::chrono::milliseconds(1'760'000'000'000 + offset));
@@ -279,8 +258,8 @@ auto cancel_request(std::string activity_id, std::string event_id, std::int64_t 
 TEST_CASE("activity scheduling is atomic and replay-aware", "[store][activity][transaction]") {
   using centurion::engine::store::error_code;
 
-  activity_workspace workspace("schedule");
-  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("schedule");
+  auto                                               connection = open_activity_database(workspace.database_path());
   migrate_activity_database(connection);
   centurion::engine::store::workflow_repository workflows(connection);
   centurion::engine::store::activity_repository activities(connection);
@@ -319,8 +298,8 @@ TEST_CASE("activity scheduling is atomic and replay-aware", "[store][activity][t
 TEST_CASE("heartbeat and completion require the current lease generation", "[store][activity][lease]") {
   using centurion::engine::store::error_code;
 
-  activity_workspace workspace("complete");
-  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("complete");
+  auto                                               connection = open_activity_database(workspace.database_path());
   migrate_activity_database(connection);
   centurion::engine::store::workflow_repository workflows(connection);
   centurion::engine::store::activity_repository activities(connection);
@@ -382,10 +361,10 @@ TEST_CASE("heartbeat and completion require the current lease generation", "[sto
 }
 
 TEST_CASE("dispatched cancellation retains and fences uncertain resource settlement", "[store][activity][budget]") {
-  activity_workspace workspace("resource-budget");
-  const auto         database_path = workspace.path() / "centurion.db";
-  const auto         run_id        = std::string("01990000-0000-7000-8000-000000000d10");
-  const auto         attempt_id    = std::string("01990000-0000-7000-8000-000000000d22");
+  centurion::engine::store::testing::file_database workspace("resource-budget");
+  const auto                                       database_path = workspace.database_path();
+  const auto                                       run_id        = std::string("01990000-0000-7000-8000-000000000d10");
+  const auto                                       attempt_id    = std::string("01990000-0000-7000-8000-000000000d22");
 
   {
     auto connection = open_activity_database(database_path);
@@ -490,8 +469,8 @@ TEST_CASE("dispatched cancellation retains and fences uncertain resource settlem
 TEST_CASE("root descendants reserve UTF-8 bytes and settle aggregate capacity", "[store][activity][budget][utf8]") {
   using centurion::engine::store::error_code;
 
-  activity_workspace workspace("aggregate-resource-budget");
-  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("aggregate-resource-budget");
+  auto                                               connection = open_activity_database(workspace.database_path());
   migrate_activity_database(connection);
   centurion::engine::store::workflow_repository workflows(connection);
   centurion::engine::store::activity_repository activities(connection);
@@ -570,8 +549,8 @@ TEST_CASE("root descendants reserve UTF-8 bytes and settle aggregate capacity", 
 TEST_CASE("completed activity reuses only its canonical result and evidence", "[store][activity][budget]") {
   using centurion::engine::store::error_code;
 
-  activity_workspace workspace("completion-canonical");
-  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("completion-canonical");
+  auto                                               connection = open_activity_database(workspace.database_path());
   migrate_activity_database(connection);
   centurion::engine::store::workflow_repository workflows(connection);
   centurion::engine::store::activity_repository activities(connection);
@@ -616,8 +595,8 @@ TEST_CASE("completed activity reuses only its canonical result and evidence", "[
 TEST_CASE("resource claims reject zero fallback capacity and retain the activity before dispatch", "[store][activity][budget]") {
   using centurion::engine::store::error_code;
 
-  activity_workspace workspace("zero-resource-reservation");
-  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("zero-resource-reservation");
+  auto                                               connection = open_activity_database(workspace.database_path());
   migrate_activity_database(connection);
   centurion::engine::store::workflow_repository workflows(connection);
   centurion::engine::store::activity_repository activities(connection);
@@ -679,8 +658,8 @@ TEST_CASE("resource claims reject zero fallback capacity and retain the activity
 }
 
 TEST_CASE("invalid completion event rolls back result and attempt", "[store][activity][transaction]") {
-  activity_workspace workspace("completion-rollback");
-  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("completion-rollback");
+  auto                                               connection = open_activity_database(workspace.database_path());
   migrate_activity_database(connection);
   centurion::engine::store::workflow_repository workflows(connection);
   centurion::engine::store::activity_repository activities(connection);
@@ -715,9 +694,9 @@ TEST_CASE("invalid completion event rolls back result and attempt", "[store][act
 }
 
 TEST_CASE("concurrent claims create exactly one attempt", "[store][activity][concurrency]") {
-  activity_workspace workspace("claim-race");
-  const auto         database_path = workspace.path() / "centurion.db";
-  auto               owner         = open_activity_database(database_path);
+  centurion::engine::store::testing::file_database workspace("claim-race");
+  const auto                                       database_path = workspace.database_path();
+  auto                                             owner         = open_activity_database(database_path);
   migrate_activity_database(owner);
   centurion::engine::store::workflow_repository workflows(owner);
   centurion::engine::store::activity_repository owner_activities(owner);
@@ -769,8 +748,8 @@ TEST_CASE("expired leases retry safe effects and fence unsafe effects", "[store]
   using centurion::engine::store::activity_status;
   using centurion::engine::store::error_code;
 
-  activity_workspace workspace("lease-recovery");
-  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("lease-recovery");
+  auto                                               connection = open_activity_database(workspace.database_path());
   migrate_activity_database(connection);
   centurion::engine::store::workflow_repository workflows(connection);
   centurion::engine::store::activity_repository activities(connection);
@@ -839,9 +818,9 @@ TEST_CASE("expired leases retry safe effects and fence unsafe effects", "[store]
 }
 
 TEST_CASE("durable retry timers survive restart and release a new attempt", "[store][activity][retry][timer]") {
-  activity_workspace workspace("durable-retry");
-  const auto         database_path = workspace.path() / "centurion.db";
-  const auto         activity_id   = std::string("01990000-0000-7000-8000-000000000620");
+  centurion::engine::store::testing::file_database workspace("durable-retry");
+  const auto                                       database_path = workspace.database_path();
+  const auto                                       activity_id   = std::string("01990000-0000-7000-8000-000000000620");
 
   {
     auto connection = open_activity_database(database_path);
@@ -899,8 +878,8 @@ TEST_CASE("durable retry timers survive restart and release a new attempt", "[st
 }
 
 TEST_CASE("unsafe dispatched failure requires reconciliation instead of retry", "[store][activity][retry][safety]") {
-  activity_workspace workspace("unsafe-failure");
-  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("unsafe-failure");
+  auto                                               connection = open_activity_database(workspace.database_path());
   migrate_activity_database(connection);
   centurion::engine::store::workflow_repository workflows(connection);
   centurion::engine::store::activity_repository activities(connection);
@@ -942,8 +921,8 @@ TEST_CASE("unsafe dispatched failure requires reconciliation instead of retry", 
 }
 
 TEST_CASE("non-retryable failure resumes the workflow with a terminal activity", "[store][activity][failure]") {
-  activity_workspace workspace("terminal-failure");
-  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("terminal-failure");
+  auto                                               connection = open_activity_database(workspace.database_path());
   migrate_activity_database(connection);
   centurion::engine::store::workflow_repository workflows(connection);
   centurion::engine::store::activity_repository activities(connection);
@@ -974,8 +953,8 @@ TEST_CASE("non-retryable failure resumes the workflow with a terminal activity",
 TEST_CASE("cancellation closes the attempt and fences a late completion", "[store][activity][cancel][race]") {
   using centurion::engine::store::error_code;
 
-  activity_workspace workspace("cancel-race");
-  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("cancel-race");
+  auto                                               connection = open_activity_database(workspace.database_path());
   migrate_activity_database(connection);
   centurion::engine::store::workflow_repository workflows(connection);
   centurion::engine::store::activity_repository activities(connection);
@@ -1008,8 +987,8 @@ TEST_CASE("cancellation closes the attempt and fences a late completion", "[stor
 }
 
 TEST_CASE("cancellation retires a pending durable retry timer", "[store][activity][cancel][timer]") {
-  activity_workspace workspace("cancel-timer");
-  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  centurion::engine::store::testing::memory_database workspace("cancel-timer");
+  auto                                               connection = open_activity_database(workspace.database_path());
   migrate_activity_database(connection);
   centurion::engine::store::workflow_repository workflows(connection);
   centurion::engine::store::activity_repository activities(connection);
@@ -1041,8 +1020,8 @@ TEST_CASE("cancellation retires a pending durable retry timer", "[store][activit
 TEST_CASE("a running activity's result checkpoint is idempotent and fenced", "[store][activity][checkpoint]") {
   using centurion::engine::store::error_code;
 
-  activity_workspace workspace("checkpoint");
-  auto               connection = open_activity_database(workspace.path() / "engine.db");
+  centurion::engine::store::testing::memory_database workspace("checkpoint");
+  auto                                               connection = open_activity_database(workspace.database_path());
   migrate_activity_database(connection);
   centurion::engine::store::workflow_repository workflows(connection);
   centurion::engine::store::activity_repository activities(connection);

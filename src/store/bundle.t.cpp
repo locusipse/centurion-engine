@@ -10,30 +10,9 @@
 import centurion.engine.store;
 import std;
 
+#include "store_testing.hpp"
+
 namespace {
-
-class bundle_workspace {
-  std::filesystem::path _path;
-
-public:
-  explicit bundle_workspace(std::string_view name)
-      : _path(std::filesystem::temp_directory_path() /
-              std::format("centurion-workflow-bundle-{}-{}", name, std::chrono::steady_clock::now().time_since_epoch().count())) {
-    std::filesystem::create_directories(_path);
-  }
-
-  ~bundle_workspace() {
-    std::error_code ignored;
-    std::filesystem::remove_all(_path, ignored);
-  }
-
-  bundle_workspace(const bundle_workspace&)                    = delete;
-  auto operator=(const bundle_workspace&) -> bundle_workspace& = delete;
-
-  [[nodiscard]] auto database_path() const -> std::filesystem::path {
-    return _path / "centurion.db";
-  }
-};
 
 constexpr auto bundle_time(std::int64_t offset = 0) -> centurion::engine::store::timestamp {
   return centurion::engine::store::timestamp(std::chrono::milliseconds(1'792'000'000'000 + offset));
@@ -140,9 +119,9 @@ auto install_request(std::string id, centurion::engine::store::workflow_bundle_i
 } // namespace
 
 TEST_CASE("installing an unchanged bundle is idempotent and a changed one is refused", "[store][bundle][SCN-2662]") {
-  bundle_workspace workspace("install");
-  auto             connection = open_database(workspace.database_path());
-  auto             migrations = load_migrations();
+  centurion::engine::store::testing::memory_database workspace("install");
+  auto                                               connection = open_database(workspace.database_path());
+  auto                                               migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
   centurion::engine::store::bundle_repository bundles(connection);
 
@@ -183,9 +162,9 @@ TEST_CASE("installing an unchanged bundle is idempotent and a changed one is ref
 }
 
 TEST_CASE("an installed bundle row cannot be rewritten or removed", "[store][bundle][SCN-2664]") {
-  bundle_workspace workspace("immutable");
-  auto             connection = open_database(workspace.database_path());
-  auto             migrations = load_migrations();
+  centurion::engine::store::testing::memory_database workspace("immutable");
+  auto                                               connection = open_database(workspace.database_path());
+  auto                                               migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
   centurion::engine::store::bundle_repository bundles(connection);
   REQUIRE(bundles.install(install_request(bundle_uuid(0x20), reindex_identity(), reindex_definition())).has_value());
@@ -198,9 +177,9 @@ TEST_CASE("an installed bundle row cannot be rewritten or removed", "[store][bun
 }
 
 TEST_CASE("authorized enumeration excludes a bundle the principal cannot start", "[store][bundle][SCN-2663]") {
-  bundle_workspace workspace("enumerate");
-  auto             connection = open_database(workspace.database_path());
-  auto             migrations = load_migrations();
+  centurion::engine::store::testing::memory_database workspace("enumerate");
+  auto                                               connection = open_database(workspace.database_path());
+  auto                                               migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
   centurion::engine::store::bundle_repository bundles(connection);
 
@@ -283,9 +262,9 @@ auto admission_insert(std::string_view run_id, std::string_view bundle_id, std::
 
 TEST_CASE("a bundle admission is refused for a principal the bundle does not authorize",
           "[store][bundle][fence][migration][SCN-2664]") {
-  bundle_workspace workspace("admission-authorization");
-  auto             connection = open_database(workspace.database_path());
-  auto             migrations = load_migrations();
+  centurion::engine::store::testing::memory_database workspace("admission-authorization");
+  auto                                               connection = open_database(workspace.database_path());
+  auto                                               migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
   centurion::engine::store::bundle_repository   bundles(connection);
   centurion::engine::store::workflow_repository workflows(connection);
@@ -388,9 +367,9 @@ auto lifecycle_state(const std::filesystem::path& path, std::string_view bundle_
 
 TEST_CASE("publishing selects one version for new starts and rolling back rewrites no history",
           "[store][bundle][lifecycle][SCN-2682]") {
-  bundle_workspace workspace("publish");
-  auto             connection = open_database(workspace.database_path());
-  auto             migrations = load_migrations();
+  centurion::engine::store::testing::memory_database workspace("publish");
+  auto                                               connection = open_database(workspace.database_path());
+  auto                                               migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
   centurion::engine::store::bundle_repository bundles(connection);
 
@@ -457,9 +436,9 @@ TEST_CASE("publishing selects one version for new starts and rolling back rewrit
 }
 
 TEST_CASE("an invalid publication leaves the previous selection intact", "[store][bundle][lifecycle][SCN-2684]") {
-  bundle_workspace workspace("invalid-publication");
-  auto             connection = open_database(workspace.database_path());
-  auto             migrations = load_migrations();
+  centurion::engine::store::testing::memory_database workspace("invalid-publication");
+  auto                                               connection = open_database(workspace.database_path());
+  auto                                               migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
   centurion::engine::store::bundle_repository bundles(connection);
   const auto                                  first  = install_version(bundles, 1, 0xd0, 0xd1);
@@ -504,9 +483,9 @@ TEST_CASE("an invalid publication leaves the previous selection intact", "[store
 
 TEST_CASE("a retired version admits no new run and is retained for the runs it already admitted",
           "[store][bundle][lifecycle][SCN-2684]") {
-  bundle_workspace workspace("retire");
-  auto             connection = open_database(workspace.database_path());
-  auto             migrations = load_migrations();
+  centurion::engine::store::testing::file_database workspace("retire");
+  auto                                             connection = open_database(workspace.database_path());
+  auto                                             migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
   centurion::engine::store::bundle_repository   bundles(connection);
   centurion::engine::store::workflow_repository workflows(connection);
@@ -584,9 +563,9 @@ TEST_CASE("a retired version admits no new run and is retained for the runs it a
 }
 
 TEST_CASE("uninstall drains admission for every version while preserving durable state", "[store][bundle][lifecycle][SCN-2683]") {
-  bundle_workspace workspace("uninstall");
-  auto             connection = open_database(workspace.database_path());
-  auto             migrations = load_migrations();
+  centurion::engine::store::testing::memory_database workspace("uninstall");
+  auto                                               connection = open_database(workspace.database_path());
+  auto                                               migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
   centurion::engine::store::bundle_repository   bundles(connection);
   centurion::engine::store::workflow_repository workflows(connection);
@@ -648,9 +627,9 @@ TEST_CASE("uninstall drains admission for every version while preserving durable
 }
 
 TEST_CASE("a converged reinstall does not return a withdrawn bundle to service", "[store][bundle][lifecycle][SCN-2684]") {
-  bundle_workspace workspace("reinstall-after-retire");
-  auto             connection = open_database(workspace.database_path());
-  auto             migrations = load_migrations();
+  centurion::engine::store::testing::memory_database workspace("reinstall-after-retire");
+  auto                                               connection = open_database(workspace.database_path());
+  auto                                               migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
   centurion::engine::store::bundle_repository bundles(connection);
   const auto                                  installed = install_version(bundles, 1, 0x100, 0x101);
@@ -679,8 +658,8 @@ TEST_CASE("a converged reinstall does not return a withdrawn bundle to service",
 
 TEST_CASE("a bundle start records its request, admission and owner, and replays", "[store][bundle][request]") {
   using centurion::engine::store::error_code;
-  bundle_workspace workspace("bundle-start");
-  auto             connection = open_database(workspace.database_path());
+  centurion::engine::store::testing::memory_database workspace("bundle-start");
+  auto                                               connection = open_database(workspace.database_path());
   REQUIRE(load_migrations().run(connection).has_value());
   centurion::engine::store::bundle_repository      bundles(connection);
   centurion::engine::store::workflow_repository    workflows(connection);
@@ -726,8 +705,8 @@ TEST_CASE("a bundle start records its request, admission and owner, and replays"
 
 TEST_CASE("a refused bundle start is recorded and replayed, and replay_start reports nothing", "[store][bundle][request]") {
   using centurion::engine::store::error_code;
-  bundle_workspace workspace("bundle-refusal");
-  auto             connection = open_database(workspace.database_path());
+  centurion::engine::store::testing::memory_database workspace("bundle-refusal");
+  auto                                               connection = open_database(workspace.database_path());
   REQUIRE(load_migrations().run(connection).has_value());
   centurion::engine::store::bundle_repository bundles(connection);
 
