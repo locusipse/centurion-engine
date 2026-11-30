@@ -78,6 +78,18 @@ auto run_show(cli::arguments const& args, context& invocation) -> exit_code {
     return fail(invocation, std::format("workflow run {} does not exist", *args.value("run")));
   }
   print_run(invocation, **run);
+  if (!invocation.json_) {
+    // Pending activities, and whether this binary would run them (ADR-0010).
+    auto pending = host->pending_activities((**run).id_);
+    if (!pending) {
+      return fail(invocation, pending.error());
+    }
+    for (auto const& group : *pending) {
+      invocation.out_ << std::format("  pending: {} ({}) x{}, {}\n", group.activity_type_,
+                                     store::activity_effect_name(group.effect_), group.activities_,
+                                     group.served_ ? "served here" : "not served by this process");
+    }
+  }
   return exit_code::ok;
 }
 

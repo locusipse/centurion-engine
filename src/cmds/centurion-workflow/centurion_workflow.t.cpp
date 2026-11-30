@@ -131,6 +131,23 @@ TEST_CASE("a script waiting on an answer exits as waiting and can be cancelled",
   CHECK(invoke(space, {"run", "show", run_id}).out_.find("cancel") != std::string::npos);
 }
 
+TEST_CASE("a run waiting on an activity this binary does not serve exits blocked at once", "[cli][e2e][served]") {
+  // The binary registers no activities, so it leaves the activity pending (ADR-0010) and --wait returns
+  // blocked, naming the type, instead of claiming and failing it or waiting out the timeout.
+  workspace space;
+  space.write("act.lua", R"lua(local result = workflow.activity("a", "unserved.type", [[{"v":1}]])
+return workflow.complete(result))lua");
+  auto const began   = std::chrono::steady_clock::now();
+  auto       blocked = invoke(space, {"script", "run", space.path("act.lua"), "--wait", "--timeout", "60"});
+  CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds{30});
+  CHECK(blocked.code_ == static_cast<int>(cw::exit_code::run_waiting));
+  CHECK(blocked.out_.find("waiting_activity") != std::string::npos);
+  CHECK(blocked.err_.find("blocked: it waits on activity type unserved.type (pure)") != std::string::npos);
+
+  auto shown = invoke(space, {"run", "show", first_run_id(space)});
+  CHECK(shown.out_.find("pending: unserved.type (pure) x1, not served by this process") != std::string::npos);
+}
+
 TEST_CASE("usage errors exit with the usage code", "[cli]") {
   workspace space;
   CHECK(invoke(space, {}).code_ == static_cast<int>(cw::exit_code::usage));

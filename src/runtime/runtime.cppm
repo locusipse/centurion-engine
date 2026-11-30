@@ -184,6 +184,13 @@ public:
   /// Returns the bundle repository.
   /// @return The repository.
   [[nodiscard]] auto bundles() noexcept -> store::bundle_repository&;
+  /// Groups pending and retry-waiting activities, marking which this process serves (ADR-0010): a
+  /// registration for the type and effect class, and, when pinned, a contract it resolves.
+  /// @param run_id Only this run's activities, or empty for every run.
+  /// @return The groups, unserved first, or a `store` error.
+  auto pending_activities(std::optional<std::string_view> run_id = std::nullopt)
+      -> std::expected<std::vector<store::pending_activity_group>, error>;
+
   /// Returns the evaluator registry.
   /// @return The registry.
   [[nodiscard]] auto evaluators() noexcept -> workflow::evaluator_registry&;

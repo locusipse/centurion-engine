@@ -122,6 +122,7 @@ struct runtime::state {
   std::unique_ptr<workflow::workflow_worker>     workflow_worker;
   std::unique_ptr<activity::activity_worker>     activity_worker;
   std::string                                    default_engine_version;
+  std::vector<std::string>                       resolvable_contracts;
   std::unique_ptr<async::thread_executor>        executor;
   std::unique_ptr<scheduler::scheduler>          scheduler;
   std::unique_ptr<async::task_scope>             scope;
@@ -206,8 +207,19 @@ struct internals {
   // What an idle process's unsettled run waits on, in one line.
   static auto blocked_reason(runtime::state& s, store::workflow_run const& run) -> std::string {
     switch (run.status_) {
-    case store::run_status::waiting_activity:
+    case store::run_status::waiting_activity: {
+      auto groups = s.activities->pending_activities(s.activity_registry.served(), s.resolvable_contracts, run.id_);
+      if (groups) {
+        for (auto const& group : *groups) {
+          if (!group.served_) {
+            return std::format("it waits on activity type {} ({}{}), which no handler in this process serves",
+                               group.activity_type_, store::activity_effect_name(group.effect_),
+                               group.contract_id_ ? std::format(", contract {}", *group.contract_id_) : std::string{});
+          }
+        }
+      }
       return "it waits on an activity that no handler in this process serves";
+    }
     case store::run_status::waiting_retry:
       return "it waits for a retry timer that falls after the wait ends";
     case store::run_status::suspended:
@@ -307,6 +319,7 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
                                      std::format("register extension {}: {}", qualified_name, registered.error().message())));
       }
       resolvable_contracts->push_back(contract_id);
+      s.resolvable_contracts.push_back(contract_id);
     }
     for (auto const api : {lua::host_api::durable_v3, lua::host_api::durable_v4}) {
       if (auto registered = register_lua(api, lua::make_evaluator(api, lua::make_contract_resolver(extensions, *contract_ids)));
@@ -606,6 +619,16 @@ auto runtime::interactions() noexcept -> store::interaction_repository& {
 
 auto runtime::bundles() noexcept -> store::bundle_repository& {
   return *_state->bundles;
+}
+
+auto runtime::pending_activities(std::optional<std::string_view> run_id)
+    -> std::expected<std::vector<store::pending_activity_group>, error> {
+  auto& s      = *_state;
+  auto  groups = s.activities->pending_activities(s.activity_registry.served(), s.resolvable_contracts, run_id);
+  if (!groups) {
+    return std::unexpected(error(error_code::store, std::string(groups.error().message())));
+  }
+  return std::move(*groups);
 }
 
 auto runtime::evaluators() noexcept -> workflow::evaluator_registry& {
