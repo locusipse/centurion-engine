@@ -885,6 +885,8 @@ auto open_v5(lua_State* state) -> int {
   lua_pushlightuserdata(state, std::addressof(json_null_sentinel));
   lua_setfield(state, -2, "null");
   lua_setfield(state, globals, "json");
+  push_regex_table(state);
+  lua_setfield(state, globals, "regex");
   lua_settop(state, 0);
   return 0;
 }
