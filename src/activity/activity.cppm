@@ -97,6 +97,15 @@ public:
    * @return Registry size.
    */
   [[nodiscard]] auto size() const -> std::size_t;
+
+  /**
+   * @brief List what this registry can run: each type with the effect class its registration declares.
+   *
+   * A worker claims only these (ADR-0010), so an activity no registration serves stays pending for a
+   * process that serves it instead of being claimed and failed.
+   * @return The pairs, in type order.
+   */
+  [[nodiscard]] auto served() const -> std::vector<store::served_activity>;
 };
 
 /** @brief Timing and identity policy for one durable activity worker. */
@@ -107,7 +116,7 @@ export struct worker_config {
   std::optional<std::size_t> result_bytes_reservation_{};   /**< Bounded result capacity requested for each attempt. */
   std::optional<std::size_t> evidence_bytes_reservation_{}; /**< Bounded evidence capacity requested for each attempt. */
   std::function<std::vector<std::string>()>
-      resolvable_contracts_{}; /**< Contract rows this host can resolve; unset claims every contract. */
+      resolvable_contracts_{}; /**< Contract rows this host can resolve; unset resolves none, so no pinned activity is claimed. */
 };
 
 /** @brief UTC wall-clock source used only for durable timestamps. */

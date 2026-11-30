@@ -366,8 +366,10 @@ TEST_CASE("a claimed activity whose recorded digest differs refuses dispatch wit
   register_contract_handler(registry, "acme.ship@2", shipping_contract(std::string(64, 'c')), invocations);
   centurion::engine::async::manual_executor executor;
   deterministic_ids                         ids(0x60);
-  auto                                      worker = make_worker(activities, registry, executor, ids, {});
-  centurion::engine::async::task_scope      scope(executor);
+  // A host that lists the recorded row as resolvable although its registration differs: the claim takes
+  // it (ADR-0010 filters on the list), and the worker's own contract check is what refuses it.
+  auto worker = make_worker(activities, registry, executor, ids, [id = recorded.id_] { return std::vector{id}; });
+  centurion::engine::async::task_scope scope(executor);
 
   REQUIRE(worker.dispatch_one(scope).value());
   REQUIRE(executor.run_until_idle() > 0U);
@@ -423,8 +425,9 @@ TEST_CASE("a pinned activity is never served by a contract-less registration", "
   register_contract_handler(registry, "acme.ship@2", std::nullopt, invocations);
   centurion::engine::async::manual_executor executor;
   deterministic_ids                         ids(0x60);
-  auto                                      worker = make_worker(activities, registry, executor, ids, {});
-  centurion::engine::async::task_scope      scope(executor);
+  // As above: the host lists the row, so only the worker's contract check stands between it and the handler.
+  auto worker = make_worker(activities, registry, executor, ids, [id = recorded.id_] { return std::vector{id}; });
+  centurion::engine::async::task_scope scope(executor);
 
   REQUIRE(worker.dispatch_one(scope).value());
   REQUIRE(executor.run_until_idle() > 0U);
@@ -432,4 +435,31 @@ TEST_CASE("a pinned activity is never served by a contract-less registration", "
   const auto attempts = only_attempt(activities, pinned.id_);
   REQUIRE(attempts.size() == 1U);
   CHECK(attempts.front().dispatch_ == centurion::engine::store::dispatch_state::not_dispatched);
+}
+
+TEST_CASE("a pinned activity stays pending for a worker that cannot resolve its contract", "[activity][contract][served]") {
+  contract_workspace                            workspace;
+  auto                                          connection = open_database(workspace.database_path());
+  centurion::engine::store::workflow_repository workflows(connection);
+  centurion::engine::store::activity_repository activities(connection);
+  auto                                          run      = prepare_running_workflow(workflows, contract_uuid(0x10), 0x20, true);
+  const auto                                    recorded = record_contract(activities, shipping_contract(), 0x30);
+  auto pinned = schedule_pinned(activities, run, 0x40, "acme.ship@2", recorded.id_, 0x50);
+
+  // The type is registered, but this host resolves no contract rows: before ADR-0010 it claimed the
+  // activity and refused it; now it leaves it for a host that resolves the contract.
+  auto                                           invocations = std::make_shared<std::size_t>(0);
+  centurion::engine::activity::activity_registry registry;
+  register_contract_handler(registry, "acme.ship@2", shipping_contract(), invocations);
+  centurion::engine::async::manual_executor executor;
+  deterministic_ids                         ids(0x60);
+  auto                                      worker = make_worker(activities, registry, executor, ids, {});
+  centurion::engine::async::task_scope      scope(executor);
+
+  CHECK_FALSE(worker.dispatch_one(scope).value());
+  CHECK(*invocations == 0U);
+  CHECK(only_attempt(activities, pinned.id_).empty());
+  auto untouched = activities.find(pinned.id_);
+  REQUIRE(untouched.has_value());
+  CHECK((**untouched).status_ == centurion::engine::store::activity_status::pending);
 }

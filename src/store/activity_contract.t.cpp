@@ -279,10 +279,12 @@ TEST_CASE("claim admission filters pinned contracts without touching them", "[st
   REQUIRE(claimable.has_value());
 
   auto claimed = activities.claim_next(centurion::engine::store::claim_activity_request{
-      .worker_id_            = "contract-worker",
-      .attempt_id_           = contract_uuid(0x60),
-      .now_                  = contract_time(10),
-      .lease_expires_at_     = contract_time(10'000),
+      .worker_id_        = "contract-worker",
+      .attempt_id_       = contract_uuid(0x60),
+      .now_              = contract_time(10),
+      .lease_expires_at_ = contract_time(10'000),
+      .served_           = {{.activity_type_ = "acme.ship@7", .effect_ = centurion::engine::store::activity_effect::idempotent},
+                            {.activity_type_ = "acme.ship@2", .effect_ = centurion::engine::store::activity_effect::idempotent}},
       .resolvable_contracts_ = std::vector{resolvable->id_},
   });
   REQUIRE(claimed.has_value());
@@ -290,10 +292,12 @@ TEST_CASE("claim admission filters pinned contracts without touching them", "[st
   CHECK((**claimed).activity_.id_ == claimable->id_);
 
   auto exhausted = activities.claim_next(centurion::engine::store::claim_activity_request{
-      .worker_id_            = "contract-worker",
-      .attempt_id_           = contract_uuid(0x61),
-      .now_                  = contract_time(11),
-      .lease_expires_at_     = contract_time(10'001),
+      .worker_id_        = "contract-worker",
+      .attempt_id_       = contract_uuid(0x61),
+      .now_              = contract_time(11),
+      .lease_expires_at_ = contract_time(10'001),
+      .served_           = {{.activity_type_ = "acme.ship@7", .effect_ = centurion::engine::store::activity_effect::idempotent},
+                            {.activity_type_ = "acme.ship@2", .effect_ = centurion::engine::store::activity_effect::idempotent}},
       .resolvable_contracts_ = std::vector{resolvable->id_},
   });
   REQUIRE(exhausted.has_value());

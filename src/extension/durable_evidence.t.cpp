@@ -12,6 +12,8 @@ import centurion.engine.extension;
 import centurion.engine.store;
 import std;
 
+#include "../store/store_testing.hpp"
+
 namespace {
 
 namespace ext = centurion::engine::extension;
@@ -182,8 +184,12 @@ auto prepare_claim(st::workflow_repository& workflows, st::activity_repository& 
   INFO((scheduled.has_value() ? std::string_view{} : scheduled.error().message()));
   REQUIRE(scheduled.has_value());
 
-  auto claimed = activities.claim_next(st::claim_activity_request{
-      .worker_id_ = "spawner", .attempt_id_ = record_uuid(0x30), .now_ = at(10), .lease_expires_at_ = at(100'000)});
+  auto claimed =
+      activities.claim_next(st::claim_activity_request{.worker_id_        = "spawner",
+                                                       .attempt_id_       = record_uuid(0x30),
+                                                       .now_              = at(10),
+                                                       .lease_expires_at_ = at(100'000),
+                                                       .served_ = centurion::engine::store::testing::every_effect("acme.spawn")});
   INFO((claimed.has_value() ? std::string_view{} : claimed.error().message()));
   REQUIRE(claimed.has_value());
   REQUIRE(claimed->has_value());

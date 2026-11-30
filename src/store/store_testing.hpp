@@ -1,4 +1,5 @@
-// Database fixtures for the store's colocated tests. Include after `import std;`.
+// Database fixtures for the store's colocated tests, also used by other modules' tests. Include after
+// `import centurion.engine.store;` and `import std;`.
 //
 // `memory_database` is the default: a uniquely named in-memory database on SQLite's memdb VFS,
 // shared by every connection that opens its path, and kept alive for the fixture's lifetime by a
@@ -47,6 +48,17 @@ public:
     return _path;
   }
 };
+
+/// Serves @p activity_type under every effect class, for a claim in a test about leases, fences or
+/// evidence rather than about which process serves what (ADR-0010).
+inline auto every_effect(std::string activity_type) -> std::vector<served_activity> {
+  std::vector<served_activity> pairs;
+  for (auto const effect : {activity_effect::pure, activity_effect::idempotent, activity_effect::reconcilable,
+                            activity_effect::at_most_once, activity_effect::unsafe}) {
+    pairs.push_back(served_activity{.activity_type_ = activity_type, .effect_ = effect});
+  }
+  return pairs;
+}
 
 /// A database file in its own temporary directory, removed with the fixture.
 class file_database {

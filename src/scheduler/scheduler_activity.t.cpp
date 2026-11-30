@@ -13,6 +13,8 @@ import centurion.engine.store;
 import centurion.engine.workflow;
 import std;
 
+#include "../store/store_testing.hpp"
+
 #include "../activity/activity_testing.hpp"
 
 using namespace centurion::engine::activity::testing;
@@ -179,7 +181,7 @@ TEST_CASE("the scheduler recovers an expired safe claim before redispatch", "[sc
       .attempt_id_       = "019b0000-0000-7000-8000-000000000521",
       .now_              = worker_time(),
       .lease_expires_at_ = worker_time(5),
-  });
+      .served_           = centurion::engine::store::testing::every_effect("fake.recovered")});
   REQUIRE(abandoned.has_value());
   REQUIRE(abandoned->has_value());
 

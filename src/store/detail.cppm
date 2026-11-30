@@ -70,6 +70,7 @@ auto parse_timer_status(std::string_view value) -> std::expected<timer_status, e
 auto read_activity_row(sqlite3_stmt* row) -> std::expected<activity, error>;
 auto read_contract_row(sqlite3_stmt* row) -> std::expected<activity_contract, error>;
 auto contract_id_array(const std::vector<std::string>& identifiers) -> std::string;
+auto served_array(const std::vector<served_activity>& served) -> std::string;
 auto read_attempt_row(sqlite3_stmt* row) -> std::expected<activity_attempt, error>;
 auto read_timer_row(sqlite3_stmt* row) -> std::expected<durable_timer, error>;
 auto validate_contract(const activity_contract_identity& identity) -> std::expected<void, error>;
@@ -770,6 +771,19 @@ auto read_contract_row(sqlite3_stmt* row) -> std::expected<activity_contract, er
 
 // Contract identifiers are bound as one JSON array so a variable-length
 // admission filter never becomes concatenated SQL.
+// `[["type","effect"],…]`, for matching (activity_type, effect_class) pairs with json_each.
+auto served_array(const std::vector<served_activity>& served) -> std::string {
+  std::string encoded("[");
+  for (const auto& pair : served) {
+    if (encoded.size() > 1U) {
+      encoded.push_back(',');
+    }
+    encoded += contract_id_array({pair.activity_type_, std::string(effect_name(pair.effect_))});
+  }
+  encoded.push_back(']');
+  return encoded;
+}
+
 auto contract_id_array(const std::vector<std::string>& identifiers) -> std::string {
   std::string encoded("[");
   for (const auto& identifier : identifiers) {

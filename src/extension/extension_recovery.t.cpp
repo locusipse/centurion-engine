@@ -18,6 +18,8 @@ import centurion.engine.extension;
 import centurion.engine.store;
 import std;
 
+#include "../store/store_testing.hpp"
+
 namespace {
 
 namespace act = centurion::engine::activity;
@@ -519,8 +521,12 @@ TEST_CASE("an admitted effect of unknown outcome is never automatically repeated
   CHECK((**unchanged).status_ == st::activity_status::reconciliation_required);
 
   // A worker cannot pick it back up either: parked work is not claimable.
-  auto claimed = activities.claim_next(st::claim_activity_request{
-      .worker_id_ = "second-host", .attempt_id_ = uuid(0x300), .now_ = at(12'000), .lease_expires_at_ = at(22'000)});
+  auto claimed =
+      activities.claim_next(st::claim_activity_request{.worker_id_        = "second-host",
+                                                       .attempt_id_       = uuid(0x300),
+                                                       .now_              = at(12'000),
+                                                       .lease_expires_at_ = at(22'000),
+                                                       .served_ = centurion::engine::store::testing::every_effect("acme.spawn")});
   REQUIRE(claimed.has_value());
   CHECK_FALSE(claimed->has_value());
 }
@@ -642,8 +648,12 @@ TEST_CASE("a result published after the authoritative fence moved is documentary
   auto recovered = activities.recover_expired(at(10'000));
   REQUIRE(recovered.has_value());
   CHECK(recovered->retryable_ == 1U);
-  auto second = activities.claim_next(st::claim_activity_request{
-      .worker_id_ = "second-host", .attempt_id_ = uuid(0x300), .now_ = at(10'100), .lease_expires_at_ = at(30'000)});
+  auto second =
+      activities.claim_next(st::claim_activity_request{.worker_id_        = "second-host",
+                                                       .attempt_id_       = uuid(0x300),
+                                                       .now_              = at(10'100),
+                                                       .lease_expires_at_ = at(30'000),
+                                                       .served_ = centurion::engine::store::testing::every_effect("acme.spawn")});
   REQUIRE(second.has_value());
   REQUIRE(second->has_value());
   CHECK((**second).attempt_.lease_generation_ > scheduled.lease_generation_);
@@ -798,8 +808,12 @@ TEST_CASE("a host that cannot attest a process records that fact instead of subs
   st::activity_repository activities(connection);
   const auto              run_id    = prepare_run(workflows, false);
   const auto              scheduled = schedule_effectful(activities, run_id, st::activity_effect::at_most_once);
-  auto                    claimed   = activities.claim_next(st::claim_activity_request{
-      .worker_id_ = "spawner", .attempt_id_ = uuid(0x30), .now_ = at(10), .lease_expires_at_ = at(100'000)});
+  auto                    claimed =
+      activities.claim_next(st::claim_activity_request{.worker_id_        = "spawner",
+                                                       .attempt_id_       = uuid(0x30),
+                                                       .now_              = at(10),
+                                                       .lease_expires_at_ = at(100'000),
+                                                       .served_ = centurion::engine::store::testing::every_effect("acme.spawn")});
   REQUIRE(claimed.has_value());
   REQUIRE(claimed->has_value());
 
@@ -856,8 +870,12 @@ TEST_CASE("staged evidence referenced by a committed record is retained while un
   st::activity_repository activities(connection);
   const auto              run_id    = prepare_run(workflows, false);
   const auto              scheduled = schedule_effectful(activities, run_id, st::activity_effect::at_most_once);
-  auto                    claimed   = activities.claim_next(st::claim_activity_request{
-      .worker_id_ = "spawner", .attempt_id_ = uuid(0x30), .now_ = at(10), .lease_expires_at_ = at(100'000)});
+  auto                    claimed =
+      activities.claim_next(st::claim_activity_request{.worker_id_        = "spawner",
+                                                       .attempt_id_       = uuid(0x30),
+                                                       .now_              = at(10),
+                                                       .lease_expires_at_ = at(100'000),
+                                                       .served_ = centurion::engine::store::testing::every_effect("acme.spawn")});
   REQUIRE(claimed.has_value());
   REQUIRE(claimed->has_value());
 
@@ -1030,8 +1048,12 @@ TEST_CASE("a proven outcome parks even an activity whose contract says repetitio
   CHECK((**parked).status_ == st::activity_status::reconciliation_required);
 
   // No worker can pick it up and run the effect a second time.
-  auto claimed = activities.claim_next(st::claim_activity_request{
-      .worker_id_ = "second-host", .attempt_id_ = uuid(0x300), .now_ = at(10'100), .lease_expires_at_ = at(30'000)});
+  auto claimed =
+      activities.claim_next(st::claim_activity_request{.worker_id_        = "second-host",
+                                                       .attempt_id_       = uuid(0x300),
+                                                       .now_              = at(10'100),
+                                                       .lease_expires_at_ = at(30'000),
+                                                       .served_ = centurion::engine::store::testing::every_effect("acme.spawn")});
   REQUIRE(claimed.has_value());
   CHECK_FALSE(claimed->has_value());
 
@@ -1054,8 +1076,12 @@ TEST_CASE("acceptance refuses proof that arrived under an obsolete fence even wh
   st::activity_repository activities(connection);
   const auto              run_id    = prepare_run(workflows, false);
   const auto              scheduled = schedule_effectful(activities, run_id, st::activity_effect::at_most_once);
-  auto                    claimed   = activities.claim_next(st::claim_activity_request{
-      .worker_id_ = "spawner", .attempt_id_ = uuid(0x30), .now_ = at(10), .lease_expires_at_ = at(100)});
+  auto                    claimed =
+      activities.claim_next(st::claim_activity_request{.worker_id_        = "spawner",
+                                                       .attempt_id_       = uuid(0x30),
+                                                       .now_              = at(10),
+                                                       .lease_expires_at_ = at(100),
+                                                       .served_ = centurion::engine::store::testing::every_effect("acme.spawn")});
   REQUIRE(claimed.has_value());
   REQUIRE(claimed->has_value());
   const auto held_generation = (**claimed).attempt_.lease_generation_;

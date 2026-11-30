@@ -206,7 +206,8 @@ TEST_CASE("worker converts a transient fake failure into a durable retry", "[act
   CHECK(events->back().payload_json_.contains(R"json("retry_at":"2026-02-02T02:40:00.006Z")json"));
 }
 
-TEST_CASE("worker terminally fails a claimed activity with no matching handler", "[activity][worker][registry]") {
+TEST_CASE("a worker leaves an activity it does not serve pending", "[activity][worker][registry][served]") {
+  // Before ADR-0010 the worker claimed this and failed it as unregistered_activity.
   worker_workspace                              workspace;
   auto                                          connection = open_database(workspace.database_path());
   centurion::engine::store::workflow_repository workflows(connection);
@@ -221,18 +222,91 @@ TEST_CASE("worker terminally fails a claimed activity with no matching handler",
   auto                                           worker = make_worker(activities, registry, executor, ids);
   centurion::engine::async::task_scope           scope(executor);
 
-  REQUIRE(worker.dispatch_one(scope).value());
-  auto joined = scope.join();
-  CHECK(joined.completed_ == 2U);
-  CHECK(joined.failures_.empty());
-  auto failed = activities.find(scheduled.id_);
-  REQUIRE(failed.has_value());
-  REQUIRE(failed->has_value());
-  CHECK((**failed).status_ == centurion::engine::store::activity_status::failed);
-  CHECK((**failed).error_json_ == R"json({"code":"internal","retryable":false})json");
+  CHECK_FALSE(worker.dispatch_one(scope).value());
+  auto untouched = activities.find(scheduled.id_);
+  REQUIRE(untouched.has_value());
+  REQUIRE(untouched->has_value());
+  CHECK((**untouched).status_ == centurion::engine::store::activity_status::pending);
+  CHECK((**untouched).attempt_count_ == 0U);
   auto events = workflows.events(run.id_);
   REQUIRE(events.has_value());
-  CHECK(events->back().event_type_ == "activity.failed");
+  CHECK(events->back().event_type_ == "activity.scheduled");
+}
+
+TEST_CASE("a worker leaves an activity whose effect its registration does not declare", "[activity][worker][registry][served]") {
+  worker_workspace                              workspace;
+  auto                                          connection = open_database(workspace.database_path());
+  centurion::engine::store::workflow_repository workflows(connection);
+  centurion::engine::store::activity_repository activities(connection);
+  auto                                          run = prepare_running_workflow(workflows, "019b0000-0000-7000-8000-000000000230");
+  auto scheduled = schedule_activity(activities, run, "019b0000-0000-7000-8000-000000000240", "fake.effect",
+                                     centurion::engine::store::activity_effect::idempotent);
+
+  centurion::engine::activity::activity_registry registry;
+  register_fake(registry, "fake.effect", centurion::engine::store::activity_effect::pure, std::chrono::milliseconds(0),
+                centurion::engine::activity::execution_result{
+                    .status_        = centurion::engine::activity::execution_status::succeeded,
+                    .result_json_   = "{}",
+                    .error_class_   = {},
+                    .error_message_ = {},
+                    .error_json_    = std::nullopt,
+                    .retry_after_   = std::nullopt,
+                });
+  centurion::engine::async::manual_executor executor;
+  deterministic_ids                         ids(320);
+  auto                                      worker = make_worker(activities, registry, executor, ids);
+  centurion::engine::async::task_scope      scope(executor);
+
+  CHECK_FALSE(worker.dispatch_one(scope).value());
+  auto untouched = activities.find(scheduled.id_);
+  REQUIRE(untouched.has_value());
+  REQUIRE(untouched->has_value());
+  CHECK((**untouched).status_ == centurion::engine::store::activity_status::pending);
+}
+
+TEST_CASE("two workers on one database each take only the activities they serve", "[activity][worker][registry][served]") {
+  worker_workspace                              workspace;
+  auto                                          connection = open_database(workspace.database_path());
+  centurion::engine::store::workflow_repository workflows(connection);
+  centurion::engine::store::activity_repository activities(connection);
+  auto first_run  = prepare_running_workflow(workflows, "019b0000-0000-7000-8000-000000000250");
+  auto second_run = prepare_running_workflow(workflows, "019b0000-0000-7000-8000-000000000260", 40, false);
+  auto mine       = schedule_activity(activities, first_run, "019b0000-0000-7000-8000-000000000270", "fake.mine",
+                                      centurion::engine::store::activity_effect::pure);
+  auto theirs     = schedule_activity(activities, second_run, "019b0000-0000-7000-8000-000000000280", "fake.theirs",
+                                      centurion::engine::store::activity_effect::pure, worker_id(50));
+
+  auto const done = centurion::engine::activity::execution_result{
+      .status_        = centurion::engine::activity::execution_status::succeeded,
+      .result_json_   = "{}",
+      .error_class_   = {},
+      .error_message_ = {},
+      .error_json_    = std::nullopt,
+      .retry_after_   = std::nullopt,
+  };
+  centurion::engine::activity::activity_registry my_registry;
+  register_fake(my_registry, "fake.mine", centurion::engine::store::activity_effect::pure, std::chrono::milliseconds(0), done);
+  centurion::engine::activity::activity_registry their_registry;
+  register_fake(their_registry, "fake.theirs", centurion::engine::store::activity_effect::pure, std::chrono::milliseconds(0),
+                done);
+  centurion::engine::async::manual_executor executor;
+  deterministic_ids                         my_ids(340);
+  deterministic_ids                         their_ids(360);
+  auto                                      me   = make_worker(activities, my_registry, executor, my_ids);
+  auto                                      them = make_worker(activities, their_registry, executor, their_ids);
+  centurion::engine::async::task_scope      scope(executor);
+
+  // Each worker claims exactly once, and only its own type, whichever was scheduled first.
+  CHECK(me.dispatch_one(scope).value());
+  CHECK_FALSE(me.dispatch_one(scope).value());
+  CHECK(them.dispatch_one(scope).value());
+  executor.run_until_idle();
+  for (auto const& id : {mine.id_, theirs.id_}) {
+    auto finished = activities.find(id);
+    REQUIRE(finished.has_value());
+    REQUIRE(finished->has_value());
+    CHECK((**finished).status_ == centurion::engine::store::activity_status::completed);
+  }
 }
 
 TEST_CASE("worker shutdown leaves an in-flight claim for durable lease recovery", "[activity][worker][cancellation]") {

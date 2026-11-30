@@ -530,6 +530,90 @@ ORDER BY contract.qualified_name, contract.recorded_at, contract.id
   return blocked;
 }
 
+auto activity_effect_name(activity_effect effect) noexcept -> std::string_view {
+  return effect_name(effect);
+}
+
+auto activity_repository::pending_activities(const std::vector<served_activity>& served,
+                                             const std::vector<std::string>&     resolvable_contract_ids,
+                                             std::optional<std::string_view>     run_id) const
+    -> std::expected<std::vector<pending_activity_group>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot inspect pending activities in a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  // The served test is claim_next's own, so "served" here means "a claim by this process could take it".
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT activity_type, effect_class, contract_id, served,
+       COUNT(*), COUNT(DISTINCT run_id), MIN(created_at)
+FROM (
+  SELECT activity_type, effect_class, contract_id, run_id, created_at,
+         (EXISTS (
+            SELECT 1 FROM json_each(?1) AS pair
+            WHERE json_extract(pair.value, '$[0]') = activities.activity_type
+              AND json_extract(pair.value, '$[1]') = activities.effect_class)
+          AND (contract_id IS NULL OR contract_id IN (SELECT value FROM json_each(?2)))) AS served
+  FROM activities
+  WHERE status IN ('pending', 'waiting_retry')
+    AND (?3 IS NULL OR run_id = ?3)
+)
+GROUP BY activity_type, effect_class, contract_id, served
+ORDER BY served, MIN(created_at), activity_type
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  const auto pairs     = served_array(served);
+  const auto contracts = contract_id_array(resolvable_contract_ids);
+  if (auto bound = bind_text(connection, query.get(), 1, pairs, "bind served activity types"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 2, contracts, "bind resolvable activity contracts"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto run_filter = run_id ? std::optional{std::string(*run_id)} : std::nullopt;
+  if (auto bound = bind_optional_text(connection, query.get(), 3, run_filter, "bind pending activity run"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  std::vector<pending_activity_group> groups;
+  while (true) {
+    const auto stepped = sqlite3_step(query.get());
+    if (stepped == SQLITE_DONE) {
+      break;
+    }
+    if (stepped != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "select pending activity groups"));
+    }
+    auto type = required_text(query.get(), 0, "activities.activity_type");
+    if (!type) {
+      return std::unexpected(std::move(type.error()));
+    }
+    auto effect_text = required_text(query.get(), 1, "activities.effect_class");
+    if (!effect_text) {
+      return std::unexpected(std::move(effect_text.error()));
+    }
+    auto effect = parse_effect(*effect_text);
+    if (!effect) {
+      return std::unexpected(std::move(effect.error()));
+    }
+    std::optional<std::string> contract;
+    if (sqlite3_column_type(query.get(), 2) != SQLITE_NULL) {
+      contract = std::string(reinterpret_cast<const char*>(sqlite3_column_text(query.get(), 2)));
+    }
+    groups.push_back(pending_activity_group{
+        .activity_type_     = std::move(*type),
+        .effect_            = *effect,
+        .contract_id_       = std::move(contract),
+        .served_            = sqlite3_column_int(query.get(), 3) != 0,
+        .activities_        = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 4)),
+        .runs_              = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 5)),
+        .oldest_created_at_ = from_milliseconds(sqlite3_column_int64(query.get(), 6)),
+    });
+  }
+  return groups;
+}
+
 auto activity_repository::claim_next(const claim_activity_request& request)
     -> std::expected<std::optional<activity_claim>, error> {
   if (!_database->is_open()) {
@@ -554,13 +638,14 @@ SELECT id, run_id, command_key, activity_type, effect_class, idempotency_key,
 FROM activities
 WHERE status = 'pending'
 AND (timeout_at IS NULL OR timeout_at > ?1)
--- A pinned contract is claimable only by a worker that can resolve it exactly.
--- Anything else stays untouched and undispatched instead of failing an old run.
-AND (
-  contract_id IS NULL
-  OR ?2 IS NULL
-  OR contract_id IN (SELECT value FROM json_each(?2))
+-- Only what this worker serves (ADR-0010): a registered type and effect class, and, for a pinned
+-- activity, a contract it resolves exactly. Anything else stays pending for a process that serves it.
+AND EXISTS (
+  SELECT 1 FROM json_each(?3) AS served
+  WHERE json_extract(served.value, '$[0]') = activities.activity_type
+    AND json_extract(served.value, '$[1]') = activities.effect_class
 )
+AND (contract_id IS NULL OR contract_id IN (SELECT value FROM json_each(?2)))
 AND EXISTS (
   SELECT 1 FROM workflow_runs
   WHERE workflow_runs.id = activities.run_id
@@ -578,10 +663,13 @@ LIMIT 1
     rollback(connection);
     return std::unexpected(sqlite_error(connection, "bind activity claim time"));
   }
-  const auto resolvable_filter =
-      request.resolvable_contracts_ ? std::optional{contract_id_array(*request.resolvable_contracts_)} : std::nullopt;
-  if (auto bound = bind_optional_text(connection, select.get(), 2, resolvable_filter, "bind resolvable activity contracts");
-      !bound) {
+  const auto resolvable_filter = contract_id_array(request.resolvable_contracts_);
+  if (auto bound = bind_text(connection, select.get(), 2, resolvable_filter, "bind resolvable activity contracts"); !bound) {
+    rollback(connection);
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto served_filter = served_array(request.served_);
+  if (auto bound = bind_text(connection, select.get(), 3, served_filter, "bind served activity types"); !bound) {
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
   }

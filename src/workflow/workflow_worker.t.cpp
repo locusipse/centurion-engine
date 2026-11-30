@@ -12,6 +12,8 @@ import centurion.engine.store;
 import centurion.engine.workflow;
 import std;
 
+#include "../store/store_testing.hpp"
+
 #include "workflow_testing.hpp"
 
 using namespace centurion::engine::workflow::testing;
@@ -447,12 +449,12 @@ TEST_CASE("workflow command mismatch becomes nondeterministic without a new effe
                   .created_at_                 = workflow_time(4),
               })
               .has_value());
-  auto claim = activities.claim_next(centurion::engine::store::claim_activity_request{
-      .worker_id_        = "workflow-replay-test",
-      .attempt_id_       = "019d0000-0000-7000-8000-000000000033",
-      .now_              = workflow_time(5),
-      .lease_expires_at_ = workflow_time(100),
-  });
+  auto claim = activities.claim_next(
+      centurion::engine::store::claim_activity_request{.worker_id_        = "workflow-replay-test",
+                                                       .attempt_id_       = "019d0000-0000-7000-8000-000000000033",
+                                                       .now_              = workflow_time(5),
+                                                       .lease_expires_at_ = workflow_time(100),
+                                                       .served_ = centurion::engine::store::testing::every_effect("fake.echo")});
   REQUIRE(claim.has_value());
   REQUIRE(claim->has_value());
   REQUIRE(activities
