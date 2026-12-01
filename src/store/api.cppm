@@ -622,11 +622,24 @@ export struct activity_attempt_resource_reservation {
   std::string status_;                    /**< `reserved`, `settled`, or `uncertain`. */
 };
 
+/** @brief Why a claimed attempt may not run: its root run's budget can no longer admit it (ADR-0012). */
+export struct budget_refusal {
+  std::string code_; /**< `resource_exhausted`, or `run_deadline_exceeded` once the run's deadline has passed. */
+  std::string
+      ceiling_; /**< The ceiling reached: `attempt_ceiling`, `input_bytes`, `result_bytes`, `evidence_bytes` or `run_deadline`. */
+  std::uint64_t limit_{}; /**< Its value; for `run_deadline`, the deadline in Unix milliseconds. */
+};
+
 /** @brief Activity and attempt atomically created by one successful claim. */
 export struct activity_claim {
   activity                                             activity_;    /**< Claimed logical activity projection. */
   activity_attempt                                     attempt_;     /**< New concrete attempt record. */
   std::optional<activity_attempt_resource_reservation> reservation_; /**< Durable reservation, when the root is budgeted. */
+  /**
+   * Set when the budget can never admit this attempt: the attempt holds no reservation, and its worker must fail it
+   * with this refusal instead of running it.
+   */
+  std::optional<budget_refusal> refusal_{};
 };
 
 /** @brief Authoritative bounded settlement of an uncertain concrete attempt. */

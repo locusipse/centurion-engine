@@ -239,6 +239,7 @@ struct activity_worker::execution_state {
   std::optional<activity_registration> registration_;
   std::string                          refusal_class_;
   std::string                          refusal_message_;
+  std::string                          refusal_json_; // the failure's error JSON, when the refusal names more than its class
   std::stop_source                     heartbeat_stop_;
   std::stop_source                     control_stop_;
   std::shared_ptr<std::atomic_size_t>  active_;
@@ -344,11 +345,23 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
       refusal_message = std::move(*resolved);
     }
   }
+  // The run's budget can't admit this attempt (ADR-0012): fail it without running it, naming the ceiling.
+  std::string refusal_json;
+  if (auto const& budget = (**claimed).refusal_) {
+    registration.reset();
+    refusal_class   = budget->code_;
+    refusal_message = budget->ceiling_ == "run_deadline"
+                          ? std::string("the run's deadline has passed")
+                          : std::format("the run's {} of {} is used up", budget->ceiling_, budget->limit_);
+    refusal_json    = std::format(R"json({{"ceiling":"{}","code":"{}","limit":{},"message":"{}","retryable":false}})json",
+                                  budget->ceiling_, budget->code_, budget->limit_, refusal_message);
+  }
   auto state = std::make_shared<execution_state>(execution_state{
       .claim_           = std::move(**claimed),
       .registration_    = std::move(registration),
       .refusal_class_   = std::move(refusal_class),
       .refusal_message_ = std::move(refusal_message),
+      .refusal_json_    = std::move(refusal_json),
       .heartbeat_stop_  = {},
       .control_stop_    = {},
       .active_          = _runtime->active_,
@@ -395,6 +408,9 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
     result = state->refusal_class_.empty()
                  ? internal_failure("unregistered_activity", "activity type is not registered with its durable effect contract")
                  : internal_failure(state->refusal_class_, state->refusal_message_);
+    if (!state->refusal_json_.empty()) {
+      result.error_json_ = state->refusal_json_;
+    }
   } else {
     const auto dispatch_time = _clock();
     auto       dispatched    = _repository->record_dispatch(store::activity_dispatch{
