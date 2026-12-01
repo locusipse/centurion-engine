@@ -658,4 +658,8 @@ auto runtime::default_engine_version() const -> std::string {
   return _state->default_engine_version;
 }
 
+auto runtime::budget() const noexcept -> run_budget const& {
+  return _state->options.budget_;
+}
+
 } // namespace centurion::engine::runtime

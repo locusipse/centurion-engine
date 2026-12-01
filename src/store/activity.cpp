@@ -863,26 +863,87 @@ WHERE activity.id = ?2
     rollback(connection);
     return std::unexpected(std::move(failure));
   }
+  // The budget refused a reservation. A refusal that waiting can fix (another attempt holds a slot or the bytes)
+  // claims nothing now. One that waiting can't fix (the deadline has passed, the attempts are used up, or the bytes
+  // are spent with nothing outstanding) claims the activity without a reservation and carries the refusal, so the
+  // worker fails it and the run sees why (ADR-0012), instead of the claim failing and the run stalling.
+  std::optional<budget_refusal> refusal;
   if (sqlite3_changes(connection) == 0) {
-    statement budget_kind;
-    if (auto prepared = budget_kind.prepare(connection, R"sql(
-SELECT budget.legacy_unbounded
+    statement classify;
+    if (auto prepared = classify.prepare(connection, R"sql(
+SELECT budget.legacy_unbounded,
+       budget.run_deadline_at > ?2,
+       budget.settled_attempts + outstanding.attempts < budget.attempt_ceiling,
+       outstanding.attempts,
+       budget.input_bytes_used + outstanding.input_bytes + length(CAST(activity.input_json AS BLOB))
+         <= budget.input_bytes_ceiling,
+       budget.result_bytes_used + outstanding.result_bytes
+         + coalesce(?3, budget.result_bytes_ceiling / budget.activity_concurrency_ceiling) <= budget.result_bytes_ceiling,
+       budget.evidence_bytes_used + outstanding.evidence_bytes
+         + coalesce(?4, budget.evidence_bytes_ceiling / budget.activity_concurrency_ceiling) <= budget.evidence_bytes_ceiling,
+       budget.attempt_ceiling, budget.input_bytes_ceiling, budget.result_bytes_ceiling, budget.evidence_bytes_ceiling,
+       budget.run_deadline_at,
+       coalesce(?3, budget.result_bytes_ceiling / budget.activity_concurrency_ceiling) > 0
+         AND coalesce(?4, budget.evidence_bytes_ceiling / budget.activity_concurrency_ceiling) > 0
 FROM activities AS activity
 INNER JOIN workflow_runs AS run ON run.id = activity.run_id
 INNER JOIN run_resource_budgets AS budget ON budget.run_id = run.root_run_id
+CROSS JOIN (
+  SELECT count(*) AS attempts, coalesce(sum(input_bytes_reserved), 0) AS input_bytes,
+         coalesce(sum(result_bytes_reserved), 0) AS result_bytes,
+         coalesce(sum(evidence_bytes_reserved), 0) AS evidence_bytes
+  FROM activity_attempt_resource_reservations AS reservation
+  WHERE reservation.status <> 'settled'
+    AND reservation.run_id = (SELECT root.root_run_id FROM activities AS owned
+                              INNER JOIN workflow_runs AS root ON root.id = owned.run_id WHERE owned.id = ?1)
+) AS outstanding
 WHERE activity.id = ?1
 )sql");
         !prepared) {
       rollback(connection);
       return std::unexpected(std::move(prepared.error()));
     }
-    if (auto bound = bind_text(connection, budget_kind.get(), 1, candidate->id_, "bind claimed resource budget"); !bound) {
+    if (auto bound = bind_text(connection, classify.get(), 1, candidate->id_, "bind claimed resource budget"); !bound) {
       rollback(connection);
       return std::unexpected(std::move(bound.error()));
     }
-    if (sqlite3_step(budget_kind.get()) != SQLITE_ROW || sqlite3_column_int(budget_kind.get(), 0) == 0) {
+    if (sqlite3_bind_int64(classify.get(), 2, to_milliseconds(request.now_)) != SQLITE_OK) {
       rollback(connection);
-      return std::unexpected(error(error_code::conflict, "shared run resource budget is exhausted"));
+      return std::unexpected(sqlite_error(connection, "bind claimed resource budget time"));
+    }
+    for (auto const& [index, value] :
+         {std::pair{3, request.result_bytes_reservation_}, std::pair{4, request.evidence_bytes_reservation_}}) {
+      auto const bound = value ? sqlite3_bind_int64(classify.get(), index, static_cast<sqlite3_int64>(*value))
+                               : sqlite3_bind_null(classify.get(), index);
+      if (bound != SQLITE_OK) {
+        rollback(connection);
+        return std::unexpected(sqlite_error(connection, "bind claimed resource reservation"));
+      }
+    }
+    if (sqlite3_step(classify.get()) != SQLITE_ROW) {
+      rollback(connection);
+      return std::unexpected(error(error_code::sqlite, "a claimed activity's run has no resource budget"));
+    }
+    auto const column = [&classify](int index) { return sqlite3_column_int64(classify.get(), index); };
+    if (column(0) == 0) {
+      auto const limit       = [&column](int index) { return static_cast<std::uint64_t>(column(index)); };
+      auto const outstanding = column(3);
+      if (column(1) == 0) {
+        refusal = budget_refusal{.code_ = "run_deadline_exceeded", .ceiling_ = "run_deadline", .limit_ = limit(11)};
+      } else if (column(2) == 0) {
+        refusal = budget_refusal{.code_ = "resource_exhausted", .ceiling_ = "attempt_ceiling", .limit_ = limit(7)};
+      } else if (outstanding > 0 || column(12) == 0) {
+        // A slot or bytes held by an attempt still running: try again once it settles. Or this worker's share per
+        // attempt is zero: a worker that reserves some may claim it.
+        rollback(connection);
+        return std::optional<activity_claim>{};
+      } else if (column(4) == 0) {
+        refusal = budget_refusal{.code_ = "resource_exhausted", .ceiling_ = "input_bytes", .limit_ = limit(8)};
+      } else if (column(5) == 0) {
+        refusal = budget_refusal{.code_ = "resource_exhausted", .ceiling_ = "result_bytes", .limit_ = limit(9)};
+      } else {
+        refusal = budget_refusal{.code_ = "resource_exhausted", .ceiling_ = "evidence_bytes", .limit_ = limit(10)};
+      }
     }
   }
   if (auto committed = execute_sql(connection, "COMMIT", "commit activity claim"); !committed) {
@@ -904,8 +965,10 @@ WHERE activity.id = ?1
   auto reservation = resource_reservation(request.attempt_id_);
   if (!reservation)
     return std::unexpected(std::move(reservation.error()));
-  return std::optional<activity_claim>{activity_claim{
-      .activity_ = std::move(**claimed), .attempt_ = std::move(records->back()), .reservation_ = std::move(*reservation)}};
+  return std::optional<activity_claim>{activity_claim{.activity_    = std::move(**claimed),
+                                                      .attempt_     = std::move(records->back()),
+                                                      .reservation_ = std::move(*reservation),
+                                                      .refusal_     = std::move(refusal)}};
 }
 
 auto activity_repository::heartbeat(const activity_heartbeat& request) -> std::expected<activity, error> {

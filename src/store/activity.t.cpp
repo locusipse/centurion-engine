@@ -431,9 +431,10 @@ TEST_CASE("dispatched cancellation retains and fences uncertain resource settlem
               .schedule(schedule_request(*resumed, "01990000-0000-7000-8000-000000000d25", "01990000-0000-7000-8000-000000000d26",
                                          "budget-two", centurion::engine::store::activity_effect::idempotent, 'e', 41))
               .has_value());
+  // The uncertain reservation still holds capacity: nothing is claimed until it settles (ADR-0012).
   auto blocked = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000d27", "worker-blocked", 42, 60));
-  REQUIRE_FALSE(blocked.has_value());
-  CHECK(blocked.error().code() == centurion::engine::store::error_code::conflict);
+  REQUIRE(blocked.has_value());
+  CHECK_FALSE(blocked->has_value());
 
   const auto reconciliation = centurion::engine::store::reconcile_activity_resource_request{
       .attempt_id_               = attempt_id,
@@ -518,8 +519,9 @@ TEST_CASE("root descendants reserve UTF-8 bytes and settle aggregate capacity", 
       .result_bytes_reservation_   = 40U,
       .evidence_bytes_reservation_ = 40U,
       .served_                     = centurion::engine::store::testing::every_effect("fake.activity")});
-  REQUIRE_FALSE(aggregate_blocked.has_value());
-  CHECK(aggregate_blocked.error().code() == error_code::conflict);
+  // The first attempt's reservation holds the bytes: nothing is claimed until it settles (ADR-0012).
+  REQUIRE(aggregate_blocked.has_value());
+  CHECK_FALSE(aggregate_blocked->has_value());
 
   auto completion           = complete_request(**first_claim, "01990000-0000-7000-8000-000000000f27", 40);
   completion.evidence_json_ = "{}";
@@ -616,8 +618,9 @@ TEST_CASE("resource claims reject zero fallback capacity and retain the activity
                                          .now_              = activity_time(20),
                                          .lease_expires_at_ = activity_time(60),
                                          .served_           = centurion::engine::store::testing::every_effect("fake.activity")});
-  REQUIRE_FALSE(fallback.has_value());
-  CHECK(fallback.error().code() == error_code::conflict);
+  // A zero share per attempt claims nothing, so a worker that reserves some may (ADR-0012).
+  REQUIRE(fallback.has_value());
+  CHECK_FALSE(fallback->has_value());
 
   auto explicit_zero = activities.claim_next({.worker_id_                  = "worker-explicit-zero",
                                               .attempt_id_                 = "01990000-0000-7000-8000-000000000e47",
@@ -626,8 +629,8 @@ TEST_CASE("resource claims reject zero fallback capacity and retain the activity
                                               .result_bytes_reservation_   = 0U,
                                               .evidence_bytes_reservation_ = 0U,
                                               .served_ = centurion::engine::store::testing::every_effect("fake.activity")});
-  REQUIRE_FALSE(explicit_zero.has_value());
-  CHECK(explicit_zero.error().code() == error_code::conflict);
+  REQUIRE(explicit_zero.has_value());
+  CHECK_FALSE(explicit_zero->has_value());
   auto pending = activities.find(scheduled->id_);
   REQUIRE(pending.has_value());
   REQUIRE(pending->has_value());

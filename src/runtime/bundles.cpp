@@ -191,6 +191,47 @@ auto started_payload(store::workflow_definition const& definition, std::string_v
 
 } // namespace
 
+auto resolve_budget(run_budget const& profile, run_budget const& invocation) -> std::expected<store::admission_budget, error> {
+  constexpr auto gib      = std::uint64_t{1} << 30U;
+  constexpr auto counts   = std::uint64_t{65536};
+  constexpr auto one_day  = std::uint64_t{24} * 60 * 60 * 1000;
+  auto           resolved = store::admission_budget{};
+  auto const     pick     = [&](store::admission_value& into, std::optional<std::uint64_t> from_profile,
+                                std::optional<std::uint64_t> from_invocation, std::string_view name,
+                                std::uint64_t most) -> std::optional<std::string> {
+    if (from_invocation) {
+      into = {.amount_ = *from_invocation, .source_ = store::admission_source::invocation};
+    } else if (from_profile) {
+      into = {.amount_ = *from_profile, .source_ = store::admission_source::profile};
+    }
+    if (into.amount_ < 1 || into.amount_ > most) {
+      return std::format("run budget {} is {}; it must be between 1 and {}", name, into.amount_, most);
+    }
+    return std::nullopt;
+  };
+  auto const millis = [](std::optional<std::chrono::milliseconds> value) -> std::optional<std::uint64_t> {
+    if (!value) {
+      return std::nullopt;
+    }
+    return value->count() < 0 ? std::uint64_t{0} : static_cast<std::uint64_t>(value->count());
+  };
+  for (auto const& refused : {
+           pick(resolved.input_bytes_, profile.input_bytes_, invocation.input_bytes_, "input_bytes", gib),
+           pick(resolved.result_bytes_, profile.result_bytes_, invocation.result_bytes_, "result_bytes", gib),
+           pick(resolved.evidence_bytes_, profile.evidence_bytes_, invocation.evidence_bytes_, "evidence_bytes", gib),
+           pick(resolved.activity_concurrency_, profile.activity_concurrency_, invocation.activity_concurrency_,
+                "activity_concurrency", counts),
+           pick(resolved.attempt_ceiling_, profile.attempt_ceiling_, invocation.attempt_ceiling_, "attempt_ceiling", counts),
+           pick(resolved.run_deadline_ms_, millis(profile.run_deadline_), millis(invocation.run_deadline_), "run_deadline_ms",
+                one_day),
+       }) {
+    if (refused) {
+      return invalid(*refused);
+    }
+  }
+  return resolved;
+}
+
 // ---------------------------------------------------------------------------
 // manifests and installation
 
@@ -463,7 +504,11 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
   if (auto rejected = check_input(*contract, input->root())) {
     return refuse("invalid_argument", std::move(*rejected));
   }
-  auto const [policy, budget] = store::default_admission_snapshots();
+  auto admitted = resolve_budget(host.budget(), request.budget_);
+  if (!admitted) {
+    return std::unexpected(std::move(admitted.error()));
+  }
+  auto const [policy, budget] = store::admission_snapshots(*admitted);
   if (auto const ceiling = input_byte_ceiling(budget); ceiling && canonical_input->size() > *ceiling) {
     return refuse("resource_exhausted", "input exceeds the admitted input byte ceiling");
   }
@@ -560,6 +605,12 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
     return std::unexpected(error(error_code::store, "the script's definition cannot be read back"));
   }
 
+  auto admitted = resolve_budget(host.budget(), request.budget_);
+  if (!admitted) {
+    return std::unexpected(std::move(admitted.error()));
+  }
+  auto const [policy, budget] = store::admission_snapshots(*admitted);
+
   // The run and its owner commit together: both operations join this transaction (ADR-0004).
   auto const                        run_id = host.new_identifier();
   store::sqlite::writer_transaction transaction(host.database().native_handle());
@@ -575,8 +626,8 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
                               .history_generation_    = 0,
                               .parent_command_key_    = std::nullopt,
                               .input_json_            = *canonical_input,
-                              .policy_snapshot_json_  = "{}",
-                              .budget_snapshot_json_  = "{}",
+                              .policy_snapshot_json_  = policy,
+                              .budget_snapshot_json_  = budget,
                               .auto_resume_           = request.auto_resume_,
                               .event_id_              = host.new_identifier(),
                               .correlation_id_        = run_id,

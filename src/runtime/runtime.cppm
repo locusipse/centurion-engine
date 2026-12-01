@@ -67,6 +67,28 @@ export auto recover_workflows(store::workflow_repository& workflows, const std::
                               const std::function<store::timestamp()>& now) -> std::expected<recovery_summary, store::error>;
 
 // ---------------------------------------------------------------------------
+// run budgets (ADR-0012)
+
+/// A root run's resource budget. Each value left unset keeps the engine's compiled default (16 attempts, 4 live,
+/// 1 MiB of each byte class, 30 minutes). Bounds: bytes 1 to 1 GiB, counts 1 to 65,536, deadline 1 ms to 24 h.
+export struct run_budget {
+  std::optional<std::uint64_t>             input_bytes_{};          ///< Canonical activity input bytes.
+  std::optional<std::uint64_t>             result_bytes_{};         ///< Canonical activity result bytes.
+  std::optional<std::uint64_t>             evidence_bytes_{};       ///< Canonical effect-evidence bytes.
+  std::optional<std::uint64_t>             activity_concurrency_{}; ///< Live activity attempts.
+  std::optional<std::uint64_t>             attempt_ceiling_{};      ///< Activity attempts admitted over the run's life.
+  std::optional<std::chrono::milliseconds> run_deadline_{};         ///< How long after creation attempts are admitted.
+};
+
+/// Resolves a run's budget: each value from @p invocation, else @p profile, else the compiled default, with its
+/// provenance.
+/// @param profile The runtime's default for the runs it starts.
+/// @param invocation The start request's own.
+/// @return The budget, or `invalid` naming the first value outside its bounds.
+export auto resolve_budget(run_budget const& profile, run_budget const& invocation)
+    -> std::expected<store::admission_budget, error>;
+
+// ---------------------------------------------------------------------------
 // the runtime
 
 /// How a runtime is composed.
@@ -77,6 +99,7 @@ export struct runtime_options {
   std::string                          worker_id_{"centurion-workflow"};              ///< Lease owner name.
   std::chrono::milliseconds            lease_duration_{std::chrono::seconds{30}};     ///< Activity lease length.
   std::chrono::milliseconds            heartbeat_interval_{std::chrono::seconds{10}}; ///< Lease renewal delay.
+  run_budget                           budget_{}; ///< The budget of the root runs it starts, where a start sets none.
 };
 
 /// Whether a run has stopped needing the engine: it is terminal, or waits on something outside it
@@ -201,6 +224,9 @@ public:
   /// Returns the newest Lua host surface this runtime serves, for new scripts.
   /// @return An engine version such as `lua-5.5-v2`.
   [[nodiscard]] auto default_engine_version() const -> std::string;
+  /// Returns the budget this runtime gives the root runs it starts (`runtime_options::budget_`).
+  /// @return The profile budget.
+  [[nodiscard]] auto budget() const noexcept -> run_budget const&;
 };
 
 // ---------------------------------------------------------------------------
@@ -259,6 +285,7 @@ export struct bundle_start {
   std::string                  principal_{};       ///< Who starts it; must be authorized by the bundle.
   std::string                  request_key_{};     ///< Idempotency key within the principal.
   bool                         auto_resume_{true}; ///< Resume automatically after a restart.
+  run_budget                   budget_{};          ///< This run's budget, over the runtime's.
 };
 
 /// Starts a bundle run with Centurion's admission rules on engine types: an unknown, unauthorized or
@@ -278,6 +305,7 @@ export struct script_start {
   std::string input_json_{"{}"};  ///< Input JSON.
   std::string principal_{};       ///< Owner of the run, so it can be controlled.
   bool        auto_resume_{true}; ///< Resume automatically after a restart.
+  run_budget  budget_{};          ///< This run's budget, over the runtime's.
 };
 
 /// Evaluates a script once against an empty history, storing nothing: what the first evaluation of a
