@@ -28,6 +28,35 @@ export [[nodiscard]] auto engine_migrations() -> std::expected<migrator, error>;
 /// @return The policy snapshot and the budget snapshot.
 export [[nodiscard]] auto default_admission_snapshots() -> std::pair<std::string_view, std::string_view>;
 
+/// Where one admission value came from, recorded as its provenance in the run's policy snapshot (ADR-0012).
+export enum class admission_source : std::uint8_t {
+  defaults,   ///< The engine's compiled default.
+  profile,    ///< The runtime's own default for the runs it starts.
+  invocation, ///< The request that started the run.
+};
+
+/// One budget value and where it came from.
+export struct admission_value {
+  std::uint64_t    amount_{};                           ///< The value: bytes, a count, or milliseconds.
+  admission_source source_{admission_source::defaults}; ///< Its provenance.
+};
+
+/// A root run's resource budget, value by value. The defaults are the engine's compiled ones.
+export struct admission_budget {
+  admission_value input_bytes_{.amount_ = 1048576};         ///< Canonical input bytes, 1 to 1 GiB.
+  admission_value result_bytes_{.amount_ = 1048576};        ///< Canonical result bytes, 1 to 1 GiB.
+  admission_value evidence_bytes_{.amount_ = 1048576};      ///< Canonical evidence bytes, 1 to 1 GiB.
+  admission_value activity_concurrency_{.amount_ = 4};      ///< Live attempts, 1 to 65,536.
+  admission_value attempt_ceiling_{.amount_ = 16};          ///< Admitted attempts, 1 to 65,536.
+  admission_value run_deadline_ms_{.amount_ = 30 * 60'000}; ///< Admission deadline after creation, 1 ms to 24 h.
+};
+
+/// Builds the canonical policy and budget snapshots for a root run with @p budget, with the fingerprint and
+/// provenance the store validates. The policy's own times are the compiled defaults.
+/// @param budget The budget.
+/// @return The policy snapshot and the budget snapshot; a value outside its bounds is refused by `create_run`.
+export [[nodiscard]] auto admission_snapshots(admission_budget const& budget) -> std::pair<std::string, std::string>;
+
 /// Applies every pending engine migration to @p target.
 /// @param target The open database.
 /// @return How many migrations were applied, or an error.

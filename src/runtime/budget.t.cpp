@@ -64,13 +64,15 @@ struct outcome {
   std::string                     stop_error_;
 };
 
-auto run_script(rt::runtime_options options, rt::script_start start) -> outcome {
+auto run_script(rt::runtime_options options, rt::script_start start,
+                std::chrono::milliseconds pause = std::chrono::milliseconds{0}) -> outcome {
   auto executor       = centurion::engine::async::thread_executor{};
   options.extensions_ = echo_registry(executor);
   auto host           = rt::runtime::open(std::move(options));
   REQUIRE(host.has_value());
   auto const run = rt::start_script_run(*host, start);
   REQUIRE(run.has_value());
+  std::this_thread::sleep_for(pause); // the run's deadline counts from its creation
   REQUIRE(host->start().has_value());
   auto const settled      = host->run_until_settled(run->id_, std::chrono::seconds{20});
   auto const stopped      = host->stop();
@@ -104,4 +106,71 @@ TEST_CASE("a run that exhausts its attempt budget fails with resource_exhausted 
   CHECK(result.run_->status_ == st::run_status::failed);
   CHECK(result.run_->error_json_.value_or("").contains(R"("code":"resource_exhausted")"));
   CHECK(result.run_->error_json_.value_or("").contains(R"("ceiling":"attempt_ceiling")"));
+}
+
+TEST_CASE("the compiled default budget's snapshots are the ones the store builds", "[runtime][budget]") {
+  auto const [policy, budget] = st::admission_snapshots(st::admission_budget{});
+  CHECK(policy == st::default_admission_snapshots().first);
+  CHECK(budget == st::default_admission_snapshots().second);
+}
+
+TEST_CASE("a run's budget comes from its start, else the runtime's profile, else the defaults, within bounds",
+          "[runtime][budget]") {
+  auto const resolved = rt::resolve_budget(rt::run_budget{.attempt_ceiling_ = 200, .run_deadline_ = std::chrono::hours{2}},
+                                           rt::run_budget{.result_bytes_ = 8U << 20U, .attempt_ceiling_ = 300});
+  REQUIRE(resolved.has_value());
+  CHECK(resolved->attempt_ceiling_.amount_ == 300U);
+  CHECK(resolved->attempt_ceiling_.source_ == st::admission_source::invocation);
+  CHECK(resolved->run_deadline_ms_.amount_ == 7'200'000U);
+  CHECK(resolved->run_deadline_ms_.source_ == st::admission_source::profile);
+  CHECK(resolved->result_bytes_.amount_ == 8U << 20U);
+  CHECK(resolved->input_bytes_.amount_ == 1U << 20U);
+  CHECK(resolved->input_bytes_.source_ == st::admission_source::defaults);
+
+  for (auto const& wrong :
+       {rt::run_budget{.attempt_ceiling_ = 0}, rt::run_budget{.attempt_ceiling_ = 70'000},
+        rt::run_budget{.input_bytes_ = (1ULL << 30U) + 1}, rt::run_budget{.run_deadline_ = std::chrono::hours{25}}}) {
+    auto const refused = rt::resolve_budget({}, wrong);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == rt::error_code::invalid);
+  }
+  auto start    = script(1);
+  start.budget_ = rt::run_budget{.attempt_ceiling_ = 0};
+  auto host     = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = ":memory:"}});
+  REQUIRE(host.has_value());
+  auto const refused = rt::start_script_run(*host, start);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().message().contains("attempt_ceiling is 0"));
+}
+
+TEST_CASE("a budget given at start lets a long run finish, and the run records where it came from", "[runtime][budget]") {
+  auto start        = script(17);
+  start.budget_     = rt::run_budget{.attempt_ceiling_ = 40};
+  auto const result = run_script(rt::runtime_options{.database_ = {.path_ = ":memory:"}}, start);
+  CHECK(result.stopped_cleanly_);
+  REQUIRE(result.run_.has_value());
+  CHECK(result.run_->status_ == st::run_status::completed);
+  CHECK(result.run_->budget_snapshot_json_.contains(R"("attempt_ceiling":40)"));
+  CHECK(result.run_->policy_snapshot_json_.contains(R"("attempt_ceiling":"invocation")"));
+  CHECK(result.run_->policy_snapshot_json_.contains(R"("run_deadline":"defaults")"));
+}
+
+TEST_CASE("a runtime's profile budget applies to the runs it starts", "[runtime][budget]") {
+  auto options      = rt::runtime_options{.database_ = {.path_ = ":memory:"}};
+  options.budget_   = rt::run_budget{.attempt_ceiling_ = 40, .run_deadline_ = std::chrono::hours{3}};
+  auto const result = run_script(std::move(options), script(17));
+  REQUIRE(result.run_.has_value());
+  CHECK(result.run_->status_ == st::run_status::completed);
+  CHECK(result.run_->policy_snapshot_json_.contains(R"("attempt_ceiling":"profile")"));
+  CHECK(result.run_->budget_snapshot_json_.contains(R"("run_deadline_ms":10800000)"));
+}
+
+TEST_CASE("a run past its deadline fails with run_deadline_exceeded", "[runtime][budget]") {
+  auto start        = script(1);
+  start.budget_     = rt::run_budget{.run_deadline_ = std::chrono::milliseconds{1}};
+  auto const result = run_script(rt::runtime_options{.database_ = {.path_ = ":memory:"}}, start, std::chrono::milliseconds{20});
+  CHECK(result.stopped_cleanly_);
+  REQUIRE(result.run_.has_value());
+  CHECK(result.run_->status_ == st::run_status::failed);
+  CHECK(result.run_->error_json_.value_or("").contains(R"("code":"run_deadline_exceeded")"));
 }
