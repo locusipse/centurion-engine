@@ -23,7 +23,7 @@ empty `version` module. No engine code has moved yet. See
   replaying and exporting history.
 - **Extensible.** A consumer links the engine and its command-line library,
   registers its own activities, writes its own command handlers, ships its
-  own Lua bundles, and builds its own binary. [herdr-prompter](https://github.com/rdrsss/herdr-prompter)
+  own Lua bundles, and builds its own binary. [planar-impulsor](https://github.com/rdrsss/planar-impulsor)
   is the first consumer.
 
 ## What it is not

@@ -157,7 +157,7 @@ the families it wants.
 
 ### Building another binary
 
-A consumer such as herdr-prompter builds its own binary the same way. It
+A consumer such as planar-impulsor builds its own binary the same way. It
 uses `centurion.engine.cli` for parsing and `centurion.engine.runtime` for
 the engine, writes its own handlers, and supplies its activities through
 `runtime_options::extensions_`, which turns on the contract-resolving host
@@ -171,7 +171,7 @@ auto main(int argc, char** argv) -> int {
   namespace cli = centurion::engine::cli;
   namespace rt  = centurion::engine::runtime;
   auto options        = rt::runtime_options{.extensions_ = make_extensions()};
-  cli::application app("herdr-prompter", "Prompt agents through durable workflows");
+  cli::application app("impulsor", "Scripted live chats with coding agents");
   app.add_global({.name_ = "database", .help_ = "SQLite database file", .default_ = "herdr.db"});
   app.add(cli::command{
       .path_    = {"prompt", "send"},
