@@ -1,6 +1,6 @@
 # ADR 0012 — Consumers set a run's resource budget
 
-**Status** · Proposed
+**Status** · Accepted
 
 ## Context
 
