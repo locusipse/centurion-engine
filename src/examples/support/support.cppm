@@ -110,4 +110,49 @@ public:
   [[nodiscard]] auto path() const noexcept -> std::filesystem::path const&;
 };
 
+/// Ends the process at once, without unwinding or flushing, when the environment variable
+/// `EXAMPLE_CRASH_AT` equals @p point: a stand-in for a crash or `kill -9` at that point. What was
+/// committed to the database stays; nothing else does.
+/// @param point The point's name.
+export auto crash_point(std::string_view point) -> void;
+
+/// The exit status `crash_point` ends the process with.
+export inline constexpr int crash_status = 75;
+
+/// A database connection of an activity's own, for publishing and reading effect evidence. The runtime's
+/// repositories belong to the scheduler's thread while it runs (ADR-0013); an activity runs on another
+/// thread, so it opens its own. Not movable: the repository refers to the connection.
+export class evidence_connection {
+  store::database            _database;
+  store::activity_repository _activities;
+
+  explicit evidence_connection(store::database database);
+
+public:
+  evidence_connection(evidence_connection const&)                    = delete;
+  auto operator=(evidence_connection const&) -> evidence_connection& = delete;
+
+  /// Opens a connection to @p path.
+  /// @param path The runtime's database file.
+  /// @return The connection, or the store's error.
+  [[nodiscard]] static auto open(std::filesystem::path const& path)
+      -> std::expected<std::unique_ptr<evidence_connection>, store::error>;
+
+  /// Returns the activity repository over this connection.
+  /// @return The repository.
+  [[nodiscard]] auto activities() noexcept -> store::activity_repository&;
+};
+
+/// Returns a new UUIDv7, for evidence records published from an activity.
+/// @return The identifier.
+export [[nodiscard]] auto new_identifier() -> std::string;
+
+/// Runs an example's binary as a separate process and waits for it, for tests that crash one.
+/// @param binary The binary.
+/// @param arguments Its arguments; each is quoted for the shell.
+/// @param crash_at The crash point to set in its environment, or none.
+/// @return Its exit status, or -1 if it didn't exit normally.
+export [[nodiscard]] auto run_process(std::filesystem::path const& binary, std::vector<std::string> const& arguments,
+                                      std::optional<std::string_view> crash_at = std::nullopt) -> int;
+
 } // namespace centurion::engine::example::support

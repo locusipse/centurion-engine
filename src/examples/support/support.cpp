@@ -2,6 +2,9 @@
 /// @brief The examples' shared helpers.
 module;
 
+#include <stdlib.h>
+#include <sys/wait.h>
+
 module centurion.engine.example.support;
 
 import std;
@@ -140,6 +143,54 @@ scratch_directory::~scratch_directory() {
 
 auto scratch_directory::path() const noexcept -> std::filesystem::path const& {
   return _path;
+}
+
+auto crash_point(std::string_view point) -> void {
+  if (auto const* configured = ::getenv("EXAMPLE_CRASH_AT"); configured != nullptr && point == configured) {
+    std::_Exit(crash_status);
+  }
+}
+
+evidence_connection::evidence_connection(store::database database) : _database(std::move(database)), _activities(_database) {
+}
+
+auto evidence_connection::open(std::filesystem::path const& path)
+    -> std::expected<std::unique_ptr<evidence_connection>, store::error> {
+  auto database = store::database::open(store::options{.path_ = path});
+  if (!database) {
+    return std::unexpected(database.error());
+  }
+  return std::unique_ptr<evidence_connection>(new evidence_connection(std::move(*database)));
+}
+
+auto evidence_connection::activities() noexcept -> store::activity_repository& {
+  return _activities;
+}
+
+auto new_identifier() -> std::string {
+  static auto source = crypto::uuid_v7_source{};
+  static auto mutex  = std::mutex{};
+  auto const  lock   = std::scoped_lock{mutex};
+  return source();
+}
+
+auto run_process(std::filesystem::path const& binary, std::vector<std::string> const& arguments,
+                 std::optional<std::string_view> crash_at) -> int {
+  auto const quote = [](std::string_view text) {
+    auto quoted = std::string{"'"};
+    for (auto const character : text) {
+      quoted += character == '\'' ? std::string{"'\\''"} : std::string(1, character);
+    }
+    return quoted + "'";
+  };
+  auto command = crash_at ? std::format("EXAMPLE_CRASH_AT={} ", quote(*crash_at)) : std::string{};
+  command += quote(binary.string());
+  for (auto const& argument : arguments) {
+    command += ' ' + quote(argument);
+  }
+  command += " >/dev/null 2>&1";
+  auto const status = std::system(command.c_str());
+  return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
 } // namespace centurion::engine::example::support
