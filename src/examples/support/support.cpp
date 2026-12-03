@@ -2,8 +2,15 @@
 /// @brief The examples' shared helpers.
 module;
 
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/wait.h>
+
+/// The process environment, passed on to spawned processes (POSIX declares it nowhere).
+extern char** environ;
 
 module centurion.engine.example.support;
 
@@ -174,6 +181,97 @@ auto new_identifier() -> std::string {
   return source();
 }
 
+namespace {
+
+// One control request, carrying the run's last event sequence as its optimistic cursor.
+auto control_once(runtime::runtime& caller, std::string_view principal, std::string_view run_id,
+                  store::run_control_operation operation) -> std::expected<store::workflow_run, store::error> {
+  auto run = caller.workflows().run(run_id);
+  if (!run) {
+    return std::unexpected(run.error());
+  }
+  if (!*run) {
+    return std::unexpected(store::error(store::error_code::not_found, std::format("workflow run {} does not exist", run_id)));
+  }
+  auto const name    = operation == store::run_control_operation::pause    ? "pause"
+                       : operation == store::run_control_operation::resume ? "resume"
+                                                                           : "cancel";
+  auto       control = caller.controls().control(store::run_control_request{
+      .operation_               = operation,
+      .lineage_ref_             = std::nullopt,
+      .run_id_                  = std::string(run_id),
+      .expected_event_sequence_ = (**run).last_event_sequence_,
+      .correlation_id_          = std::string(run_id),
+      .reason_                  = std::format("{} requested by {}", name, principal),
+      .requested_at_            = runtime::utc_now(),
+      .request_       = store::request_identity{.scope_            = std::string(principal),
+                                                .key_              = caller.new_identifier(),
+                                                .operation_digest_ = crypto::sha256_hex(std::format("{}\n{}\n", name, run_id))},
+      .event_factory_ = [&caller](std::string_view, std::string_view event_type, std::optional<std::string_view>,
+                                  std::uint64_t generation,
+                                  std::uint64_t) -> std::expected<store::run_control_event_values, store::error> {
+        return store::run_control_event_values{
+            .id_           = caller.new_identifier(),
+            .payload_json_ = std::format(R"json({{"schema_version":1,"control_generation":{},"event_type":"{}"}})json",
+                                         generation, event_type)};
+      },
+  });
+  if (!control) {
+    return std::unexpected(control.error());
+  }
+  return control->run_;
+}
+
+} // namespace
+
+auto control_run(runtime::runtime& caller, std::string_view principal, std::string_view run_id,
+                 store::run_control_operation operation) -> std::expected<store::workflow_run, store::error> {
+  // While the run moves, the scheduler can commit an event between our read of its sequence and our
+  // control: the store then refuses with `conflict`, and the caller reads again and retries.
+  auto controlled = control_once(caller, principal, run_id, operation);
+  for (auto retry = 0; retry < 20 && !controlled && controlled.error().code() == store::error_code::conflict; ++retry) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    controlled = control_once(caller, principal, run_id, operation);
+  }
+  return controlled;
+}
+
+auto pending_interactions(runtime::runtime& caller, std::string_view principal)
+    -> std::expected<std::vector<store::interaction_summary>, store::error> {
+  return caller.interactions().page(store::interaction_page_request{.principal_   = std::string(principal),
+                                                                    .lineage_ref_ = std::nullopt,
+                                                                    .status_      = store::interaction_status::pending,
+                                                                    .after_       = std::nullopt,
+                                                                    .limit_       = 100});
+}
+
+auto answer_interaction(runtime::runtime& caller, std::string_view principal, std::string_view interaction_id,
+                        std::string_view answer) -> std::expected<void, store::error> {
+  auto response = json::writer{}.value(answer).finish();
+  if (!response) {
+    return std::unexpected(store::error(store::error_code::invalid_data, std::string(response.error().message())));
+  }
+  auto const digest   = crypto::sha256_hex(*response);
+  auto       answered = caller.interactions().answer(store::interaction_answer_request{
+      .lineage_ref_           = std::nullopt,
+      .interaction_id_        = std::string(interaction_id),
+      .response_json_         = *response,
+      .response_sha256_       = digest,
+      .expected_run_sequence_ = std::nullopt,
+      .event_id_              = caller.new_identifier(),
+      .correlation_id_        = std::string(interaction_id),
+      .answered_at_           = runtime::utc_now(),
+      .request_ =
+          store::request_identity{.scope_            = std::string(principal),
+                                  .key_              = caller.new_identifier(),
+                                  .operation_digest_ = crypto::sha256_hex(std::format("answer\n{}\n{}", interaction_id, digest))},
+  });
+  if (!answered) {
+    return std::unexpected(answered.error());
+  }
+  return {};
+}
+
 auto run_process(std::filesystem::path const& binary, std::vector<std::string> const& arguments,
                  std::optional<std::string_view> crash_at) -> int {
   auto const quote = [](std::string_view text) {
@@ -190,6 +288,76 @@ auto run_process(std::filesystem::path const& binary, std::vector<std::string> c
   }
   command += " >/dev/null 2>&1";
   auto const status = std::system(command.c_str());
+  return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+namespace {
+
+auto shell_quote(std::string_view text) -> std::string {
+  auto quoted = std::string{"'"};
+  for (auto const character : text) {
+    quoted += character == '\'' ? std::string{"'\\''"} : std::string(1, character);
+  }
+  return quoted + "'";
+}
+
+} // namespace
+
+auto capture_process(std::filesystem::path const& binary, std::vector<std::string> const& arguments) -> process_output {
+  auto command = shell_quote(binary.string());
+  for (auto const& argument : arguments) {
+    command += ' ' + shell_quote(argument);
+  }
+  command += " 2>/dev/null";
+  auto* pipe = ::popen(command.c_str(), "r");
+  if (pipe == nullptr) {
+    return {};
+  }
+  auto output = process_output{};
+  auto buffer = std::array<char, 4096>{};
+  while (auto const read = std::fread(buffer.data(), 1, buffer.size(), pipe)) {
+    output.out_.append(buffer.data(), read);
+  }
+  auto const status = ::pclose(pipe);
+  output.status_    = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  return output;
+}
+
+background_process::background_process(std::filesystem::path const& binary, std::vector<std::string> const& arguments) {
+  auto argv = std::vector<std::string>{binary.string()};
+  argv.insert(argv.end(), arguments.begin(), arguments.end());
+  auto pointers = std::vector<char*>{};
+  for (auto& argument : argv) {
+    pointers.push_back(argument.data());
+  }
+  pointers.push_back(nullptr);
+  posix_spawn_file_actions_t actions;
+  ::posix_spawn_file_actions_init(&actions);
+  ::posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+  ::posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+  auto pid = ::pid_t{};
+  if (::posix_spawn(&pid, argv.front().c_str(), &actions, nullptr, pointers.data(), environ) == 0) {
+    _pid = pid;
+  }
+  ::posix_spawn_file_actions_destroy(&actions);
+}
+
+background_process::~background_process() {
+  (void)stop();
+}
+
+auto background_process::started() const noexcept -> bool {
+  return _pid > 0;
+}
+
+auto background_process::stop() -> int {
+  if (_pid <= 0) {
+    return -1;
+  }
+  ::kill(_pid, SIGTERM);
+  auto status = 0;
+  ::waitpid(_pid, &status, 0);
+  _pid = -1;
   return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 

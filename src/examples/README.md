@@ -14,6 +14,10 @@ other code.
 | [chunked-checkpoint](chunked-checkpoint/README.md) | Long work in one activity that checkpoints, and resumes after its process is killed (S5) |
 | [long-activity](long-activity/README.md) | An activity that works for longer than its lease, kept by heartbeats (S17) |
 | [at-most-once](at-most-once/README.md) | A send that is never repeated: intent and outcome evidence, and what recovery does after a crash at each point (S16) |
+| [human-approval](human-approval/README.md) | A run that asks a person and waits, answered from another runtime on the same database (S9) |
+| [run-control](run-control/README.md) | Pausing, resuming and cancelling a run from another caller (S18) |
+| [capacity-lanes](capacity-lanes/README.md) | Concurrency limits per activity type and per process, shared by every run (S14) |
+| [shared-daemon](shared-daemon/README.md) | One daemon process serving a consumer's activities, and callers in other processes using `centurion-workflow` as different principals (H3) |
 
 ## Building and running
 
@@ -45,7 +49,10 @@ build/debug/bin/hello-activity src/examples/hello-activity/bundles Ada
   directory, and for crash tests `crash_point`, `run_process` and an
   activity's own `evidence_connection`) so the example shows only its own
   idea. Tests also get `EXAMPLE_BINARY`, the example's binary, to run it as
-  a separate process they can crash. `hello-activity` is the
+  a separate process they can crash. For a second caller, `control_run`,
+  `pending_interactions` and `answer_interaction` act as a principal through
+  a runtime of its own, and `capture_process` and `background_process` run
+  other processes. `hello-activity` is the
   one that shows the raw extension API.
 - Keep the logic in a module and `main.cpp` thin, so the colocated
   `*.t.cpp` tests can drive the same code the binary runs.

@@ -610,3 +610,93 @@ TEST_CASE("run owners are added once, share one lineage kind, and compose", "[st
   }
   CHECK(scalar(workspace.database_path(), "select count(*) from run_owners") == 1);
 }
+
+TEST_CASE("resuming a run paused with an activity outstanding waits on that activity again", "[store][control][activity]") {
+  // A pause settles while an activity is scheduled but not yet claimed: nothing runs, so the run is safely
+  // paused. Resuming must put the run back to waiting on that activity. Made runnable instead, its next
+  // evaluation finds an activity that never finished and fails the run with `invalid_activity_history`.
+  using enum centurion::engine::store::run_control_operation;
+  using centurion::engine::store::run_status;
+  centurion::engine::store::testing::memory_database workspace("resume-pending-activity");
+  auto                                               database = open_database(workspace.database_path());
+  REQUIRE(migrations().run(database).has_value());
+  centurion::engine::store::workflow_repository workflows(database);
+  centurion::engine::store::activity_repository activities(database);
+  REQUIRE(workflows.insert_definition(definition()).has_value());
+  constexpr std::string_view run_id = "019a0000-0000-7000-8000-000000000010";
+  REQUIRE(workflows.create_run(new_run(std::string(run_id), "019a0000-0000-7000-8000-000000000011")).has_value());
+  REQUIRE(workflows
+              .transition_run(
+                  transition(run_id, run_status::pending, 1, run_status::runnable, "019a0000-0000-7000-8000-000000000012", 2))
+              .has_value());
+  REQUIRE(workflows
+              .transition_run(
+                  transition(run_id, run_status::runnable, 2, run_status::running, "019a0000-0000-7000-8000-000000000013", 3))
+              .has_value());
+  REQUIRE(activities
+              .schedule({.id_                         = "019a0000-0000-7000-8000-000000000030",
+                         .run_id_                     = std::string(run_id),
+                         .command_key_                = "step",
+                         .activity_type_              = "fake.activity",
+                         .effect_                     = centurion::engine::store::activity_effect::pure,
+                         .idempotency_key_            = "step-key",
+                         .reconciliation_policy_json_ = "{}",
+                         .late_result_policy_json_    = R"json({"accept":true})json",
+                         .input_json_                 = "{}",
+                         .input_sha256_               = std::string(64, 'f'),
+                         .retry_policy_json_          = R"json({"max_attempts":1})json",
+                         .timeout_at_                 = std::nullopt,
+                         .expected_run_status_        = run_status::running,
+                         .expected_run_sequence_      = 3,
+                         .event_id_                   = "019a0000-0000-7000-8000-000000000031",
+                         .correlation_id_             = "019a0000-0000-7000-8000-000000000090",
+                         .event_payload_json_         = "{}",
+                         .created_at_                 = at(4)})
+              .has_value());
+  auto scheduled_run = workflows.run(run_id);
+  REQUIRE(scheduled_run.has_value());
+  REQUIRE(scheduled_run->has_value());
+  auto waiting = std::optional<centurion::engine::store::workflow_run>{**scheduled_run};
+  if (waiting->status_ == run_status::running) {
+    auto moved = workflows.transition_run(transition(run_id, run_status::running, waiting->last_event_sequence_,
+                                                     run_status::waiting_activity, "019a0000-0000-7000-8000-000000000014", 5));
+    INFO((moved ? std::string_view{} : moved.error().message()));
+    REQUIRE(moved.has_value());
+    waiting = *moved;
+  }
+  REQUIRE(waiting->status_ == run_status::waiting_activity);
+  link_console(workspace.database_path(), run_id);
+  centurion::engine::store::run_control_repository controls(database);
+
+  auto paused = controls.control(request(pause, waiting->last_event_sequence_, "019a0000-0000-7000-8000-0000000000c0", 'g', 6));
+  INFO((paused ? std::string_view{} : paused.error().message()));
+  REQUIRE(paused.has_value());
+  auto quiesced = controls.quiesce({.run_id_                    = std::string(run_id),
+                                    .correlation_id_            = "019a0000-0000-7000-8000-000000000090",
+                                    .quiesced_at_               = at(7),
+                                    .evaluator_drained_run_ids_ = {std::string(run_id)},
+                                    .event_factory_             = factory()});
+  REQUIRE(quiesced.has_value());
+  REQUIRE(*quiesced == 1U);
+  auto current = workflows.run(run_id);
+  REQUIRE(current.has_value());
+  REQUIRE(current->has_value());
+  REQUIRE((**current).status_ == run_status::paused);
+
+  auto resumed =
+      controls.control(request(resume, (**current).last_event_sequence_, "019a0000-0000-7000-8000-0000000000c1", 'h', 8));
+  INFO((resumed ? std::string_view{} : resumed.error().message()));
+  REQUIRE(resumed.has_value());
+  CHECK(resumed->run_.status_ == run_status::waiting_activity);
+  auto stored = workflows.run(run_id);
+  REQUIRE(stored.has_value());
+  REQUIRE(stored->has_value());
+  CHECK((**stored).status_ == run_status::waiting_activity);
+
+  // Asking again, under a new request key, finds the resume already achieved rather than refusing it.
+  auto again = controls.control(request(resume, (**stored).last_event_sequence_, "019a0000-0000-7000-8000-0000000000c2", 'h', 9));
+  INFO((again ? std::string_view{} : again.error().message()));
+  REQUIRE(again.has_value());
+  CHECK(again->achieved_state_);
+  CHECK(again->run_.status_ == run_status::waiting_activity);
+}

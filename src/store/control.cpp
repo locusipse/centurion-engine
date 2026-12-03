@@ -104,7 +104,8 @@ ORDER BY sequence DESC LIMIT 1
     achieved = *matches;
   }
   bool resume_achieved = false;
-  if (request.operation_ == run_control_operation::resume && root.status_ == run_status::runnable && !root.control_intent_) {
+  if (request.operation_ == run_control_operation::resume &&
+      (root.status_ == run_status::runnable || root.status_ == run_status::waiting_activity) && !root.control_intent_) {
     statement latest;
     if (auto prepared = latest.prepare(connection, R"sql(
 SELECT event_type,
@@ -218,10 +219,28 @@ LIMIT 1
         continue;
       if (run.status_ != run_status::paused)
         return finish_failure(error_code::invalid_state, "workflow pause lineage is not safely quiesced");
+      // A pause can settle while an activity is scheduled but not yet claimed (nothing runs, so it is safe).
+      // Such a run goes back to waiting on that activity; made runnable, its next evaluation would find the
+      // activity unfinished and fail the run.
+      statement outstanding;
+      if (auto prepared = outstanding.prepare(connection, R"sql(
+SELECT EXISTS (
+  SELECT 1 FROM activities
+  WHERE run_id = ?1 AND status IN ('pending', 'running', 'waiting_retry', 'waiting_user')
+)
+)sql");
+          !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      if (auto bound = bind_text(connection, outstanding.get(), 1, run.id_, "bind resumed run activities"); !bound)
+        return std::unexpected(std::move(bound.error()));
+      if (sqlite3_step(outstanding.get()) != SQLITE_ROW)
+        return std::unexpected(sqlite_error(connection, "read resumed run activities"));
+      const auto resumed_status =
+          sqlite3_column_int(outstanding.get(), 0) != 0 ? run_status::waiting_activity : run_status::runnable;
       statement update;
       if (auto prepared = update.prepare(connection, R"sql(
 UPDATE workflow_runs
-SET status = 'runnable', control_intent = NULL,
+SET status = ?5, control_intent = NULL,
     control_generation = control_generation + 1,
     control_origin_run_id = NULL, control_requested_at = NULL, updated_at = ?1
 WHERE id = ?2 AND status = 'paused' AND control_intent = 'pause'
@@ -238,10 +257,12 @@ WHERE id = ?2 AND status = 'paused' AND control_intent = 'pause'
         return std::unexpected(std::move(bound.error()));
       if (auto bound = bind_text(connection, update.get(), 3, root.id_, "bind resumed origin"); !bound)
         return std::unexpected(std::move(bound.error()));
+      if (auto bound = bind_text(connection, update.get(), 5, status_name(resumed_status), "bind resumed status"); !bound)
+        return std::unexpected(std::move(bound.error()));
       if (sqlite3_bind_int64(update.get(), 4, *prior_generation) != SQLITE_OK || sqlite3_step(update.get()) != SQLITE_DONE ||
           sqlite3_changes(connection) != 1)
         return std::unexpected(error(error_code::conflict, "workflow tree changed during resume"));
-      run.status_ = run_status::runnable;
+      run.status_ = resumed_status;
       run.control_generation_ += 1U;
       run.control_intent_.reset();
       run.control_origin_run_id_.reset();
