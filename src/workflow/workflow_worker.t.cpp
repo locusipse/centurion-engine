@@ -993,3 +993,31 @@ TEST_CASE("an evaluation the scheduler's stop interrupts returns its run (ADR-00
   CHECK(tail == (auto_resume ? std::vector<std::string>{"workflow.suspended", "workflow.resumed"}
                              : std::vector<std::string>{"workflow.suspended"}));
 }
+
+TEST_CASE("a run claimed as the scheduler stops, before its evaluation starts, is handed back (ADR-0016)",
+          "[workflow][worker][shutdown]") {
+  workflow_workspace                              workspace;
+  auto                                            database = open_database(workspace.database_path());
+  centurion::engine::store::workflow_repository   repository(database);
+  centurion::engine::store::activity_repository   activities(database);
+  const auto                                      run_id = seed_runnable(repository);
+  centurion::engine::workflow::evaluator_registry registry;
+  auto                                            calls = std::make_shared<std::atomic_size_t>(0);
+  REQUIRE(registry.register_evaluator({.engine_version_ = "fake-1", .handler_ = successful_evaluator(calls)}).has_value());
+  identifier_sequence identifiers;
+  auto                worker = centurion::engine::workflow::workflow_worker::create(
+      repository, activities, registry, [] { return workflow_time(10); }, [&identifiers] { return identifiers(); });
+  REQUIRE(worker.has_value());
+  centurion::engine::async::manual_executor executor;
+  centurion::engine::async::task_scope      scope(executor);
+  scope.request_stop();
+  static_cast<void>(worker->dispatch_one(scope));
+  executor.run_until_idle();
+  static_cast<void>(scope.join());
+
+  CHECK(calls->load() == 0U);
+  auto run = repository.run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).status_ == centurion::engine::store::run_status::runnable);
+}
