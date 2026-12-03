@@ -340,6 +340,7 @@ stateDiagram-v2
   waiting_user --> paused
   waiting_user --> cancelled
   paused --> runnable: resume
+  paused --> waiting_activity: resume, an activity outstanding
   paused --> cancelled
   suspended --> runnable: recovery
   suspended --> failed
@@ -352,7 +353,10 @@ stateDiagram-v2
 
 Durable operator intent (`control_intent`: pause or cancel) is held apart
 from the status, with its own generations, so a pause can be requested while
-a run is mid-evaluation and applied at the next safe point.
+a run is mid-evaluation and applied at the next safe point. A pause can settle
+while an activity is scheduled but not yet claimed, since nothing runs; resume
+then returns the run to `waiting_activity`, and the activity's result makes it
+runnable as usual.
 
 ### Activities
 

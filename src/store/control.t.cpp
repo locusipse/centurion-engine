@@ -692,4 +692,11 @@ TEST_CASE("resuming a run paused with an activity outstanding waits on that acti
   REQUIRE(stored.has_value());
   REQUIRE(stored->has_value());
   CHECK((**stored).status_ == run_status::waiting_activity);
+
+  // Asking again, under a new request key, finds the resume already achieved rather than refusing it.
+  auto again = controls.control(request(resume, (**stored).last_event_sequence_, "019a0000-0000-7000-8000-0000000000c2", 'h', 9));
+  INFO((again ? std::string_view{} : again.error().message()));
+  REQUIRE(again.has_value());
+  CHECK(again->achieved_state_);
+  CHECK(again->run_.status_ == run_status::waiting_activity);
 }
