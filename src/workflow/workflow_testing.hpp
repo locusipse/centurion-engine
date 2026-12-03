@@ -75,7 +75,7 @@ values ('{}', 'principal:test', 'console', '019d0000-0000-7000-8000-000000000080
 }
 
 inline auto seed_runnable(centurion::engine::store::workflow_repository& repository, std::string engine_version = "fake-1",
-                          std::string source = "fake.complete(input)") -> std::string {
+                          std::string source = "fake.complete(input)", bool auto_resume = true) -> std::string {
   const auto definition_id = std::string("019d0000-0000-7000-8000-000000000001");
   const auto run_id        = std::string("019d0000-0000-7000-8000-000000000010");
   REQUIRE(repository
@@ -105,7 +105,7 @@ inline auto seed_runnable(centurion::engine::store::workflow_repository& reposit
       .input_json_            = R"json({"value":42})json",
       .policy_snapshot_json_  = default_admission_snapshots().first,
       .budget_snapshot_json_  = default_admission_snapshots().second,
-      .auto_resume_           = true,
+      .auto_resume_           = auto_resume,
       .event_id_              = "019d0000-0000-7000-8000-000000000011",
       .correlation_id_        = run_id,
       .started_payload_json_  = "{}",
