@@ -189,7 +189,8 @@ auto main(int argc, char** argv) -> int {
 ```
 
 The library refuses a command path or a global option that is already
-registered.
+registered. A complete consumer, with an activity and a bundle, is the
+[hello-activity example](../src/examples/hello-activity/README.md).
 
 ## Not yet
 
