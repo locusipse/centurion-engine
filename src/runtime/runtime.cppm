@@ -163,9 +163,14 @@ public:
   /// this call started it. Returns early, as `blocked`, once a pass finds this process idle with the
   /// run unsettled and no deadline inside the wait: nothing here can move it, such as an activity no
   /// handler in this process serves, or a run waiting for a resume.
+  ///
+  /// While the scheduler's thread runs, the wait reads nothing itself: the scheduler's thread reads the
+  /// run after each pass and the wait decides from that (ADR-0013). Only when it starts the scheduler
+  /// does it read the run once first, before the thread exists.
   /// @param run_id The run.
   /// @param timeout The longest wait.
-  /// @return `settled`, `blocked` (with the reason) or `timed_out`, each with the run as last read; or
+  /// @return `settled`, `blocked` (with the reason) or `timed_out`, each with the run as last read
+  ///         (none when the scheduler was already running and no pass reported in time); or
   ///         `not_found`, an `execution` error if the scheduler fails, or a `store` error.
   auto run_until_settled(std::string_view run_id, std::chrono::milliseconds timeout)
       -> std::expected<scheduler::wait_report, error>;

@@ -104,6 +104,16 @@ auto recover_workflows(store::workflow_repository& workflows, const std::functio
 // the runtime
 
 /// @cond internal
+// A watched run as the pass callback read it: the run, or nothing when it doesn't exist, or the store's
+// error; and, when the pass was idle with the run unsettled, why nothing here can move it.
+struct run_reading {
+  std::uint64_t                                                  ordinal_{};
+  std::expected<std::optional<store::workflow_run>, std::string> run_;
+  std::string                                                    blocked_reason_;
+};
+/// @endcond
+
+/// @cond internal
 struct runtime::state {
   runtime_options                                options;
   crypto::uuid_v7_source                         uuids;
@@ -133,6 +143,10 @@ struct runtime::state {
   std::condition_variable               watch_cv;
   std::optional<scheduler::pass_report> latest_pass;
   bool                                  loop_ended{};
+  // The runs waits are watching, with their waiter counts, and each one's reading from the latest pass.
+  // The pass callback takes the readings on the scheduler's thread, never the waiter's (ADR-0013).
+  std::map<std::string, std::size_t, std::less<>> watched;
+  std::map<std::string, run_reading, std::less<>> readings;
   // The `immediate` policy's executor and scheduler, kept between drains; declared in this order so
   // the scheduler, whose children run on the executor, is destroyed first.
   std::unique_ptr<async::manual_executor> manual;
@@ -187,9 +201,37 @@ struct internals {
 
   static auto run_scheduler(runtime::state& s) -> async::task<void> {
     auto result = co_await s.scheduler->run(s.options.scheduling_, [&s](scheduler::pass_report const& report) {
+      // Between passes, on the scheduler's thread: the only thread that uses the connection while it runs.
+      auto ids = std::vector<std::string>{};
+      {
+        std::scoped_lock lock(s.watch_mutex);
+        for (auto const& [id, waiters] : s.watched) {
+          ids.push_back(id);
+        }
+      }
+      auto taken = std::map<std::string, run_reading, std::less<>>{};
+      for (auto const& id : ids) {
+        auto reading =
+            run_reading{.ordinal_ = report.ordinal_, .run_ = std::optional<store::workflow_run>{}, .blocked_reason_ = {}};
+        if (auto run = s.workflows->run(id); !run) {
+          reading.run_ = std::unexpected(std::string(run.error().message()));
+        } else {
+          auto const& found = *run;
+          if (found && report.idle() && !settled(found->status_)) {
+            reading.blocked_reason_ = blocked_reason(s, *found);
+          }
+          reading.run_ = std::move(*run);
+        }
+        taken.insert_or_assign(id, std::move(reading));
+      }
       {
         std::scoped_lock lock(s.watch_mutex);
         s.latest_pass = report;
+        for (auto& [id, reading] : taken) {
+          if (s.watched.contains(id)) {
+            s.readings.insert_or_assign(id, std::move(reading));
+          }
+        }
       }
       s.watch_cv.notify_all();
     });
@@ -446,18 +488,8 @@ auto runtime::running() const noexcept -> bool {
 
 auto runtime::run_until_settled(std::string_view run_id, std::chrono::milliseconds timeout)
     -> std::expected<scheduler::wait_report, error> {
-  auto&      s    = *_state;
-  auto const read = [&]() -> std::expected<store::workflow_run, error> {
-    auto run = s.workflows->run(run_id);
-    if (!run) {
-      return std::unexpected(error(error_code::store, std::string(run.error().message())));
-    }
-    if (!*run) {
-      return std::unexpected(error(error_code::not_found, std::format("workflow run {} does not exist", run_id)));
-    }
-    return std::move(**run);
-  };
-  auto const report = [](scheduler::wait_outcome outcome, store::workflow_run run, std::string reason = {},
+  auto&      s      = *_state;
+  auto const report = [](scheduler::wait_outcome outcome, std::optional<store::workflow_run> run, std::string reason = {},
                          std::optional<scheduler::pass_report> const& pass = std::nullopt) {
     return scheduler::wait_report{
         .outcome_       = outcome,
@@ -467,21 +499,62 @@ auto runtime::run_until_settled(std::string_view run_id, std::chrono::millisecon
         .in_flight_     = pass ? pass->evaluations_in_flight_ + pass->activities_in_flight_ : 0U,
     };
   };
+  auto const not_found = [&] { return error(error_code::not_found, std::format("workflow run {} does not exist", run_id)); };
 
-  auto initial = read();
-  if (!initial) {
-    return std::unexpected(std::move(initial.error()));
+  // The last reading of the run; before the scheduler's thread exists, the caller may take it itself.
+  std::optional<store::workflow_run> last;
+  bool const                         started_here = !running();
+  if (started_here) {
+    auto initial = s.workflows->run(run_id);
+    if (!initial) {
+      return std::unexpected(error(error_code::store, std::string(initial.error().message())));
+    }
+    if (!*initial) {
+      return std::unexpected(not_found());
+    }
+    if (settled((**initial).status_)) {
+      return report(scheduler::wait_outcome::settled, std::move(**initial));
+    }
+    last = std::move(**initial);
   }
-  if (settled(initial->status_)) {
-    return report(scheduler::wait_outcome::settled, std::move(*initial));
+
+  // From here on the scheduler's thread reads the run after each pass (ADR-0013).
+  auto const id = std::string(run_id);
+  {
+    std::scoped_lock lock(s.watch_mutex);
+    ++s.watched[id];
   }
-  bool const started_here = !running();
+  struct unwatch {
+    runtime::state&    s_;
+    std::string const& id_;
+    bool               armed_{true};
+    auto               done() -> void {
+      if (!std::exchange(armed_, false)) {
+        return;
+      }
+      std::scoped_lock lock(s_.watch_mutex);
+      if (auto found = s_.watched.find(id_); found != s_.watched.end() && --found->second == 0U) {
+        s_.watched.erase(found);
+        s_.readings.erase(id_);
+      }
+    }
+    unwatch(runtime::state& s, std::string const& id) : s_(s), id_(id) {
+    }
+    unwatch(unwatch const&)                    = delete;
+    auto operator=(unwatch const&) -> unwatch& = delete;
+    ~unwatch() {
+      done();
+    }
+  };
+  unwatch watching(s, id);
+
   if (started_here) {
     if (auto started = start(); !started) {
       return std::unexpected(std::move(started.error()));
     }
   }
   auto const finish = [&](std::expected<scheduler::wait_report, error> result) -> std::expected<scheduler::wait_report, error> {
+    watching.done();
     if (started_here) {
       if (auto stopped = stop(); !stopped && result) {
         return std::unexpected(std::move(stopped.error()));
@@ -497,33 +570,42 @@ auto runtime::run_until_settled(std::string_view run_id, std::chrono::millisecon
   s.scheduler->wake();
   while (true) {
     std::optional<scheduler::pass_report> pass;
+    std::optional<run_reading>            reading;
     bool                                  ended = false;
     {
       std::unique_lock lock(s.watch_mutex);
-      s.watch_cv.wait_until(lock, until, [&] { return s.loop_ended || (s.latest_pass && s.latest_pass->ordinal_ > seen); });
+      auto const       fresh = [&] {
+        auto const found = s.readings.find(id);
+        return s.latest_pass && s.latest_pass->ordinal_ > seen && found != s.readings.end() &&
+               found->second.ordinal_ == s.latest_pass->ordinal_;
+      };
+      s.watch_cv.wait_until(lock, until, [&] { return s.loop_ended || fresh(); });
       ended = s.loop_ended;
-      if (s.latest_pass && s.latest_pass->ordinal_ > seen) {
-        pass = s.latest_pass;
+      if (fresh()) {
+        pass    = s.latest_pass;
+        reading = s.readings.at(id);
       }
     }
     if (ended) {
       std::scoped_lock lock(s.outcome_mutex);
       return finish(std::unexpected(error(error_code::execution, s.scheduler_failure.value_or("the scheduler stopped"))));
     }
-    auto run = read();
-    if (!run) {
-      return finish(std::unexpected(std::move(run.error())));
+    if (!reading) {
+      return finish(report(scheduler::wait_outcome::timed_out, std::move(last)));
     }
-    if (settled(run->status_)) {
-      return finish(report(scheduler::wait_outcome::settled, std::move(*run), {}, pass));
+    if (!reading->run_) {
+      return finish(std::unexpected(error(error_code::store, std::move(reading->run_.error()))));
     }
-    if (!pass) {
-      return finish(report(scheduler::wait_outcome::timed_out, std::move(*run)));
+    if (!*reading->run_) {
+      return finish(std::unexpected(not_found()));
+    }
+    last = std::move(**reading->run_);
+    if (settled(last->status_)) {
+      return finish(report(scheduler::wait_outcome::settled, std::move(last), {}, pass));
     }
     seen = pass->ordinal_;
     if (pass->idle() && (!pass->next_deadline_ || *pass->next_deadline_ > until_wall)) {
-      auto reason = internals::blocked_reason(s, *run);
-      return finish(report(scheduler::wait_outcome::blocked, std::move(*run), std::move(reason), pass));
+      return finish(report(scheduler::wait_outcome::blocked, std::move(last), std::move(reading->blocked_reason_), pass));
     }
   }
 }
