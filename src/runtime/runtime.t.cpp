@@ -1,6 +1,7 @@
 // Verifies the runtime composition: bundle manifests and installation, input-contract admission,
 // script runs, startup recovery, running to settlement and read-only replay.
 #include <catch2/catch_test_macros.hpp>
+#include <sqlite3.h>
 
 import centurion.engine.runtime;
 import centurion.engine.scheduler;
@@ -62,6 +63,22 @@ auto install_echo(workspace const& space, rt::runtime& host) -> void {
   REQUIRE(installed.has_value());
   REQUIRE(installed->size() == 1);
 }
+
+// The threads the runtime's connection ran statements on, recorded while armed.
+struct statement_threads {
+  std::mutex                   mutex;
+  std::vector<std::thread::id> seen;
+  std::atomic<bool>            armed{false};
+
+  static auto record(unsigned /*event*/, void* self, void* /*statement*/, void* /*sql*/) -> int {
+    auto& threads = *static_cast<statement_threads*>(self);
+    if (threads.armed) {
+      std::scoped_lock lock(threads.mutex);
+      threads.seen.push_back(std::this_thread::get_id());
+    }
+    return 0;
+  }
+};
 
 } // namespace
 
@@ -160,6 +177,32 @@ TEST_CASE("bundle starts apply the input contract and record refusals", "[runtim
                 .name_ = "echo", .version_ = 1, .input_json_ = R"({"who":"a"})", .principal_ = "local", .request_key_ = "k3"});
   REQUIRE_FALSE(retired.has_value());
   CHECK(retired.error().message().starts_with("not_found\n"));
+}
+
+TEST_CASE("a wait while the scheduler runs reads nothing on the calling thread (ADR-0013)", "[runtime][scheduling][command]") {
+  workspace space;
+  auto      host = open(space);
+  install_echo(space, host);
+  auto run = rt::start_bundle_run(
+      host, rt::bundle_start{.name_ = "echo", .input_json_ = R"({"who":"a"})", .principal_ = "local", .request_key_ = "k"});
+  REQUIRE(run.has_value());
+  REQUIRE(host.recover().has_value());
+  REQUIRE(host.start().has_value());
+  auto* const       connection = host.database().native_handle();
+  statement_threads threads;
+  REQUIRE(sqlite3_trace_v2(connection, SQLITE_TRACE_STMT, &statement_threads::record, &threads) == SQLITE_OK);
+  threads.armed = true;
+  auto waited   = host.run_until_settled(run->id_, std::chrono::seconds{20});
+  threads.armed = false;
+  REQUIRE(host.stop().has_value());
+  sqlite3_trace_v2(connection, 0, nullptr, nullptr);
+  REQUIRE(waited.has_value());
+  CHECK(waited->outcome_ == centurion::engine::scheduler::wait_outcome::settled);
+  REQUIRE(waited->run_.has_value());
+  CHECK(waited->run_->status_ == st::run_status::completed);
+  // The scheduler's thread read the run; the calling thread, sharing its connection, read nothing.
+  CHECK_FALSE(threads.seen.empty());
+  CHECK(std::ranges::count(threads.seen, std::this_thread::get_id()) == 0);
 }
 
 TEST_CASE("a started runtime runs a bundle to completion and replays it", "[runtime]") {
