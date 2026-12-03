@@ -4,7 +4,7 @@
 # targets.
 #
 #   centurion_engine_add_module(<name>
-#     LAYER lib|domain
+#     LAYER lib|domain|example
 #     [DOMAIN <name>]            # required for LAYER domain
 #     INTERFACES <file.cppm>...  # exported module interface units and partitions
 #     [PRIVATE_INTERFACES <file.cppm>...]  # internal partitions, importable only
@@ -117,8 +117,8 @@ endfunction()
 function(centurion_engine_add_module name)
   cmake_parse_arguments(PARSE_ARGV 1 arg "" "LAYER;DOMAIN" "INTERFACES;PRIVATE_INTERFACES;SOURCES;DEPS;PRIVATE_DEPS;TEST_DEPS")
   set(target "centurion_engine_${name}")
-  if(NOT arg_LAYER STREQUAL "lib" AND NOT arg_LAYER STREQUAL "domain")
-    message(FATAL_ERROR "centurion_engine_add_module(${name}): LAYER must be lib or domain")
+  if(NOT arg_LAYER MATCHES "^(lib|domain|example)$")
+    message(FATAL_ERROR "centurion_engine_add_module(${name}): LAYER must be lib, domain or example")
   endif()
   if(arg_LAYER STREQUAL "domain" AND NOT arg_DOMAIN)
     message(FATAL_ERROR "centurion_engine_add_module(${name}): LAYER domain requires DOMAIN")

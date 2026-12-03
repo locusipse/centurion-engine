@@ -556,6 +556,20 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
   auto const source_sha256 = crypto::sha256_hex(request.source_);
   auto const name          = std::format("script:{}", request.name_);
 
+  auto admitted = resolve_budget(host.budget(), request.budget_);
+  if (!admitted) {
+    return std::unexpected(std::move(admitted.error()));
+  }
+  auto const [policy, budget] = store::admission_snapshots(*admitted);
+
+  // Finding or adding the definition, the run and its owner commit together: every operation joins this
+  // transaction (ADR-0004). Taking the write lock before the lookup serializes concurrent starts of one script,
+  // from this connection or another process, so the second finds the definition the first added.
+  store::sqlite::writer_transaction transaction(host.database().native_handle());
+  if (auto begun = transaction.begin("begin script run"); !begun) {
+    return std::unexpected(from_store(begun.error()));
+  }
+
   // Reuse a generated definition with the same name, source and engine version; otherwise add the
   // next version of the name. Definitions are immutable, so an edited script is a new version.
   std::optional<std::string> definition_id;
@@ -605,19 +619,8 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
     return std::unexpected(error(error_code::store, "the script's definition cannot be read back"));
   }
 
-  auto admitted = resolve_budget(host.budget(), request.budget_);
-  if (!admitted) {
-    return std::unexpected(std::move(admitted.error()));
-  }
-  auto const [policy, budget] = store::admission_snapshots(*admitted);
-
-  // The run and its owner commit together: both operations join this transaction (ADR-0004).
-  auto const                        run_id = host.new_identifier();
-  store::sqlite::writer_transaction transaction(host.database().native_handle());
-  if (auto begun = transaction.begin("begin script run"); !begun) {
-    return std::unexpected(from_store(begun.error()));
-  }
-  auto created = host.workflows().create_run(
+  auto const run_id  = host.new_identifier();
+  auto       created = host.workflows().create_run(
       store::new_workflow_run{.id_                    = run_id,
                               .definition_id_         = *definition_id,
                               .parent_run_id_         = std::nullopt,

@@ -97,7 +97,12 @@ function(centurion_engine_check_architecture)
             set(ok TRUE)
           endif()
         endif()
-      else() # cmd, service, tool, example
+      elseif(layer STREQUAL "example")
+        # Examples share their support module; nothing else may depend on an example.
+        if(dep_layer MATCHES "^(lib|domain|example)$")
+          set(ok TRUE)
+        endif()
+      else() # cmd, service, tool
         if(dep_layer STREQUAL "lib" OR dep_layer STREQUAL "domain")
           set(ok TRUE)
         endif()
