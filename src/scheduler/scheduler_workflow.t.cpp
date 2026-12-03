@@ -80,7 +80,8 @@ auto capture_scheduler(centurion::engine::scheduler::scheduler& scheduler, centu
 
 } // namespace
 
-TEST_CASE("stopping the scheduler leaves an in-flight evaluation recoverable", "[scheduler][workflow][shutdown]") {
+// ADR-0016: the stop hands the run back (suspended, then resumed) instead of leaving it `running` until recovery.
+TEST_CASE("stopping the scheduler hands back an in-flight evaluation's run", "[scheduler][workflow][shutdown]") {
   workflow_workspace                              workspace;
   auto                                            database = open_database(workspace.database_path());
   centurion::engine::store::workflow_repository   repository(database);
@@ -126,8 +127,8 @@ TEST_CASE("stopping the scheduler leaves an in-flight evaluation recoverable", "
   auto run = repository.run(run_id);
   REQUIRE(run.has_value());
   REQUIRE(run->has_value());
-  CHECK((**run).status_ == centurion::engine::store::run_status::running);
-  CHECK((**run).last_event_sequence_ == 3U);
+  CHECK((**run).status_ == centurion::engine::store::run_status::runnable);
+  CHECK((**run).last_event_sequence_ == 5U);
 }
 
 // ---------------------------------------------------------------------------
