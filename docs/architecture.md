@@ -14,6 +14,8 @@ then, Centurion's `docs/workflow-engine.md` at `b98cb4aa` is the reference.
 - A binary's own modules are `centurion.engine.cmd.<binary>.<name>`, with
   the binary's name in `snake_case`: `centurion.engine.cmd.centurion_workflow.handlers.run`.
   They are private to the executable target.
+- An example's modules are `centurion.engine.example.<example>.<name>`, with
+  the example's name in `snake_case`: `centurion.engine.example.hello_activity.greeter`.
 - A module's CMake target is `centurion_engine_<name>` with the alias
   `centurion_engine::<name>`. Consumers link the alias.
 - The library is `centurion-engine`; its CLI binary is `centurion-workflow`.
@@ -31,11 +33,13 @@ src/cmds/centurion-workflow ──► src/<domain> ──► src/libs/<library> 
 | lib | `src/libs/<library>/` | facilities with no workflow concepts: version, error, JSON, logging, async, notify, crypto, command-line parsing |
 | domain | `src/<domain>/` | the engine itself: store, workflow, lua, activity, extension, the scheduler, and the runtime composition |
 | cmd | `src/cmds/<command>/` | a binary: its entry point, its context, and its command handlers in `handlers/<domain>/` |
+| example | `src/examples/<example>/` | a small consumer of the engine, built and tested but never installed ([examples](../src/examples/README.md)) |
 
 `cmake/architecture.cmake` enforces this at configure time: libraries depend
 only on libraries, a domain module depends on libraries and on domains it is
-explicitly allowed to use (`centurion_engine_allow_domain_dependency`), and
-the graph must be acyclic. Targets are created only through
+explicitly allowed to use (`centurion_engine_allow_domain_dependency`), a
+command or example depends on libraries and domains, and the graph must be
+acyclic. Targets are created only through
 `centurion_engine_add_module()` and `centurion_engine_add_executable()` in
 `cmake/targets.cmake`, which apply C++26, `import std`, warnings and
 sanitizers and register the target with the checker.

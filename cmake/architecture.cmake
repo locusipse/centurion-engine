@@ -15,7 +15,7 @@
 
 include_guard(GLOBAL)
 
-set(_ce_layers lib domain cmd service tool)
+set(_ce_layers lib domain cmd service tool example)
 
 function(centurion_engine_register_target target layer)
   if(NOT layer IN_LIST _ce_layers)
@@ -97,7 +97,7 @@ function(centurion_engine_check_architecture)
             set(ok TRUE)
           endif()
         endif()
-      else() # cmd, service, tool
+      else() # cmd, service, tool, example
         if(dep_layer STREQUAL "lib" OR dep_layer STREQUAL "domain")
           set(ok TRUE)
         endif()

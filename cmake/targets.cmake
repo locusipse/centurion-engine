@@ -18,7 +18,7 @@
 #   centurion_engine::<name>, which is what consumers link.
 #
 #   centurion_engine_add_executable(<target>
-#     LAYER cmd|service|tool
+#     LAYER cmd|service|tool|example
 #     ENTRY <main.cpp>           # excluded from the colocated test binary
 #     [OUTPUT_NAME <name>]
 #     [INTERFACES <file.cppm>...] # the binary's own modules (context, handlers),
@@ -157,8 +157,8 @@ endfunction()
 
 function(centurion_engine_add_executable target)
   cmake_parse_arguments(PARSE_ARGV 1 arg "" "LAYER;ENTRY;OUTPUT_NAME" "INTERFACES;SOURCES;DEPS;TEST_DEPS")
-  if(NOT arg_LAYER MATCHES "^(cmd|service|tool)$")
-    message(FATAL_ERROR "centurion_engine_add_executable(${target}): LAYER must be cmd, service or tool")
+  if(NOT arg_LAYER MATCHES "^(cmd|service|tool|example)$")
+    message(FATAL_ERROR "centurion_engine_add_executable(${target}): LAYER must be cmd, service, tool or example")
   endif()
   if(NOT arg_ENTRY)
     message(FATAL_ERROR "centurion_engine_add_executable(${target}): ENTRY is required")
@@ -180,7 +180,8 @@ function(centurion_engine_add_executable target)
   set_property(TARGET "${target}" PROPERTY RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
   centurion_engine_register_target("${target}" "${arg_LAYER}")
 
-  if(NOT arg_LAYER STREQUAL "tool")
+  # Tools and examples are built and tested here, never installed.
+  if(NOT arg_LAYER MATCHES "^(tool|example)$")
     install(TARGETS "${target}" RUNTIME)
   endif()
 

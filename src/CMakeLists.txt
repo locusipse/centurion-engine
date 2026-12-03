@@ -11,6 +11,14 @@ add_subdirectory(scheduler)
 add_subdirectory(runtime)
 add_subdirectory(cmds/centurion-workflow)
 
+# Small consumers of the engine, each a binary with its own tests
+# (src/examples/README.md). A consumer that builds the engine as a subproject
+# doesn't build them unless it asks.
+option(CENTURION_ENGINE_BUILD_EXAMPLES "Build the examples under src/examples/" ${PROJECT_IS_TOP_LEVEL})
+if(CENTURION_ENGINE_BUILD_EXAMPLES)
+  add_subdirectory(examples)
+endif()
+
 # Domain edges (docs/architecture.md): every engine domain builds on the store.
 centurion_engine_allow_domain_dependency(workflow store)
 centurion_engine_allow_domain_dependency(activity store)
