@@ -11,6 +11,7 @@ module centurion.engine.activity;
 
 import centurion.engine.async;
 import centurion.engine.crypto;
+import centurion.engine.log;
 import centurion.engine.store;
 import std;
 
@@ -443,6 +444,23 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
     // stays visible to reconciliation instead of vanishing with the process.
     if (state->registration_) {
       document_late_outcome(*_repository, state->claim_, result, _identifiers(), _clock());
+    }
+    // The scheduler is stopping, not the run: the handler has returned, so nothing of this attempt runs any
+    // more. End its lease now, so the next scheduler's recovery treats it as it would an expired one, at
+    // once rather than when the lease runs out. A cancelled run needs no release: cancellation fences it.
+    if (cancellation.stop_requested()) {
+      if (auto released = _repository->release_lease(store::activity_heartbeat{
+              .activity_id_      = state->claim_.activity_.id_,
+              .attempt_id_       = state->claim_.attempt_.id_,
+              .worker_id_        = state->claim_.attempt_.worker_id_,
+              .lease_generation_ = state->claim_.activity_.lease_generation_,
+              .now_              = _clock(),
+              .lease_expires_at_ = _clock(),
+          });
+          !released) {
+        log::warn("could not release the lease of interrupted activity {}: {}", state->claim_.activity_.id_,
+                  released.error().message());
+      }
     }
     co_return;
   }

@@ -6,5 +6,5 @@ centurion_engine_add_module(activity
   INTERFACES activity.cppm
   SOURCES activity.cpp
   DEPS centurion_engine::async centurion_engine::error centurion_engine::store
-  PRIVATE_DEPS centurion_engine::crypto
+  PRIVATE_DEPS centurion_engine::crypto centurion_engine::log
   TEST_DEPS SQLite::SQLite3)

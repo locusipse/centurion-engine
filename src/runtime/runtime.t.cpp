@@ -3,6 +3,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
 
+import centurion.engine.activity;
+import centurion.engine.async;
+import centurion.engine.extension;
 import centurion.engine.runtime;
 import centurion.engine.scheduler;
 import centurion.engine.store;
@@ -468,4 +471,104 @@ return workflow.complete("{{}}"))lua",
   REQUIRE(moved.has_value());
   REQUIRE(moved->has_value());
   CHECK((**moved).status_ != st::run_status::waiting_user);
+}
+
+namespace {
+
+// `test.wait@1`: the first attempt works until cancelled; every later attempt finishes at once.
+class wait_handler final : public centurion::engine::extension::activity_handler {
+  std::shared_ptr<std::atomic<int>> _attempts;
+
+public:
+  explicit wait_handler(std::shared_ptr<std::atomic<int>> attempts) : _attempts(std::move(attempts)) {
+  }
+
+  auto execute(centurion::engine::async::task_scope& /*owned_work*/, centurion::engine::activity::activity_context context)
+      -> centurion::engine::async::task<centurion::engine::activity::execution_result> override {
+    namespace activity = centurion::engine::activity;
+    auto const input   = context.claim_.activity_.input_json_;
+    if (input.find("long") != std::string::npos && _attempts->fetch_add(1) == 0) {
+      co_await centurion::engine::async::sleep_for(std::chrono::minutes{5}, context.cancellation_);
+      co_return activity::execution_result{
+          .status_        = activity::execution_status::failed,
+          .result_json_   = std::nullopt,
+          .error_class_   = "cancelled",
+          .error_message_ = "stopped",
+          .error_json_    = R"({"code":"cancelled","message":"stopped","retryable":false})",
+          .retry_after_   = std::nullopt,
+      };
+    }
+    co_return activity::execution_result{.status_        = activity::execution_status::succeeded,
+                                         .result_json_   = R"({"ok":true})",
+                                         .error_class_   = {},
+                                         .error_message_ = {},
+                                         .error_json_    = std::nullopt,
+                                         .retry_after_   = std::nullopt};
+  }
+};
+
+} // namespace
+
+TEST_CASE("stopping the scheduler releases the leases of the attempts it interrupts", "[runtime][scheduling][lease]") {
+  // Stopping the scheduler (as a wait that started it does when its run settles) interrupts the attempts in
+  // flight. Their leases must not outlive the stop: the next scheduler retries the activity at once, rather
+  // than after the lease (30 s by default) runs out. One run only, so no evaluation is in flight at the stop.
+  namespace ext = centurion::engine::extension;
+  workspace  space;
+  auto       executor   = centurion::engine::async::thread_executor{};
+  auto       registry   = std::make_shared<ext::registry>();
+  auto       attempts   = std::make_shared<std::atomic<int>>(0);
+  auto const digest     = std::string(64, 'a');
+  auto const descriptor = ext::activity_descriptor{.namespace_               = "test",
+                                                   .name_                    = "wait",
+                                                   .contract_version_        = 1,
+                                                   .input_schema_digest_     = digest,
+                                                   .result_schema_digest_    = digest,
+                                                   .result_nullable_         = false,
+                                                   .effect_                  = st::activity_effect::pure,
+                                                   .required_capabilities_   = {},
+                                                   .max_concurrent_attempts_ = 4};
+  REQUIRE(registry->register_extension(
+                      descriptor, [attempts] { return std::make_unique<wait_handler>(attempts); }, executor)
+              .has_value());
+  REQUIRE(registry->authorize(descriptor.qualified_name(), {}).has_value());
+  auto options        = space.options();
+  options.extensions_ = registry;
+  auto opened         = rt::runtime::open(std::move(options));
+  REQUIRE(opened.has_value());
+  auto& host = *opened;
+
+  constexpr std::string_view source = R"lua(
+local done = workflow.activity("wait", "test.wait@1", workflow.input())
+workflow.complete(done))lua";
+  auto const                 start  = [&](std::string_view name, std::string_view input) {
+    auto run = rt::start_script_run(host, rt::script_start{.source_         = std::string{source},
+                                                           .name_           = std::string{name},
+                                                           .engine_version_ = "lua-5.5-v5",
+                                                           .input_json_     = std::string{input},
+                                                           .principal_      = "local"});
+    REQUIRE(run.has_value());
+    return run->id_;
+  };
+  auto const slow = start("slow", R"({"kind":"long"})");
+
+  // Stop once the run's attempt is working, so the stop interrupts it.
+  REQUIRE(host.start().has_value());
+  auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+  while (attempts->load() == 0 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{10});
+  }
+  REQUIRE(attempts->load() == 1);
+  REQUIRE(host.stop().has_value());
+  CHECK_FALSE(host.running());
+
+  // The interrupted attempt is retried by the next scheduler, well inside the lease.
+  auto const started   = std::chrono::steady_clock::now();
+  auto const slow_done = host.run_until_settled(slow, std::chrono::seconds{10});
+  REQUIRE(slow_done.has_value());
+  INFO(slow_done->reason_);
+  REQUIRE(slow_done->run_.has_value());
+  CHECK(slow_done->run_->status_ == st::run_status::completed);
+  CHECK(attempts->load() == 2);
+  CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds{10});
 }

@@ -1147,3 +1147,54 @@ TEST_CASE("a running activity's result checkpoint is idempotent and fenced", "[s
   }
   CHECK(activities.checkpoint_result(activity_id, R"json({"step":4})json").has_value());
 }
+
+TEST_CASE("releasing a lease ends it now only for its current owner", "[store][activity][lease][recovery]") {
+  using centurion::engine::store::activity_status;
+
+  centurion::engine::store::testing::memory_database workspace("lease-release");
+  auto                                               connection = open_activity_database(workspace.database_path());
+  migrate_activity_database(connection);
+  centurion::engine::store::workflow_repository workflows(connection);
+  centurion::engine::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  auto run = create_running_run(workflows, "01990000-0000-7000-8000-000000000610", "01990000-0000-7000-8000-000000000611",
+                                "01990000-0000-7000-8000-000000000612", "01990000-0000-7000-8000-000000000613",
+                                "01990000-0000-7000-8000-000000000690");
+  auto scheduled =
+      activities.schedule(schedule_request(run, "01990000-0000-7000-8000-000000000620", "01990000-0000-7000-8000-000000000621",
+                                           "release-one", centurion::engine::store::activity_effect::idempotent, '6', 10));
+  REQUIRE(scheduled.has_value());
+  auto claimed = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000622", "worker-one", 20, 1000));
+  REQUIRE(claimed.has_value());
+  REQUIRE(claimed->has_value());
+  auto const release = [&](std::string worker, std::uint64_t generation) {
+    return activities.release_lease(centurion::engine::store::activity_heartbeat{
+        .activity_id_      = (**claimed).activity_.id_,
+        .attempt_id_       = (**claimed).attempt_.id_,
+        .worker_id_        = std::move(worker),
+        .lease_generation_ = generation,
+        .now_              = activity_time(30),
+        .lease_expires_at_ = activity_time(30),
+    });
+  };
+
+  // Another worker, or a stale generation, releases nothing: the lease still holds at 40.
+  REQUIRE(release("worker-two", 1).has_value());
+  REQUIRE(release("worker-one", 2).has_value());
+  auto held = activities.recover_expired(activity_time(40));
+  REQUIRE(held.has_value());
+  CHECK(held->retryable_ == 0U);
+
+  // The owner's release ends it at 30, so recovery at 40 retries the activity, long before 1000.
+  REQUIRE(release("worker-one", 1).has_value());
+  auto recovered = activities.recover_expired(activity_time(40));
+  REQUIRE(recovered.has_value());
+  CHECK(recovered->retryable_ == 1U);
+  auto after = activities.find(scheduled->id_);
+  REQUIRE(after.has_value());
+  REQUIRE(after->has_value());
+  CHECK((**after).status_ == activity_status::pending);
+
+  // Released twice is harmless: the activity no longer runs.
+  CHECK(release("worker-one", 1).has_value());
+}

@@ -957,6 +957,17 @@ public:
   auto heartbeat(const activity_heartbeat& request) -> std::expected<activity, error>;
 
   /**
+   * @brief End a running attempt's lease now, under worker and generation fencing.
+   *
+   * For a worker that stops before its attempt finished: recovery may then act on the attempt at once,
+   * by the same rules as an expired lease, instead of waiting for the lease to run out.
+   * `lease_expires_at_` is ignored; the lease ends at `now_`.
+   * @param request Current ownership proof and the release time.
+   * @return Success, also when the lease was no longer this worker's to release.
+   */
+  auto release_lease(const activity_heartbeat& request) -> std::expected<void, error>;
+
+  /**
    * @brief Record forward-only external dispatch progress under lease fencing.
    * @param request Current ownership proof and observed dispatch state.
    * @return Success or a stale-ownership or invalid-state error.
