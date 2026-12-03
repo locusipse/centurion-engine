@@ -1,6 +1,6 @@
 # ADR 0013 — A settled wait reads its run on the scheduler's thread
 
-**Status** · Proposed
+**Status** · Accepted
 
 ## Context
 
