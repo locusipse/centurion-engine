@@ -230,6 +230,18 @@ public:
   }
 };
 
+// Whether a claim or admission lost to a commit made since its snapshot was read: an optimistic-sequence
+// conflict, or a pause or cancel recorded in between, which the store refuses as `invalid_state`. Either
+// way the run is skipped; the next pass's run-control reconciliation settles a controlled run.
+auto lost_scan_race(store::workflow_repository& repository, std::string_view run_id, const store::error& failure) -> bool {
+  if (failure.code() == store::error_code::conflict)
+    return true;
+  if (failure.code() != store::error_code::invalid_state)
+    return false;
+  auto current = repository.run(run_id);
+  return current && *current && (**current).control_intent_.has_value();
+}
+
 } // namespace
 
 /// @cond internal
@@ -403,7 +415,7 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
         .created_at_         = _clock(),
     });
     if (!claimed) {
-      if (claimed.error().code() == store::error_code::conflict) {
+      if (lost_scan_race(*_repository, candidate.id_, claimed.error())) {
         continue;
       }
       return std::unexpected(error(error_code::store, std::string(claimed.error().message())));
@@ -453,8 +465,8 @@ auto workflow_worker::admit_one(const store::workflow_run& snapshot) -> std::exp
       .created_at_         = _clock(),
   });
   if (!result) {
-    if (result.error().code() == store::error_code::conflict) {
-      // Racing admitter committed the transition first; conflict is not an
+    if (lost_scan_race(*_repository, snapshot.id_, result.error())) {
+      // A racing admitter, or a pause or cancel, committed first; that is not an
       // error — return false so the caller can silently skip this run.
       return false;
     }
