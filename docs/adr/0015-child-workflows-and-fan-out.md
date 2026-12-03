@@ -1,6 +1,6 @@
 # ADR 0015 — Child workflows and fan-out
 
-**Status** · Proposed
+**Status** · Accepted
 
 ## Context
 
@@ -333,7 +333,10 @@ their histories replay unchanged.
    children are named workflows with JSON inputs, as Centurion decided.
    Rejected.
 
-## Open questions for the owner
+## Questions settled at acceptance
+
+The owner accepted the decision as written, so each question below takes the
+answer this ADR proposes. Any of them can be reopened by a later ADR.
 
 1. Is raising the attempt ceiling's bound to 2^20 right, or should a group be
    able to give each child a budget slice of its own?
