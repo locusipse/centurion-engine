@@ -259,6 +259,40 @@ TEST_CASE("script runs reuse their generated definition and wait on interactions
   CHECK(waiting->run_->status_ == st::run_status::waiting_user);
 }
 
+TEST_CASE("concurrent starts of one script from several runtimes share one definition", "[runtime][script][concurrency]") {
+  // Each runtime has its own connection, as separate processes would. They start the same script at once,
+  // so each looks for the generated definition before any has added it.
+  workspace                space;
+  constexpr int            runtimes = 8;
+  constexpr int            rounds   = 10;
+  std::vector<rt::runtime> hosts;
+  for (int i = 0; i < runtimes; ++i) {
+    hosts.push_back(open(space));
+  }
+  for (int round = 0; round < rounds; ++round) {
+    auto const                                              name = std::format("shared-{}", round);
+    std::latch                                              go(runtimes);
+    std::vector<std::expected<st::workflow_run, rt::error>> started(
+        runtimes, std::unexpected(rt::error{rt::error_code::invalid, "not run"}));
+    {
+      std::vector<std::jthread> callers;
+      for (int i = 0; i < runtimes; ++i) {
+        callers.emplace_back([&, i] {
+          go.arrive_and_wait();
+          started[static_cast<std::size_t>(i)] = rt::start_script_run(
+              hosts[static_cast<std::size_t>(i)],
+              rt::script_start{.source_ = "return workflow.complete('{}')", .name_ = name, .principal_ = "local"});
+        });
+      }
+    }
+    for (auto const& run : started) {
+      INFO(std::format("round {}: {}", round, run ? std::string{"started"} : std::string{run.error().message()}));
+      REQUIRE(run.has_value());
+      CHECK(run->definition_id_ == started.front()->definition_id_);
+    }
+  }
+}
+
 TEST_CASE("checking a script evaluates it once and stores nothing", "[runtime][script]") {
   workspace space;
   auto      host    = open(space);
