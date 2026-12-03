@@ -935,3 +935,89 @@ TEST_CASE("publish after quiesce does not wake the supervisor or crash", "[notif
   auto result = notifier.wait("run-shutdown", 0U, ss.get_token());
   CHECK_FALSE(result.has_value());
 }
+
+TEST_CASE("an evaluation the scheduler's stop interrupts returns its run (ADR-0016)", "[workflow][worker][shutdown]") {
+  // The scope's stop lands while the evaluator runs, so the worker commits nothing of the evaluation. The run must not
+  // stay `running`: it is suspended with reason `scheduler_stopped`, then resumed if it may resume on its own.
+  using centurion::engine::store::run_status;
+  const bool                                    auto_resume = GENERATE(true, false);
+  workflow_workspace                            workspace;
+  auto                                          database = open_database(workspace.database_path());
+  centurion::engine::store::workflow_repository repository(database);
+  centurion::engine::store::activity_repository activities(database);
+  const auto                                    run_id = seed_runnable(repository, "fake-1", "fake.complete(input)", auto_resume);
+  centurion::engine::async::task_scope*         stopping = nullptr;
+  centurion::engine::workflow::evaluator_registry registry;
+  REQUIRE(registry
+              .register_evaluator(centurion::engine::workflow::evaluator_registration{
+                  .engine_version_ = "fake-1",
+                  .handler_        = [&stopping](centurion::engine::workflow::evaluation_context context)
+                      -> centurion::engine::async::task<centurion::engine::workflow::evaluation_result> {
+                    stopping->request_stop();
+                    co_return centurion::engine::workflow::evaluation_result{
+                        .status_            = centurion::engine::workflow::evaluation_status::completed,
+                        .result_json_       = context.run_.input_json_,
+                        .error_json_        = std::nullopt,
+                        .replayed_commands_ = {},
+                        .activity_          = std::nullopt,
+                    };
+                  },
+              })
+              .has_value());
+  identifier_sequence identifiers;
+  auto                worker = centurion::engine::workflow::workflow_worker::create(
+      repository, activities, registry, [] { return workflow_time(10); }, [&identifiers] { return identifiers(); });
+  REQUIRE(worker.has_value());
+  centurion::engine::async::manual_executor executor;
+  centurion::engine::async::task_scope      scope(executor);
+  stopping = &scope;
+  REQUIRE(worker->dispatch_one(scope).value());
+  executor.run_until_idle();
+  auto joined = scope.join();
+  CHECK(joined.failures_.empty());
+  CHECK(worker->evaluator_drained(run_id));
+
+  auto run = repository.run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).status_ == (auto_resume ? run_status::runnable : run_status::suspended));
+  CHECK_FALSE((**run).result_json_.has_value());
+
+  auto events = repository.events(run_id);
+  REQUIRE(events.has_value());
+  std::vector<std::string> tail;
+  for (const auto& event : *events) {
+    if (event.payload_json_.find("scheduler_stopped") != std::string::npos)
+      tail.push_back(event.event_type_);
+  }
+  CHECK(tail == (auto_resume ? std::vector<std::string>{"workflow.suspended", "workflow.resumed"}
+                             : std::vector<std::string>{"workflow.suspended"}));
+}
+
+TEST_CASE("a run claimed as the scheduler stops, before its evaluation starts, is handed back (ADR-0016)",
+          "[workflow][worker][shutdown]") {
+  workflow_workspace                              workspace;
+  auto                                            database = open_database(workspace.database_path());
+  centurion::engine::store::workflow_repository   repository(database);
+  centurion::engine::store::activity_repository   activities(database);
+  const auto                                      run_id = seed_runnable(repository);
+  centurion::engine::workflow::evaluator_registry registry;
+  auto                                            calls = std::make_shared<std::atomic_size_t>(0);
+  REQUIRE(registry.register_evaluator({.engine_version_ = "fake-1", .handler_ = successful_evaluator(calls)}).has_value());
+  identifier_sequence identifiers;
+  auto                worker = centurion::engine::workflow::workflow_worker::create(
+      repository, activities, registry, [] { return workflow_time(10); }, [&identifiers] { return identifiers(); });
+  REQUIRE(worker.has_value());
+  centurion::engine::async::manual_executor executor;
+  centurion::engine::async::task_scope      scope(executor);
+  scope.request_stop();
+  static_cast<void>(worker->dispatch_one(scope));
+  executor.run_until_idle();
+  static_cast<void>(scope.join());
+
+  CHECK(calls->load() == 0U);
+  auto run = repository.run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).status_ == centurion::engine::store::run_status::runnable);
+}

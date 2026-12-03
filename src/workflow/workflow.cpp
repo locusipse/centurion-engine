@@ -242,6 +242,52 @@ auto lost_scan_race(store::workflow_repository& repository, std::string_view run
   return current && *current && (**current).control_intent_.has_value();
 }
 
+// ADR-0016: hand back a claimed run whose evaluation the scheduler's stop interrupted, or never let start, by the
+// transitions startup recovery writes, with reason `scheduler_stopped`: suspended, then runnable if it may resume on
+// its own. Fenced on the claim's sequence; a refusal means the run moved or a control intent arrived, and whoever
+// moved it owns it. Never fails the stop: on a store error the run stays `running` until the next recovery.
+auto return_interrupted_run(store::workflow_repository& repository, const store::workflow_run& claimed,
+                            const identifier_source& identifiers, const clock_source& clock) -> void {
+  const auto transition = [&](const store::workflow_run& run, store::run_status target, std::string_view event_type,
+                              std::optional<std::string> error_json) {
+    return repository.transition_run(store::run_transition{
+        .run_id_             = run.id_,
+        .expected_status_    = run.status_,
+        .expected_sequence_  = run.last_event_sequence_,
+        .target_status_      = target,
+        .result_json_        = std::nullopt,
+        .error_json_         = std::move(error_json),
+        .event_id_           = identifiers(),
+        .event_type_         = std::string{event_type},
+        .command_key_        = std::nullopt,
+        .activity_id_        = std::nullopt,
+        .causation_event_id_ = std::nullopt,
+        .correlation_id_     = run.root_run_id_,
+        .payload_json_       = R"json({"reason":"scheduler_stopped","schema_version":1})json",
+        .created_at_         = clock(),
+    });
+  };
+  const auto refused = [&](std::string_view step, const store::error& failure) {
+    if (failure.code() == store::error_code::conflict || failure.code() == store::error_code::invalid_state) {
+      centurion::engine::log::info("left run {} as it is after the scheduler stopped: it moved since its claim ({})", claimed.id_,
+                                   failure.message());
+      return;
+    }
+    centurion::engine::log::warn("could not {} run {} after the scheduler stopped: {}", step, claimed.id_, failure.message());
+  };
+  auto suspended =
+      transition(claimed, store::run_status::suspended, "workflow.suspended",
+                 R"json({"class":"scheduler_stopped","message":"workflow evaluation was interrupted","schema_version":1})json");
+  if (!suspended) {
+    refused("suspend", suspended.error());
+    return;
+  }
+  if (!suspended->auto_resume_)
+    return;
+  if (auto resumed = transition(*suspended, store::run_status::runnable, "workflow.resumed", std::nullopt); !resumed)
+    refused("resume", resumed.error());
+}
+
 } // namespace
 
 /// @cond internal
@@ -437,9 +483,12 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
     }
     state->active_->fetch_add(1, std::memory_order_acq_rel);
     if (!scope.spawn(execute(state))) {
-      std::scoped_lock lock(_runtime->mutex_);
-      _runtime->executions_.erase(state->run_.id_);
+      {
+        std::scoped_lock lock(_runtime->mutex_);
+        _runtime->executions_.erase(state->run_.id_);
+      }
       state->active_->fetch_sub(1, std::memory_order_acq_rel);
+      return_interrupted_run(*_repository, state->run_, _identifiers, _clock);
       return std::unexpected(error(error_code::scope_stopped, "workflow scope stopped before evaluator dispatch"));
     }
     return true;
@@ -523,6 +572,9 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
     result = internal_failure();
   }
   if (cancellation.stop_requested() || state->control_stop_.stop_requested()) {
+    // The scheduler is stopping (not only this run's pause or cancel, which run control settles): hand the run back.
+    if (cancellation.stop_requested())
+      return_interrupted_run(*_repository, state->run_, _identifiers, _clock);
     co_return;
   }
   const auto expected_control_race = [this, &state](const store::error& failure) {
