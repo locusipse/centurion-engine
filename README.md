@@ -1,44 +1,152 @@
 # centurion-engine
 
-A durable, deterministic workflow engine for C++26, extracted from
-Centurion. Workflows are sandboxed Lua scripts. Their progress is an
-append-only event history in SQLite, and every effect leaves the script as a
-typed, recorded activity. Any run can be replayed from its history, and a
-replay that diverges from it fails closed as `nondeterministic`.
+A durable, deterministic workflow engine for C++26 that you embed in your own
+program.
 
-**Status:** P0 (bootstrap) is in place: build machinery, conventions and an
-empty `version` module. No engine code has moved yet. See
-[`docs/extraction-plan.md`](docs/extraction-plan.md).
+Workflows are sandboxed Lua scripts. Anything that touches the outside world
+leaves the script as a typed **activity** that your program implements in
+C++. Every decision and every activity result is recorded in an append-only
+history in one SQLite file. So:
 
-## What it is
+- **A run survives a crash.** A restarted process recovers the run and
+  continues from its history. Completed activities don't run again.
+- **A run can be replayed.** Evaluating the script again against its history
+  must reproduce the same decisions. A replay that diverges fails closed as
+  `nondeterministic`.
+- **Effects are accounted for.** Each activity declares how safe it is to
+  repeat. One with an outside effect records evidence of what it did, so
+  after a crash the engine can tell whether the effect happened instead of
+  guessing.
 
-- **Core library.** Run state machine, command-history replay and
-  nondeterminism detection, the sandboxed Lua host, the activity scheduler
-  with leases and effect-evidence reconciliation, the extension registry for
-  consumer-supplied activities, workflow bundles, run control
-  (pause/resume/cancel), and recovery after a crash.
-- **A CLI**, `centurion-workflow`. It runs the engine in-process against one
-  SQLite file, with no daemon. Commands cover migrating the database,
-  installing bundles, starting and following runs, controlling runs, and
-  replaying and exporting history.
-- **Extensible.** A consumer links the engine and its command-line library,
-  registers its own activities, writes its own command handlers, ships its
-  own Lua bundles, and builds its own binary. [planar-impulsor](https://github.com/rdrsss/planar-impulsor)
-  is the first consumer.
+It runs in-process: no daemon, no server, no network. The engine's own CLI,
+`centurion-workflow`, is one such program, and so is any consumer you build.
 
-## What it is not
+## A first look
 
-Centurion's agent runtime, model router, tool gateway, console, gRPC daemon
-and TUI stay in Centurion. Centurion becomes a consumer of this engine.
+```lua
+-- A workflow: deterministic Lua, no I/O.
+local input = json.decode(workflow.input())
+local reply = json.decode(workflow.activity("greeting", "example.greet@1", json.encode({ name = input.name })))
+workflow.complete(json.encode({ greeting = reply.text }))
+```
+
+```cpp
+// Your program: serve the activity, open the runtime, run the workflow.
+auto executor   = async::thread_executor{};
+auto extensions = make_extensions(executor); // registers example.greet@1
+auto host       = runtime::runtime::open({.database_ = {.path_ = "app.db"}, .extensions_ = *extensions});
+host->recover();
+runtime::install_bundles(host->bundles(), "bundles", [&] { return host->new_identifier(); }, runtime::utc_now());
+auto run = runtime::start_bundle_run(*host, {.name_ = "greet", .input_json_ = R"({"name":"Ada"})", .principal_ = "local"});
+host->run_until_settled(run->id_, std::chrono::seconds{30});
+```
+
+The full, tested version is the [hello-activity example](src/examples/hello-activity/README.md).
+
+## Quick start
+
+You need CMake 4.5+, LLVM clang 23+ with its libc++, Ninja and Doxygen. On
+macOS: `brew install llvm cmake ninja doxygen`. Details are in
+[toolchain](docs/toolchain.md).
+
+```sh
+make test-all       # build, unit tests, format check, documentation lint
+build/debug/bin/hello-activity src/examples/hello-activity/bundles Ada
+# {"greeting":"Hello, Ada!"}
+
+# Run a Lua script directly with the engine's CLI:
+echo 'workflow.complete(json.encode({ sum = 1 + 2 }))' > sum.lua
+build/debug/bin/centurion-workflow --database demo.db script run --engine-version lua-5.5-v5 --wait sum.lua
+# 01a2…  completed  sequence 4  created …
+#   result: {"sum":3}
+```
+
+## What's in it
+
+- **The engine.** The run state machine, command-history replay and
+  nondeterminism detection, the sandboxed Lua host, and an activity
+  scheduler with leases, retries and effect-evidence reconciliation. Also
+  workflow bundles with input contracts, run control (pause, resume,
+  cancel), per-run resource budgets, and recovery after a crash.
+- **An extension registry** for your activities. Each one has a frozen
+  contract: name and version, schema digests, effect class and required
+  capabilities.
+- **`centurion-workflow`**, a CLI over one SQLite file. It migrates the
+  database, installs bundles, starts and follows runs, controls them, and
+  replays and exports their history ([CLI](docs/cli.md)). It reads any
+  consumer's database too.
+- **Libraries** a consumer can reuse: errors, JSON, logging, async
+  executors, crypto, and a command-line framework over CLI11
+  ([libraries](docs/libs/README.md)).
+- **[Examples](src/examples/README.md)**, built and tested with everything
+  else.
+
+## Using it from your project
+
+There are no packages or releases yet. Build the engine as a CMake
+subproject, for example from a git submodule:
+
+```cmake
+cmake_minimum_required(VERSION 4.5)
+project(my_app LANGUAGES C CXX)
+
+add_subdirectory(extern/centurion-engine EXCLUDE_FROM_ALL SYSTEM)
+
+add_executable(my_app main.cpp)
+target_sources(my_app PRIVATE FILE_SET CXX_MODULES FILES activities.cppm)
+target_compile_features(my_app PRIVATE cxx_std_26)
+set_target_properties(my_app PROPERTIES CXX_MODULE_STD ON)
+target_link_libraries(my_app PRIVATE centurion_engine::runtime centurion_engine::extension
+                                     centurion_engine::activity centurion_engine::async)
+```
+
+Your build must use the same toolchain: clang 23+ with libc++ and
+`import std`. The simplest way is the engine's own toolchain file:
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=extern/centurion-engine/cmake/llvm-toolchain.cmake
+```
+
+Link the `centurion_engine::<module>` target for each module you import.
+The examples aren't built in a subproject. Then:
+
+1. Write your activities as `extension::activity_handler`s and register them
+   in an `extension::registry` ([the example](src/examples/hello-activity/README.md)).
+2. Open a `runtime::runtime` with the registry in `runtime_options::extensions_`.
+3. Install your Lua bundles and start runs. Drive them with
+   `run_until_settled` (run one, then stop), `start()` (keep scheduling until
+   `stop()`), or `drain()` (step by hand, for tests).
+4. For a command line, build your own binary on `centurion.engine.cli`
+   ([building another binary](docs/cli.md#building-another-binary)).
+
+What a consumer may and may not do with the engine's tables is in
+[schema](docs/schema.md).
+
+## Status
+
+The engine is built and in use. Its first consumer is
+[planar-impulsor](https://github.com/rdrsss/planar-impulsor), which drives
+live chats with coding agents from Lua scenarios. The engine was extracted
+from Centurion, which will consume it too. Centurion's agent runtime, model
+router, tool gateway and daemon stay there.
+
+Not built yet: parallel steps within one run, durable timers in Lua,
+multi-file bundles, settling an ambiguous effect from outside evidence, and
+installable packages. The open gaps are listed in the
+[extraction plan](docs/extraction-plan.md#5-gaps-found-for-the-first-consumer-planar-impulsor).
 
 ## Documents
 
 | Topic | Document |
 |---|---|
-| What moves, in what order, and what has to change | [docs/extraction-plan.md](docs/extraction-plan.md) |
+| Examples, and how to add one | [src/examples/](src/examples/README.md) |
+| The CLI, its exit codes, and building another binary | [docs/cli.md](docs/cli.md) |
 | Layers, module names and the module map | [docs/architecture.md](docs/architecture.md) |
 | Decisions | [docs/adr/](docs/adr/README.md) |
 | Data model: tables, relationships, state machines | [docs/data-model.md](docs/data-model.md) |
+| The schema's migrations, and what consumers may do with it | [docs/schema.md](docs/schema.md) |
+| Reusable libraries | [docs/libs/](docs/libs/README.md) |
 | Building: toolchain, presets, gates | [docs/toolchain.md](docs/toolchain.md) |
 | Third-party packages | [docs/dependencies.md](docs/dependencies.md) |
+| What moved from Centurion, and the open gaps | [docs/extraction-plan.md](docs/extraction-plan.md) |
 | Contributor and agent rules | [CLAUDE.md](CLAUDE.md) |
