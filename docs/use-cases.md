@@ -123,15 +123,15 @@ daemon Centurion needs, so both consumers drive one design.
 | Per-call retry policy and timeout from Lua | S15 | both | New engine version; ADR |
 | Activity failures as values | S8 | both | New engine version: `workflow.try_activity` or an option, returning `nil, error`; ADR |
 | Child workflows, fan-out and fan-in (G3) | S6, S7 | both | Lineage, a parent waiting on several commands, propagation of cancellation; ADR |
-| Daemon transport, principals and push | H3, H5, S19 | both | A transport module and a `serve` that speaks it; ADR (public consumer API, concurrency topology) |
-| Remote activity workers | H5 | media-vault | Claim, heartbeat and complete over the transport; ADR |
+| Daemon transport, principals and push | H3, H5, S19 | both | A transport module and a `serve` that speaks it; [ADR-0014](adr/0014-shared-engine-daemon.md) (proposed) |
+| Remote activity workers | H5 | media-vault | Claim, heartbeat and complete over the transport; [ADR-0014](adr/0014-shared-engine-daemon.md) (proposed) |
 | Durable timers | S10 | both | `workflow.sleep` / `workflow.until` on a new engine version; ADR |
 | Dedup and per-resource exclusion | S13 | media-vault | A start that joins the active run for a key, and named locks across runs; ADR |
 | History rollover (`continue_as_new`) and a longer run deadline | S5, S17 | media-vault, Centurion | ADR |
 | Signals | S12 | Centurion, media-vault | ADR |
 | Schedules and triggers | S11 | Centurion, media-vault | In the daemon; ADR |
 | Activity progress and priorities | S14, S18, S19 | media-vault | ADR |
-| Answering interactions from the CLI and transports | S9 | Centurion | CLI command; part of the transport ADR |
+| Answering interactions from the CLI and transports | S9 | Centurion | CLI command; part of the transport ADR, [ADR-0014](adr/0014-shared-engine-daemon.md) (proposed) |
 | Settling ambiguous effects from outside evidence (G9) | S16 | planar-impulsor | ADR (already recorded in the [extraction plan](extraction-plan.md)) |
 | Retrying a non-repeatable activity whose evidence proves nothing started | S16 | planar-impulsor, media-vault | Recovery acts on `reconcile`'s `retry` (no admitted intent) as well as on proven outcomes, or the worker records `dispatched` only once the intent commits; ADR (durability model) |
 
