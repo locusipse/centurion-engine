@@ -23,6 +23,7 @@ Find the area you're touching and read that source of truth first.
 | The engine schema's migrations, and what consumers may do with it | [docs/schema.md](docs/schema.md) |
 | The `centurion-workflow` commands, exit codes, handler layout, and building another binary | [docs/cli.md](docs/cli.md) |
 | Example consumers, and how to add one | [src/examples/README.md](src/examples/README.md) |
+| Consumers' workflow shapes and hosting, what's supported, the gaps, and the examples planned | [docs/use-cases.md](docs/use-cases.md) |
 | Toolchain, presets, sanitizers, editor setup | [docs/toolchain.md](docs/toolchain.md) |
 | Engine semantics not yet moved (replay, Lua host, activities, schema) | Centurion's `docs/workflow-engine.md` and `docs/data-model.md` at `b98cb4aa` |
 
