@@ -30,12 +30,12 @@ pattern or a limit (stated); **no**, needs an engine change.
 |---|---|---|---|---|
 | S1 | **Single step**: one activity, then complete | Centurion `agent.run`; media-vault `MetadataImport`, `MetadataExport` | yes | [hello-activity](../src/examples/hello-activity/README.md) |
 | S2 | **Sequential pipeline**: each step's result feeds the next | Centurion `interactive.chat.turn`; media-vault `SourceScan`, `GalleryIngestion` | yes | |
-| S3 | **Branching** on a step's result | media-vault `SourceScan` (reachable? authoritative? any galleries?); Centurion reviewer verdict routing | yes | Plain Lua over decoded results |
-| S4 | **Bounded loop**: repeat until a condition or a cap | Centurion request-changes loop (capped); media-vault `HistoryRetention` (delete pages until none left) | yes | Within the run's attempt budget |
+| S3 | **Branching** on a step's result | media-vault `SourceScan` (reachable? authoritative? any galleries?); Centurion reviewer verdict routing | yes | Plain Lua over decoded results. [branch-and-loop](../src/examples/branch-and-loop/README.md) |
+| S4 | **Bounded loop**: repeat until a condition or a cap | Centurion request-changes loop (capped); media-vault `HistoryRetention` (delete pages until none left) | yes | Within the run's attempt budget. [branch-and-loop](../src/examples/branch-and-loop/README.md) |
 | S5 | **Long per-item loop** over thousands of items, resumable from where it stopped | media-vault `FaceScan`, `ThumbnailWarmup`; planned `ai_transcription` (hours to days) | partial | One activity per item doesn't scale: a run admits at most 65,536 attempts, and every evaluation replays the whole history, so cost grows with the square of the items. Pattern: one long activity per phase, or per chunk, that checkpoints through `evidence_publisher::publish_checkpoint` and resumes from its last checkpoint. Unproven: a Lua-called activity has one attempt, so whether a crashed chunk runs again depends on recovery and its effect class; the `chunked-checkpoint` example settles it. Missing for unbounded work: history rollover (`continue_as_new`) |
 | S6 | **Fan-out / fan-in** to child workflows: wait for all, bounded concurrency, `fail_fast` or `collect_all` | media-vault `LibraryScan` (one child per source), `SourceScan` (one per gallery, thousands); Centurion coder waves | no | Gap G3. Today a run has one outstanding command. Children need lineage, cancellation that propagates, and a parent that can settle succeeded while recording failed children |
-| S7 | **Start and forget**: a workflow starts another and doesn't wait | media-vault `GalleryIngestion` → `ThumbnailWarmup`; source added → first scan → `FaceScan` | partial | Pattern: a consumer activity that calls `start_bundle_run` with a request key derived from the run and step, so a retry finds the same run. A host function would be simpler and visible in history |
-| S8 | **Compensation**: clean up when a step fails | media-vault `GalleryIngestion` (`recordRefreshFailure`, then rethrow); Centurion abort keeps evidence | partial | An activity failure stops the evaluation; `pcall` can't catch it. Pattern: the activity reports an expected failure as a successful result (`{"ok":false,...}`) and the script branches. Missing: failures as values the script can inspect |
+| S7 | **Start and forget**: a workflow starts another and doesn't wait | media-vault `GalleryIngestion` → `ThumbnailWarmup`; source added → first scan → `FaceScan` | partial | Pattern: a consumer activity that calls `start_bundle_run` with a request key derived from the run and step, so a retry finds the same run. A host function would be simpler and visible in history. [start-and-forget](../src/examples/start-and-forget/README.md) |
+| S8 | **Compensation**: clean up when a step fails | media-vault `GalleryIngestion` (`recordRefreshFailure`, then rethrow); Centurion abort keeps evidence | partial | An activity failure stops the evaluation; `pcall` can't catch it. Pattern: the activity reports an expected failure as a successful result (`{"ok":false,...}`) and the script branches. Missing: failures as values the script can inspect. [compensation](../src/examples/compensation/README.md) |
 | S9 | **Human in the loop**: ask, wait, continue with the answer | Centurion open-question escalation | partial | `workflow.interact` (question, approval, choice, expiry) is built. Answering is through `interaction_repository`; `centurion-workflow` has no command for it, and Centurion's own transports can't answer for a bundle run |
 | S10 | **Durable timer**: sleep, or wait until a time | Centurion `timer.sleep`; media-vault startup steps 1 s apart, debounced publication | no | Today only activity retries are timed. Pattern: compute a deadline in Lua and pass it to an activity that waits (planar-impulsor does this), which holds a lease the whole time |
 | S11 | **Schedules and triggers**: cron, interval, once; missed-run, overlap and coalescing policy | Centurion phase 10; media-vault startup maintenance and refresh coalescing (no cron today) | no | Host-side. A consumer can schedule starts itself with request keys; a shared daemon should own it |
@@ -55,7 +55,7 @@ pattern or a limit (stated); **no**, needs an engine change.
 | # | Topology | Who | Status | Notes |
 |---|---|---|---|---|
 | H1 | **Embedded, run to completion** (`run_until_settled`) | planar-impulsor, the CLI's `--wait` | yes | [hello-activity](../src/examples/hello-activity/README.md) |
-| H2 | **Embedded, long-lived** (`start()` until `stop()`) | an app process | yes | Callers inside the process must not use the repository accessors from other threads while the scheduler runs (ADR-0013); there is no thread-safe start or follow API yet |
+| H2 | **Embedded, long-lived** (`start()` until `stop()`) | an app process | partial | While the scheduler's thread runs, no other thread may use the runtime: a `start_bundle_run` from another thread collides with the scheduler's transaction (`cannot start a transaction within a transaction`) and stops the scheduler. Start runs before `start()`, or through another connection. A thread-safe start and follow API is part of ADR-0014. And a run-to-completion wait (`run_until_settled` on a stopped runtime) stops the scheduler when its run settles, leaving other runs' in-flight activities to wait out their leases (30 s by default); see [start-and-forget](../src/examples/start-and-forget/README.md) |
 | H3 | **Shared daemon, several callers** | Centurion's `centuriond`; proposed for media-vault | partial | See below |
 | H4 | **Several equal executors over one database** | media-vault today (app, `mediavault run`, `mediavault worker`) | no | Run evaluation has one owner, in-process. Under the engine, media-vault would move to H3: one engine process per workspace, with the app and CLIs as callers |
 | H5 | **A caller in another language** | media-vault (Swift) | no | See below |
@@ -142,7 +142,7 @@ tested with everything else. An example lands with the feature it shows, so
 | Example | Shows | Needs |
 |---|---|---|
 | [hello-activity](../src/examples/hello-activity/README.md) | S1, S2, H1 | built |
-| `branch-and-loop` | S3, S4: decide on results, loop until done with a cap | now |
+| [branch-and-loop](../src/examples/branch-and-loop/README.md) | S3, S4: decide on results, loop until done with a cap | built |
 | `chunked-checkpoint` | S5: one activity per chunk that checkpoints and resumes after a crash (a killed process in the test) | now |
 | `at-most-once` | S16: an `unsafe` effect with intent and outcome evidence, and what recovery does after a crash between them | now |
 | `human-approval` | S9: `workflow.interact`, answered by a second caller | now |
@@ -150,8 +150,8 @@ tested with everything else. An example lands with the feature it shows, so
 | `long-activity` | S17: a heartbeating activity that outlives its lease length | now |
 | `capacity-lanes` | S14: per-contract and per-run concurrency limits | now |
 | `shared-daemon` | H3: one `serve` process, several caller processes over one database, each with its own principal; later, the same callers over the transport | now (database), later (transport) |
-| `start-and-forget` | S7: a child run started from an activity with a stable request key | now (pattern), later (host function) |
-| `compensation` | S8: cleanup after a failed step | now (pattern), later (failures as values) |
+| [start-and-forget](../src/examples/start-and-forget/README.md) | S7: a child run started from an activity with a stable request key | built (pattern); later, the host function |
+| [compensation](../src/examples/compensation/README.md) | S8: cleanup after a failed step | built (pattern); later, failures as values |
 | `retry-backoff` | S15 | per-call retry policy |
 | `fan-out` | S6: a parent waiting on children with a concurrency bound | G3 |
 | `timer` | S10 | durable timers |
