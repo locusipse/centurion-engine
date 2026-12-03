@@ -140,6 +140,7 @@ installable packages. The open gaps are listed in the
 | Topic | Document |
 |---|---|
 | Examples, and how to add one | [src/examples/](src/examples/README.md) |
+| Workflow shapes and hosting the consumers need, what's supported, and the gaps | [docs/use-cases.md](docs/use-cases.md) |
 | The CLI, its exit codes, and building another binary | [docs/cli.md](docs/cli.md) |
 | Layers, module names and the module map | [docs/architecture.md](docs/architecture.md) |
 | Decisions | [docs/adr/](docs/adr/README.md) |
