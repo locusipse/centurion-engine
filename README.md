@@ -150,3 +150,8 @@ installable packages. The open gaps are listed in the
 | Third-party packages | [docs/dependencies.md](docs/dependencies.md) |
 | What moved from Centurion, and the open gaps | [docs/extraction-plan.md](docs/extraction-plan.md) |
 | Contributor and agent rules | [CLAUDE.md](CLAUDE.md) |
+
+## License
+
+[MIT](LICENSE). The third-party packages ([dependencies](docs/dependencies.md))
+keep their own licenses, which ship with their trees under `vendor/`.
