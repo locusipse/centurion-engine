@@ -1,6 +1,6 @@
 # ADR 0014 — A shared engine daemon: transport, principals and remote activity workers
 
-**Status** · Proposed
+**Status** · Accepted
 
 ## Context
 
@@ -362,7 +362,10 @@ scheduler's thread runs, no other thread uses the runtime's connection.
    schedules and triggers in the daemon (S11); activity progress reports on
    the follow stream (S19).
 
-## Open questions for the owner
+## Questions settled at acceptance
+
+The owner accepted the decision as written, so each question below takes the
+answer this ADR proposes. Any of them can be reopened by a later ADR.
 
 1. Is the scope label in `unix:<uid>:<scope>` worth having, or should
    phase 1 use one principal per uid and add scopes when a consumer asks?
