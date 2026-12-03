@@ -141,7 +141,7 @@ daemon Centurion needs, so both consumers drive one design.
 | Answering interactions from the CLI and transports | S9 | Centurion | CLI command; part of the transport ADR, [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |
 | Lanes that queue: claim an attempt only when its type has a free slot, rather than claiming, refusing and retrying a second later | S14 | media-vault | Claim-side admission per contract; ADR (concurrency topology) |
 | Settling ambiguous effects from outside evidence (G9) | S16 | planar-impulsor | ADR (already recorded in the [extraction plan](extraction-plan.md)) |
-| Releasing an evaluation the scheduler's stop interrupts | H2 | all embedded hosts | `stop()` returns an interrupted run to `runnable` as startup recovery does (suspended, then auto-resumed), instead of leaving it `running` until the next open; ADR (durability model) |
+| Releasing an evaluation the scheduler's stop interrupts | H2 | all embedded hosts | `stop()` returns an interrupted run to `runnable` as startup recovery does (suspended, then auto-resumed), instead of leaving it `running` until the next open; [ADR-0016](adr/0016-stop-returns-interrupted-evaluations.md) (proposed) |
 | Retrying a non-repeatable activity whose evidence proves nothing started | S16 | planar-impulsor, media-vault | Recovery acts on `reconcile`'s `retry` (no admitted intent) as well as on proven outcomes, or the worker records `dispatched` only once the intent commits; ADR (durability model) |
 
 ## Addendum: examples for every use case
