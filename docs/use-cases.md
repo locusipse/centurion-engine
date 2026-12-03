@@ -68,11 +68,13 @@ processes each starting five script runs against the same database without
 fallback scan and completed every run it was given, with no transport at
 all: the database is the queue. Two findings:
 
-- **Concurrent starts of the same script race** (bug). Two of the fifteen
-  `script run` calls failed with `insert workflow definition: UNIQUE
+- **Concurrent starts of the same script raced** (bug, fixed). Two of the
+  fifteen `script run` calls failed with `insert workflow definition: UNIQUE
   constraint failed: workflow_definitions.name, workflow_definitions.version`:
-  installing the generated definition checks and then inserts, and two
-  processes both checked first. Bundles, installed once, don't hit this.
+  installing the generated definition checked and then inserted, and two
+  processes both checked first. A script start now finds or adds its
+  definition inside the run's write transaction, and the same trial
+  completes all fifteen.
 - **Callers aren't isolated by principal**: each principal's `run list
   --all` showed every caller's runs.
 
@@ -118,7 +120,6 @@ daemon Centurion needs, so both consumers drive one design.
 
 | Gap | Shapes | Consumers | Change |
 |---|---|---|---|
-| Concurrent definition install race | H3 | all | Bug fix: install the generated definition with insert-or-reuse in one transaction (red test first) |
 | Per-call retry policy and timeout from Lua | S15 | both | New engine version; ADR |
 | Activity failures as values | S8 | both | New engine version: `workflow.try_activity` or an option, returning `nil, error`; ADR |
 | Child workflows, fan-out and fan-in (G3) | S6, S7 | both | Lineage, a parent waiting on several commands, propagation of cancellation; ADR |
