@@ -36,16 +36,16 @@ pattern or a limit (stated); **no**, needs an engine change.
 | S6 | **Fan-out / fan-in** to child workflows: wait for all, bounded concurrency, `fail_fast` or `collect_all` | media-vault `LibraryScan` (one child per source), `SourceScan` (one per gallery, thousands); Centurion coder waves | no | Gap G3. Today a run has one outstanding command. Children need lineage, cancellation that propagates, and a parent that can settle succeeded while recording failed children |
 | S7 | **Start and forget**: a workflow starts another and doesn't wait | media-vault `GalleryIngestion` → `ThumbnailWarmup`; source added → first scan → `FaceScan` | partial | Pattern: a consumer activity that calls `start_bundle_run` with a request key derived from the run and step, so a retry finds the same run. A host function would be simpler and visible in history. [start-and-forget](../src/examples/start-and-forget/README.md) |
 | S8 | **Compensation**: clean up when a step fails | media-vault `GalleryIngestion` (`recordRefreshFailure`, then rethrow); Centurion abort keeps evidence | partial | An activity failure stops the evaluation; `pcall` can't catch it. Pattern: the activity reports an expected failure as a successful result (`{"ok":false,...}`) and the script branches. Missing: failures as values the script can inspect. [compensation](../src/examples/compensation/README.md) |
-| S9 | **Human in the loop**: ask, wait, continue with the answer | Centurion open-question escalation | partial | `workflow.interact` (question, approval, choice, expiry) is built. Answering is through `interaction_repository`; `centurion-workflow` has no command for it, and Centurion's own transports can't answer for a bundle run |
+| S9 | **Human in the loop**: ask, wait, continue with the answer | Centurion open-question escalation | partial | `workflow.interact` (question, approval, choice, expiry) is built. Answering is through `interaction_repository`, from any connection to the database; [human-approval](../src/examples/human-approval/README.md) answers from a second runtime while the host's scheduler runs, and only the run's owner can list or answer its questions. `centurion-workflow` has no command for it, and Centurion's own transports can't answer for a bundle run |
 | S10 | **Durable timer**: sleep, or wait until a time | Centurion `timer.sleep`; media-vault startup steps 1 s apart, debounced publication | no | Today only activity retries are timed. Pattern: compute a deadline in Lua and pass it to an activity that waits (planar-impulsor does this), which holds a lease the whole time |
 | S11 | **Schedules and triggers**: cron, interval, once; missed-run, overlap and coalescing policy | Centurion phase 10; media-vault startup maintenance and refresh coalescing (no cron today) | no | Host-side. A consumer can schedule starts itself with request keys; a shared daemon should own it |
 | S12 | **Signals**: an outside event delivered to a running run | Centurion webhooks and Planar triggers; media-vault "rerun once more" for the face scan | no | Needs ordered signals with stable IDs in history |
 | S13 | **Dedup and one-at-a-time per resource**: a second request joins the active run; at most one run per source, gallery or workspace | media-vault dedup keys and concurrency keys on every workflow | partial | `request_key` makes a start idempotent for one principal and key, but there is no "join the active run for this resource" and no cross-run mutual exclusion |
-| S14 | **Capacity lanes**: at most N concurrent attempts of a kind | media-vault lanes (gallery enumeration 2, thumbnails 2, analysis 1, metadata 1); Centurion supervisor limits | yes | `activity_descriptor::max_concurrent_attempts_` per contract, `run_budget::activity_concurrency_` per run, and `scheduler::daemon_policy` limits. Missing: priorities and a slot reserved for foreground work |
+| S14 | **Capacity lanes**: at most N concurrent attempts of a kind | media-vault lanes (gallery enumeration 2, thumbnails 2, analysis 1, metadata 1); Centurion supervisor limits | yes | `activity_descriptor::max_concurrent_attempts_` per contract, `run_budget::activity_concurrency_` per run, and `scheduler::daemon_policy` limits (4 activities at once by default, shared by every type); see [capacity-lanes](../src/examples/capacity-lanes/README.md). The process limit is a queue, but a per-contract limit is not: an attempt claimed while its type is full is refused with `resource_exhausted` and retried a second later, though a slot may free sooner (gap below). Missing: priorities and a slot reserved for foreground work |
 | S15 | **Retries with backoff**, by error class | media-vault (transient only, `min(60, 2^n)` s with jitter); Centurion activity retry policy | partial | The activity layer has retry timers (`retry_after_`), but every `workflow.activity` call is frozen at one attempt and no timeout. Missing: a retry policy and timeout per call from Lua |
 | S16 | **Effects that must not repeat**: at most once, or reconciled from evidence | planar-impulsor `send`; Centurion effect classes | yes | Effect classes, intent and outcome evidence, reconciliation; see [at-most-once](../src/examples/at-most-once/README.md). A crash after terminal evidence is accepted without repeating the effect; any other crash parks the activity in `reconciliation_required`, and the run waits. That includes a crash *before* the intent: the worker marks every attempt `dispatched` before its handler runs, so recovery parks it, although `extension::reconcile` finds no intent and decides `retry` (gap below). Missing: settling an ambiguous effect from outside evidence (gap G9) |
 | S17 | **Long-running activity** with heartbeats | planar-impulsor waits up to an hour; media-vault leases (30 s lease, 10 s heartbeat) | yes | Leases and heartbeats; see [long-activity](../src/examples/long-activity/README.md). The heartbeat interval must be shorter than the lease, or the runtime won't open, so a lease is lost only when its process stops. A run's deadline is capped at 24 h, which multi-day work (`ai_transcription`) exceeds |
-| S18 | **Run control**: pause, resume, cancel, restart; change priority | Both | partial | Pause, resume and cancel are durable. Missing: priority, and media-vault's restart-from-beginning (a new run serves) |
+| S18 | **Run control**: pause, resume, cancel, restart; change priority | Both | partial | Pause, resume and cancel are durable, from any process that opens the database as the run's owner; see [run-control](../src/examples/run-control/README.md): a pause lets the step in flight finish, a cancel interrupts it. A control carries the run's last event sequence, so against a moving run it can be refused as a conflict and must be retried; `centurion-workflow run pause|resume|cancel` doesn't retry yet. Missing: priority, and media-vault's restart-from-beginning (a new run serves) |
 | S19 | **Progress and change notifications** to callers | media-vault (progress at most every 0.25 s, change notices, `attach` streams); Centurion `WatchRun` | partial | History is readable and ordered by sequence, so a caller can follow it by polling. Missing: activity progress reports, and a push subscription for an embedding or remote caller |
 | S20 | **Large data by reference** | Both: paths, IDs and artifacts, never blobs | yes | Inputs, results and evidence are bounded per run (1 MiB each by default, up to 1 GiB) |
 | S21 | **Versioning**: running runs keep their code while new runs use new code | Both | yes | Frozen source and engine version per run; bundles versioned by name |
@@ -77,6 +77,13 @@ all: the database is the queue. Two findings:
   completes all fifteen.
 - **Callers aren't isolated by principal**: each principal's `run list
   --all` showed every caller's runs.
+
+[shared-daemon](../src/examples/shared-daemon/README.md) turns the trial
+into tests: a consumer's daemon serves its own activity, and callers start,
+inspect and cancel runs with the stock `centurion-workflow` binary as
+`alice` and `bob`. A run's owner can cancel it from another process and
+anyone else is refused, and runs started while the daemon is down run when
+it comes back.
 
 So a shared database already gives H3 for callers that can open it. What a
 real daemon still needs, in Centurion's terms:
@@ -132,6 +139,7 @@ daemon Centurion needs, so both consumers drive one design.
 | Schedules and triggers | S11 | Centurion, media-vault | In the daemon; ADR |
 | Activity progress and priorities | S14, S18, S19 | media-vault | ADR |
 | Answering interactions from the CLI and transports | S9 | Centurion | CLI command; part of the transport ADR, [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |
+| Lanes that queue: claim an attempt only when its type has a free slot, rather than claiming, refusing and retrying a second later | S14 | media-vault | Claim-side admission per contract; ADR (concurrency topology) |
 | Settling ambiguous effects from outside evidence (G9) | S16 | planar-impulsor | ADR (already recorded in the [extraction plan](extraction-plan.md)) |
 | Retrying a non-repeatable activity whose evidence proves nothing started | S16 | planar-impulsor, media-vault | Recovery acts on `reconcile`'s `retry` (no admitted intent) as well as on proven outcomes, or the worker records `dispatched` only once the intent commits; ADR (durability model) |
 
@@ -147,11 +155,11 @@ tested with everything else. An example lands with the feature it shows, so
 | [branch-and-loop](../src/examples/branch-and-loop/README.md) | S3, S4: decide on results, loop until done with a cap | built |
 | [chunked-checkpoint](../src/examples/chunked-checkpoint/README.md) | S5: one activity per phase that checkpoints and resumes after a crash (a killed process in the test) | built |
 | [at-most-once](../src/examples/at-most-once/README.md) | S16: an `at_most_once` effect with intent and outcome evidence, and what recovery does after a crash at each point | built |
-| `human-approval` | S9: `workflow.interact`, answered by a second caller | now |
-| `run-control` | S18: pause, resume and cancel from another caller | now |
+| [human-approval](../src/examples/human-approval/README.md) | S9: `workflow.interact`, answered by a second caller | built |
+| [run-control](../src/examples/run-control/README.md) | S18: pause, resume and cancel from another caller | built |
 | [long-activity](../src/examples/long-activity/README.md) | S17: a heartbeating activity that outlives its lease length | built |
-| `capacity-lanes` | S14: per-contract and per-run concurrency limits | now |
-| `shared-daemon` | H3: one `serve` process, several caller processes over one database, each with its own principal; later, the same callers over the transport | now (database), later (transport) |
+| [capacity-lanes](../src/examples/capacity-lanes/README.md) | S14: per-contract and process-wide concurrency limits | built |
+| [shared-daemon](../src/examples/shared-daemon/README.md) | H3: one daemon process, several caller processes over one database, each with its own principal; later, the same callers over the transport | built (database); later, the transport |
 | [start-and-forget](../src/examples/start-and-forget/README.md) | S7: a child run started from an activity with a stable request key | built (pattern); later, the host function |
 | [compensation](../src/examples/compensation/README.md) | S8: cleanup after a failed step | built (pattern); later, failures as values |
 | `retry-backoff` | S15 | per-call retry policy |

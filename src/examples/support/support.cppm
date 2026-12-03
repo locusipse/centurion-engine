@@ -147,6 +147,35 @@ public:
 /// @return The identifier.
 export [[nodiscard]] auto new_identifier() -> std::string;
 
+/// Pauses, resumes or cancels a run as @p principal, the way `centurion-workflow run pause|resume|cancel`
+/// does. @p caller must not be a runtime whose scheduler is running on another thread: open one of your own
+/// on the same database, as another process would.
+/// @param caller A runtime used only by this thread.
+/// @param principal Who is acting; it must own the run.
+/// @param run_id The run.
+/// @param operation Pause, resume or cancel.
+/// While the run moves, the scheduler can commit an event between reading the run and controlling it, and
+/// the store refuses the control as a conflict; this reads again and retries, as any caller should.
+/// @return The run as the control left it, or the error (a principal that doesn't own the run is refused).
+export [[nodiscard]] auto control_run(runtime::runtime& caller, std::string_view principal, std::string_view run_id,
+                                      store::run_control_operation operation) -> std::expected<store::workflow_run, store::error>;
+
+/// The pending interactions of runs @p principal owns, oldest first.
+/// @param caller A runtime used only by this thread (see `control_run`).
+/// @param principal Who is asking.
+/// @return Their summaries, or the error.
+export [[nodiscard]] auto pending_interactions(runtime::runtime& caller, std::string_view principal)
+    -> std::expected<std::vector<store::interaction_summary>, store::error>;
+
+/// Answers an interaction as @p principal: commits the answer, and makes the run runnable again.
+/// @param caller A runtime used only by this thread (see `control_run`).
+/// @param principal Who is answering; it must own the run.
+/// @param interaction_id The interaction.
+/// @param answer The answer, a plain string (for an approval, `approve` or `reject`).
+/// @return Nothing, or the error.
+export auto answer_interaction(runtime::runtime& caller, std::string_view principal, std::string_view interaction_id,
+                               std::string_view answer) -> std::expected<void, store::error>;
+
 /// Runs an example's binary as a separate process and waits for it, for tests that crash one.
 /// @param binary The binary.
 /// @param arguments Its arguments; each is quoted for the shell.
@@ -154,5 +183,40 @@ export [[nodiscard]] auto new_identifier() -> std::string;
 /// @return Its exit status, or -1 if it didn't exit normally.
 export [[nodiscard]] auto run_process(std::filesystem::path const& binary, std::vector<std::string> const& arguments,
                                       std::optional<std::string_view> crash_at = std::nullopt) -> int;
+
+/// What a finished process printed, and how it ended.
+export struct process_output {
+  int         status_{-1}; ///< Its exit status, or -1 if it didn't exit normally.
+  std::string out_{};      ///< Its standard output.
+};
+
+/// Runs a binary as a separate process, waits for it, and returns its standard output.
+/// @param binary The binary.
+/// @param arguments Its arguments; each is quoted for the shell.
+/// @return Its exit status and output.
+export [[nodiscard]] auto capture_process(std::filesystem::path const& binary, std::vector<std::string> const& arguments)
+    -> process_output;
+
+/// A process running in the background, sent SIGTERM and waited for when this goes out of scope.
+export class background_process {
+  int _pid{-1};
+
+public:
+  /// Starts @p binary with @p arguments, its output discarded.
+  /// @param binary The binary.
+  /// @param arguments Its arguments.
+  background_process(std::filesystem::path const& binary, std::vector<std::string> const& arguments);
+  /// Stops the process if it still runs.
+  ~background_process();
+  background_process(background_process const&)                    = delete;
+  auto operator=(background_process const&) -> background_process& = delete;
+
+  /// Returns whether the process started.
+  /// @return `true` once started.
+  [[nodiscard]] auto started() const noexcept -> bool;
+  /// Sends SIGTERM and waits for the process to exit.
+  /// @return Its exit status, or -1 if it didn't exit normally or had already been stopped.
+  auto stop() -> int;
+};
 
 } // namespace centurion::engine::example::support
