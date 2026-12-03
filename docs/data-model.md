@@ -323,7 +323,7 @@ stateDiagram-v2
   running --> waiting_retry
   running --> waiting_user
   running --> paused
-  running --> suspended
+  running --> suspended: interrupted (restart, or scheduler stop)
   running --> completed
   running --> failed
   running --> cancelled
@@ -342,7 +342,7 @@ stateDiagram-v2
   paused --> runnable: resume
   paused --> waiting_activity: resume, an activity outstanding
   paused --> cancelled
-  suspended --> runnable: recovery
+  suspended --> runnable: recovery or scheduler stop, if auto_resume
   suspended --> failed
   suspended --> cancelled
   completed --> [*]
