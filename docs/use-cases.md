@@ -121,7 +121,7 @@ daemon Centurion needs, so both consumers drive one design.
 | Concurrent definition install race | H3 | all | Bug fix: install the generated definition with insert-or-reuse in one transaction (red test first) |
 | Per-call retry policy and timeout from Lua | S15 | both | New engine version; ADR |
 | Activity failures as values | S8 | both | New engine version: `workflow.try_activity` or an option, returning `nil, error`; ADR |
-| Child workflows, fan-out and fan-in (G3) | S6, S7 | both | Lineage, a parent waiting on several commands, propagation of cancellation; ADR |
+| Child workflows, fan-out and fan-in (G3) | S6, S7 | both | Lineage, a parent waiting on several commands, propagation of cancellation; [ADR-0015](adr/0015-child-workflows-and-fan-out.md) (proposed) |
 | Daemon transport, principals and push | H3, H5, S19 | both | A transport module and a `serve` that speaks it; ADR (public consumer API, concurrency topology) |
 | Remote activity workers | H5 | media-vault | Claim, heartbeat and complete over the transport; ADR |
 | Durable timers | S10 | both | `workflow.sleep` / `workflow.until` on a new engine version; ADR |
