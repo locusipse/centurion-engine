@@ -34,7 +34,8 @@ build/debug/bin/start-and-forget sf.db
   `stop()`. Two things push it that way:
   - `run_until_settled` on a stopped runtime starts the scheduler and stops
     it as soon as *its* run settles. An activity of another run still in
-    flight then waits out its lease (30 s by default) before it is retried.
+    flight is interrupted and its lease released, so the next scheduler
+    retries it at once, but its work so far is lost unless it checkpointed.
   - While the scheduler's thread runs, no other thread may use the runtime
     to start a run. Start runs before `start()`, or from an activity with
     its own connection, as here. A thread-safe start is part of

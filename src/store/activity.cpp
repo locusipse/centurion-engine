@@ -971,6 +971,42 @@ WHERE activity.id = ?1
                                                       .refusal_     = std::move(refusal)}};
 }
 
+auto activity_repository::release_lease(const activity_heartbeat& request) -> std::expected<void, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot release an activity lease in a closed database"));
+  }
+  auto generation = sqlite_integer(request.lease_generation_, "released lease generation");
+  if (!generation) {
+    return std::unexpected(std::move(generation.error()));
+  }
+  auto*     connection = _database->native_handle();
+  statement release;
+  // One statement, so it commits on its own. The fences make it a no-op for a lease this worker no longer
+  // holds, and `lease_expires_at > ?1` keeps it from extending one.
+  if (auto prepared = release.prepare(connection, R"sql(
+UPDATE activities
+SET lease_expires_at = ?1
+WHERE id = ?2 AND status = 'running' AND lease_owner = ?3
+  AND lease_generation = ?4 AND lease_expires_at > ?1
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (sqlite3_bind_int64(release.get(), 1, to_milliseconds(request.now_)) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind lease release time"));
+  }
+  if (auto bound = bind_text(connection, release.get(), 2, request.activity_id_, "bind released activity id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, release.get(), 3, request.worker_id_, "bind released lease owner"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(release.get(), 4, *generation) != SQLITE_OK || sqlite3_step(release.get()) != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, "release activity lease"));
+  }
+  return {};
+}
+
 auto activity_repository::heartbeat(const activity_heartbeat& request) -> std::expected<activity, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot heartbeat an activity in a closed database"));

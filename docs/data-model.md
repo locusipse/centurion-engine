@@ -364,8 +364,8 @@ stateDiagram-v2
   running --> failed: non-retryable failure
   running --> waiting_retry: retryable failure, safe effect
   running --> reconciliation_required: unresolved failure, unsafe effect
-  running --> pending: lease expired, safe to repeat
-  running --> reconciliation_required: lease expired, unsafe to repeat
+  running --> pending: lease expired or released, safe to repeat
+  running --> reconciliation_required: lease expired or released, unsafe to repeat
   waiting_retry --> pending: retry timer fires
   reconciliation_required --> completed: reconciled outcome accepted
   pending --> cancelled
