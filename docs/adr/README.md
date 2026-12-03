@@ -35,7 +35,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0013](0013-settled-waits-read-on-the-scheduler-thread.md) | A settled wait reads its run on the scheduler's thread | Accepted |
 | [0014](0014-shared-engine-daemon.md) | A shared engine daemon: transport, principals and remote activity workers | Accepted |
 | [0015](0015-child-workflows-and-fan-out.md) | Child workflows and fan-out | Accepted |
-| [0016](0016-stop-returns-interrupted-evaluations.md) | Stopping the scheduler returns the runs it interrupted | Proposed |
+| [0016](0016-stop-returns-interrupted-evaluations.md) | Stopping the scheduler returns the runs it interrupted | Accepted |
 
 The first consumer was called herdr-prompter until 2026-12-01 and is now
 [planar-impulsor](https://github.com/rdrsss/planar-impulsor) (binary

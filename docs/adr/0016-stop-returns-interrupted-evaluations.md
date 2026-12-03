@@ -1,6 +1,6 @@
 # ADR 0016 — Stopping the scheduler returns the runs it interrupted
 
-**Status** · Proposed
+**Status** · Accepted
 
 ## Context
 
@@ -72,8 +72,9 @@ run before the stop completes, by the same transitions startup recovery uses.
   These are the edges and event types recovery already writes
   (`running → suspended` and `suspended → runnable` in
   [data-model.md](../data-model.md)), with a new *reason* value so history
-  tells a stop from a restart. Neither sets `record_replay_`, so neither
-  counts as an evaluation and replay doesn't change.
+  tells a stop from a restart, rather than new event types (the owner's
+  choice on acceptance). Neither sets `record_replay_`, so neither counts as
+  an evaluation and replay doesn't change.
 - **Fencing.** The first transition expects status `running` and the
   sequence the claim produced (`state->run_.last_event_sequence_`). If it is
   refused (the run moved, or a control intent arrived), the worker leaves the
