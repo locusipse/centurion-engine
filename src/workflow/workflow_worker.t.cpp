@@ -806,6 +806,117 @@ TEST_CASE("admit_one returns conflict-skip when snapshot sequence is stale", "[w
   CHECK((**final_run).status_ == centurion::engine::store::run_status::runnable);
 }
 
+namespace {
+
+// Records a pause on `run_id` the way another connection's operator would, as of `sequence`.
+auto request_pause(centurion::engine::store::run_control_repository& controls, std::string const& run_id, std::uint64_t sequence)
+    -> void {
+  static std::atomic<std::uint64_t> event_counter{0x900};
+  auto                              paused = controls.control(centurion::engine::store::run_control_request{
+      .operation_               = centurion::engine::store::run_control_operation::pause,
+      .lineage_ref_             = "019d0000-0000-7000-8000-000000000080",
+      .run_id_                  = run_id,
+      .expected_event_sequence_ = sequence,
+      .correlation_id_          = run_id,
+      .reason_                  = "pause between scan and transition",
+      .requested_at_            = workflow_time(20),
+      .request_                 = {.scope_            = "principal:test",
+                                   .key_              = "019d0000-0000-7000-8000-0000000000a0",
+                                   .operation_digest_ = std::string(64, 'c')},
+      .event_factory_ = [](std::string_view, std::string_view, std::optional<std::string_view>, std::uint64_t, std::uint64_t)
+          -> std::expected<centurion::engine::store::run_control_event_values, centurion::engine::store::error> {
+        return centurion::engine::store::run_control_event_values{
+            .id_ = std::format("019d0000-0000-7000-8000-{:012x}", event_counter.fetch_add(1)), .payload_json_ = "{}"};
+      }});
+  REQUIRE(paused.has_value());
+}
+
+} // namespace
+
+TEST_CASE("a pause committed between the runnable scan and the claim skips the run", "[workflow][worker][control][race]") {
+  workflow_workspace                               workspace;
+  auto                                             database = open_database(workspace.database_path());
+  centurion::engine::store::workflow_repository    repository(database);
+  centurion::engine::store::activity_repository    activities(database);
+  centurion::engine::store::run_control_repository controls(database);
+  const auto                                       run_id = seed_runnable(repository);
+  link_control_console(workspace.database_path(), run_id);
+  centurion::engine::workflow::evaluator_registry registry;
+  auto                                            calls = std::make_shared<std::atomic_size_t>(0);
+  REQUIRE(registry
+              .register_evaluator(centurion::engine::workflow::evaluator_registration{
+                  .engine_version_ = "fake-1",
+                  .handler_        = successful_evaluator(calls),
+              })
+              .has_value());
+  // The claim draws its event id after the runnable scan and before its transaction opens: the pause
+  // lands there, as one from another connection can.
+  identifier_sequence identifiers;
+  auto                paused = false;
+  auto                worker = centurion::engine::workflow::workflow_worker::create(
+      repository, activities, registry, [] { return workflow_time(10); },
+      [&identifiers, &paused, &controls, &run_id] {
+        if (!std::exchange(paused, true)) {
+          request_pause(controls, run_id, 2U);
+        }
+        return identifiers();
+      });
+  REQUIRE(worker.has_value());
+  centurion::engine::async::manual_executor executor;
+  centurion::engine::async::task_scope      scope(executor);
+
+  auto dispatched = worker->dispatch_one(scope);
+  REQUIRE(paused);
+  INFO((dispatched ? std::string{} : std::string(dispatched.error().message())));
+  REQUIRE(dispatched.has_value()); // a lost race, not a store failure that ends the scheduler's loop
+  CHECK_FALSE(*dispatched);
+  CHECK(scope.join().failures_.empty());
+  CHECK(calls->load(std::memory_order_acquire) == 0U);
+  CHECK(worker->evaluator_drained(run_id));
+  auto run = repository.run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).status_ == centurion::engine::store::run_status::runnable);
+  CHECK((**run).control_intent_ == centurion::engine::store::run_control_intent::pause);
+}
+
+TEST_CASE("a pause committed between the pending scan and admission skips the run", "[workflow][worker][control][race]") {
+  workflow_workspace                               workspace;
+  auto                                             database = open_database(workspace.database_path());
+  centurion::engine::store::workflow_repository    repository(database);
+  centurion::engine::store::activity_repository    activities(database);
+  centurion::engine::store::run_control_repository controls(database);
+  const auto                                       run_id = seed_pending(repository);
+  link_control_console(workspace.database_path(), run_id);
+  centurion::engine::workflow::evaluator_registry registry;
+  auto                                            calls = std::make_shared<std::atomic_size_t>(0);
+  REQUIRE(registry
+              .register_evaluator(centurion::engine::workflow::evaluator_registration{
+                  .engine_version_ = "fake-1",
+                  .handler_        = successful_evaluator(calls),
+              })
+              .has_value());
+  identifier_sequence identifiers;
+  auto                worker = centurion::engine::workflow::workflow_worker::create(
+      repository, activities, registry, [] { return workflow_time(10); }, [&identifiers] { return identifiers(); });
+  REQUIRE(worker.has_value());
+
+  // The admission works from a snapshot read before the pause committed.
+  auto snapshot = repository.run(run_id);
+  REQUIRE(snapshot.has_value());
+  REQUIRE(snapshot->has_value());
+  request_pause(controls, run_id, (**snapshot).last_event_sequence_);
+  auto admitted = worker->admit_one(**snapshot);
+  INFO((admitted ? std::string{} : std::string(admitted.error().message())));
+  REQUIRE(admitted.has_value()); // a lost race, not a store failure that ends the scheduler's loop
+  CHECK_FALSE(*admitted);
+  auto run = repository.run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).status_ == centurion::engine::store::run_status::pending);
+  CHECK((**run).control_intent_ == centurion::engine::store::run_control_intent::pause);
+}
+
 // ---------------------------------------------------------------------------
 // Scenario 1500 — publish arriving after notifier quiesce is a safe no-op.
 // ---------------------------------------------------------------------------
