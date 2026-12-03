@@ -38,8 +38,8 @@ src/cmds/centurion-workflow ──► src/<domain> ──► src/libs/<library> 
 `cmake/architecture.cmake` enforces this at configure time: libraries depend
 only on libraries, a domain module depends on libraries and on domains it is
 explicitly allowed to use (`centurion_engine_allow_domain_dependency`), a
-command or example depends on libraries and domains, and the graph must be
-acyclic. Targets are created only through
+command depends on libraries and domains, an example on those and on other
+examples' modules (their shared `support`), and the graph must be acyclic. Targets are created only through
 `centurion_engine_add_module()` and `centurion_engine_add_executable()` in
 `cmake/targets.cmake`, which apply C++26, `import std`, warnings and
 sanitizers and register the target with the checker.
