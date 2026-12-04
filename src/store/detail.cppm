@@ -173,13 +173,15 @@ auto insert_run_resource_budget(sqlite3* connection, std::string_view root_run_i
 INSERT INTO run_resource_budgets (
     run_id, policy_fingerprint, legacy_unbounded, input_bytes_ceiling,
     result_bytes_ceiling, evidence_bytes_ceiling, activity_concurrency_ceiling,
-    attempt_ceiling, run_deadline_at
+    attempt_ceiling, run_deadline_at, child_ceiling
 )
 SELECT ?1, json_extract(?2, '$.fingerprint'), 0,
        json_extract(?3, '$.input_bytes'), json_extract(?3, '$.result_bytes'),
        json_extract(?3, '$.evidence_bytes'), json_extract(?3, '$.activity_concurrency'),
        json_extract(?3, '$.attempt_ceiling'),
-       (SELECT created_at FROM workflow_runs WHERE id = ?1) + json_extract(?3, '$.run_deadline_ms')
+       (SELECT created_at FROM workflow_runs WHERE id = ?1) + json_extract(?3, '$.run_deadline_ms'),
+       -- ADR-0015's default; a configurable ceiling follows the budget's provenance rules.
+       64
 )sql");
       !prepared) {
     return std::unexpected(std::move(prepared.error()));
