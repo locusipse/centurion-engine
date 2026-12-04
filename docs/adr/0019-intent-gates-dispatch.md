@@ -1,6 +1,6 @@
 # ADR 0019 — An intent gates dispatch for handlers that declare one
 
-**Status** · Proposed
+**Status** · Accepted
 
 ## Context
 
