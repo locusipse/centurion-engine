@@ -710,3 +710,32 @@ TEST_CASE("an attempt admits at most one operation, so a second operation cannot
   REQUIRE(records.has_value());
   CHECK(records->size() == 1);
 }
+
+TEST_CASE("an admitted intent records the dispatch of an attempt the worker left undispatched (ADR-0019)",
+          "[store][evidence][dispatch]") {
+  namespace st = centurion::engine::store;
+  st::testing::memory_database workspace("intent-records-dispatch");
+  auto                         connection = open_database(workspace.database_path());
+  migrate(connection);
+  st::workflow_repository workflows(connection);
+  st::activity_repository activities(connection);
+  auto                    run = prepare_running_workflow(workflows, evidence_uuid(0x20));
+  schedule_effect(activities, run, 0x40, st::activity_effect::at_most_once, 0x50);
+  auto       claimed  = claim(activities, "sender", 0x60, 10, 10'000);
+  auto const dispatch = [&] {
+    auto attempts = activities.attempts(claimed.activity_.id_);
+    REQUIRE(attempts.has_value());
+    REQUIRE(attempts->size() == 1U);
+    return attempts->front().dispatch_;
+  };
+  REQUIRE(dispatch() == st::dispatch_state::not_dispatched);
+
+  REQUIRE(activities
+              .publish_effect_record(
+                  publication(0x70, claimed, "send:hello", st::effect_record_kind::intent, R"json({"to":"ops"})json", 20))
+              .has_value());
+
+  // The intent is the handler's permission to start its effect, so from its commit on the attempt is
+  // dispatched: an expired lease now parks it rather than retrying it.
+  CHECK(dispatch() == st::dispatch_state::dispatched);
+}

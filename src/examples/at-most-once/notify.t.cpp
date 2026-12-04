@@ -1,5 +1,6 @@
 // Runs the at-most-once example, crashing its process at each point of the send: the message is never sent
-// twice; recovery accepts a send whose outcome was recorded and parks every other.
+// twice; recovery retries a send that never declared its intent, accepts one whose outcome was recorded,
+// and parks every other.
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.engine.example.support;
@@ -40,16 +41,15 @@ TEST_CASE("at-most-once sends once when nothing crashes", "[example][at_most_onc
   CHECK(lines(at.outbox) == sent_once);
 }
 
-TEST_CASE("at-most-once parks a send that crashed before declaring its intent, though nothing was sent",
+TEST_CASE("at-most-once retries a send that crashed before declaring its intent, and sends it once (ADR-0019)",
           "[example][at_most_once]") {
   auto const at = trial{};
   CHECK(at.run("before-intent") == support::crash_status);
   CHECK(lines(at.outbox).empty());
-  // No intent committed, so the evidence proves nothing was sent, and `extension::reconcile` decides `retry`.
-  // But the worker marks every attempt `dispatched` before its handler runs, and recovery acts only on proven
-  // outcomes, so the send is parked like an ambiguous one. This pins today's behaviour (docs/use-cases.md).
-  CHECK(at.run() == parked);
-  CHECK(lines(at.outbox).empty());
+  // The handler declares that it starts no send before its intent commits, so the worker left the attempt
+  // undispatched. No intent committed: recovery knows nothing was sent, and retries the send.
+  CHECK(at.run() == 0);
+  CHECK(lines(at.outbox) == sent_once);
 }
 
 TEST_CASE("at-most-once accepts a send whose outcome was recorded, without sending again", "[example][at_most_once]") {
