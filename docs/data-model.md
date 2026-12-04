@@ -102,6 +102,8 @@ erDiagram
     integer control_generation
     integer cancellation_generation
     integer last_event_sequence
+    text evaluation_owner "worker evaluating it, while running"
+    integer evaluation_lease_expires_at "ADR-0018"
   }
   workflow_events {
     text id PK
@@ -323,7 +325,7 @@ stateDiagram-v2
   running --> waiting_retry
   running --> waiting_user
   running --> paused
-  running --> suspended: interrupted (restart, or scheduler stop)
+  running --> suspended: interrupted (restart, scheduler stop, or evaluation lease expired)
   running --> completed
   running --> failed
   running --> cancelled
@@ -342,7 +344,7 @@ stateDiagram-v2
   paused --> runnable: resume
   paused --> waiting_activity: resume, an activity outstanding
   paused --> cancelled
-  suspended --> runnable: recovery or scheduler stop, if auto_resume
+  suspended --> runnable: recovery, scheduler stop or lease expiry, if auto_resume
   suspended --> failed
   suspended --> cancelled
   completed --> [*]
@@ -350,6 +352,17 @@ stateDiagram-v2
   cancelled --> [*]
   nondeterministic --> [*]
 ```
+
+A run is `running` only while one worker evaluates it, and that worker holds
+an evaluation lease on it ([ADR-0018](adr/0018-evaluation-leases.md)): the
+claim sets `evaluation_owner` and `evaluation_lease_expires_at`, the worker
+renews the lease every third of a lease while a slow evaluation runs, and a
+trigger clears both as the run leaves `running`. Recovery (`recover()`, as a
+restart or a `--wait` command runs it) takes a `running` run only when its
+lease has expired or it has none. Every scheduler pass also hands back a run
+whose lease expired, with reason `evaluation_lease_expired`, so a crashed
+process's runs move again within one lease. A pass doesn't take a `running`
+run that has no lease: no worker claimed it, so it is left to recovery.
 
 Durable operator intent (`control_intent`: pause or cancel) is held apart
 from the status, with its own generations, so a pause can be requested while

@@ -65,6 +65,7 @@ export struct pass_report {
   std::uint64_t                   ordinal_{};               ///< This pass's number, from 1, counted when it began.
   std::size_t                     interactions_expired_{};  ///< Pending interactions past their expiry.
   std::size_t                     leases_recovered_{};      ///< Expired leases returned to pending or parked.
+  std::size_t                     evaluations_recovered_{}; ///< Runs handed back because their evaluation lease expired.
   std::size_t                     timers_fired_{};          ///< Retry timers fired.
   std::size_t                     admitted_{};              ///< Pending runs admitted as runnable.
   std::size_t                     evaluations_started_{};   ///< Evaluations dispatched by this pass.

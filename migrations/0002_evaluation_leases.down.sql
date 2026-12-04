@@ -1,0 +1,4 @@
+DROP INDEX workflow_runs_evaluation_lease_idx;
+DROP TRIGGER workflow_runs_clear_evaluation_lease;
+ALTER TABLE workflow_runs DROP COLUMN evaluation_lease_expires_at;
+ALTER TABLE workflow_runs DROP COLUMN evaluation_owner;

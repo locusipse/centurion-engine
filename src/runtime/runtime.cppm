@@ -93,13 +93,14 @@ export auto resolve_budget(run_budget const& profile, run_budget const& invocati
 
 /// How a runtime is composed.
 export struct runtime_options {
-  store::options                       database_{};                                   ///< The database to own.
-  std::shared_ptr<extension::registry> extensions_{};                                 ///< Consumer activities, or none.
-  scheduler::daemon_policy             scheduling_{};                                 ///< Limits and the fallback interval.
-  std::string                          worker_id_{"centurion-workflow"};              ///< Lease owner name.
-  std::chrono::milliseconds            lease_duration_{std::chrono::seconds{30}};     ///< Activity lease length.
-  std::chrono::milliseconds            heartbeat_interval_{std::chrono::seconds{10}}; ///< Lease renewal delay.
-  run_budget                           budget_{}; ///< The budget of the root runs it starts, where a start sets none.
+  store::options                       database_{};                        ///< The database to own.
+  std::shared_ptr<extension::registry> extensions_{};                      ///< Consumer activities, or none.
+  scheduler::daemon_policy             scheduling_{};                      ///< Limits and the fallback interval.
+  std::string                          worker_id_{"centurion-workflow"};   ///< Lease owner name.
+  std::chrono::milliseconds evaluation_lease_{std::chrono::seconds{30}};   ///< How long a run evaluated here is held (ADR-0018).
+  std::chrono::milliseconds lease_duration_{std::chrono::seconds{30}};     ///< Activity lease length.
+  std::chrono::milliseconds heartbeat_interval_{std::chrono::seconds{10}}; ///< Lease renewal delay.
+  run_budget                budget_{}; ///< The budget of the root runs it starts, where a start sets none.
 };
 
 /// Whether a run has stopped needing the engine: it is terminal, or waits on something outside it

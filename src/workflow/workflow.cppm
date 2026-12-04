@@ -262,6 +262,12 @@ export using clock_source = std::function<store::timestamp()>;
 /** @brief UUIDv7 source used for workflow lifecycle events. */
 export using identifier_source = std::function<std::string()>;
 
+/** @brief How a workflow worker identifies itself and leases the runs it evaluates (ADR-0018). */
+export struct workflow_worker_options {
+  std::string               worker_id_{"centurion-workflow"};            ///< Owner recorded on the runs it evaluates.
+  std::chrono::milliseconds evaluation_lease_{std::chrono::seconds{30}}; ///< How long a claim or renewal holds a run.
+};
+
 /** @brief Claims runnable projections and owns their evaluator coroutines. */
 export class workflow_worker {
   struct execution_state;
@@ -273,10 +279,12 @@ export class workflow_worker {
   evaluator_registry*            _registry;
   clock_source                   _clock;
   identifier_source              _identifiers;
+  workflow_worker_options        _options;
   std::shared_ptr<runtime_state> _runtime;
 
   workflow_worker(store::workflow_repository& repository, store::activity_repository& activities, evaluator_registry& registry,
-                  clock_source clock, identifier_source identifiers, store::interaction_repository* interactions);
+                  clock_source clock, identifier_source identifiers, store::interaction_repository* interactions,
+                  workflow_worker_options options);
 
   auto execute(std::shared_ptr<execution_state> state) -> async::task<void>;
 
@@ -308,11 +316,12 @@ public:
    * @param clock UTC timestamp source.
    * @param identifiers UUIDv7 event identifier source.
    * @param interactions Optional durable interaction repository required by interaction-capable evaluators.
+   * @param options Worker identity and evaluation lease (ADR-0018).
    * @return Configured worker or an invalid-configuration error.
    */
   [[nodiscard]] static auto create(store::workflow_repository& repository, store::activity_repository& activities,
                                    evaluator_registry& registry, clock_source clock, identifier_source identifiers,
-                                   store::interaction_repository* interactions = nullptr)
+                                   store::interaction_repository* interactions = nullptr, workflow_worker_options options = {})
       -> std::expected<workflow_worker, error>;
 
   /**
@@ -321,6 +330,27 @@ public:
    * @return `true` when a run was claimed, `false` when idle, or a dispatch error.
    */
   auto dispatch_one(async::task_scope& scope) -> std::expected<bool, error>;
+
+  /**
+   * @brief Renew the leases of this worker's evaluations that are a third of a lease from expiring (ADR-0018).
+   * @return How many were renewed, or a store failure.
+   */
+  auto renew_evaluation_leases() -> std::expected<std::size_t, error>;
+
+  /**
+   * @brief Hand back runs whose evaluation lease expired: their evaluator crashed or stalled (ADR-0018).
+   *
+   * Each is suspended with reason `evaluation_lease_expired`, then resumed if it may resume on its own. Runs this
+   * worker is evaluating are left to `renew_evaluation_leases`.
+   * @return How many were handed back, or a store failure.
+   */
+  auto recover_expired_evaluations() -> std::expected<std::size_t, error>;
+
+  /**
+   * @brief When this worker next needs to renew a lease, for the scheduler's next deadline.
+   * @return That time, or none when nothing is being evaluated.
+   */
+  [[nodiscard]] auto next_lease_renewal() const -> std::optional<store::timestamp>;
 
   /**
    * @brief Attempt to admit one pending run from a given projection snapshot.

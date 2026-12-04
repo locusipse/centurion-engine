@@ -639,7 +639,9 @@ SET status = ?1,
     started_at = CASE WHEN ?1 = 'running' THEN COALESCE(started_at, ?4) ELSE started_at END,
     suspended_at = CASE WHEN ?1 = 'suspended' THEN ?4 ELSE suspended_at END,
     completed_at = CASE WHEN ?1 IN ('completed', 'failed', 'cancelled', 'nondeterministic') THEN ?4 ELSE completed_at END,
-    updated_at = ?4
+    updated_at = ?4,
+    evaluation_owner = CASE WHEN ?1 = 'running' THEN ?9 ELSE evaluation_owner END,
+    evaluation_lease_expires_at = CASE WHEN ?1 = 'running' THEN ?10 ELSE evaluation_lease_expires_at END
 WHERE id = ?5 AND status = ?6 AND last_event_sequence = ?7
   AND (control_intent IS NULL OR (?6 = 'paused' AND control_intent = 'pause' AND ?1 = 'cancelled'))
 )sql");
@@ -673,7 +675,13 @@ WHERE id = ?5 AND status = ?6 AND last_event_sequence = ?7
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
   }
-  if (sqlite3_bind_int64(value, 7, *expected_sequence) != SQLITE_OK ||
+  const auto lease_bound =
+      request.evaluation_lease_
+          ? sqlite3_bind_text(value, 9, request.evaluation_lease_->owner_.c_str(),
+                              static_cast<int>(request.evaluation_lease_->owner_.size()), SQLITE_TRANSIENT) == SQLITE_OK &&
+                sqlite3_bind_int64(value, 10, to_milliseconds(request.evaluation_lease_->expires_at_)) == SQLITE_OK
+          : sqlite3_bind_null(value, 9) == SQLITE_OK && sqlite3_bind_null(value, 10) == SQLITE_OK;
+  if (!lease_bound || sqlite3_bind_int64(value, 7, *expected_sequence) != SQLITE_OK ||
       sqlite3_bind_int(value, 8, request.record_replay_ ? 1 : 0) != SQLITE_OK || sqlite3_step(value) != SQLITE_DONE) {
     auto failure = constraint_error(connection, "update workflow run projection");
     rollback(connection);
@@ -827,7 +835,7 @@ SELECT id, definition_id, parent_run_id, root_run_id, continued_from_run_id,
        control_intent, control_generation, control_origin_run_id,
        control_requested_at, cancellation_generation, replay_count, resume_count,
        last_event_sequence, started_at, suspended_at,
-       completed_at, created_at, updated_at
+       completed_at, created_at, updated_at, evaluation_owner, evaluation_lease_expires_at
 FROM workflow_runs
 WHERE id = ?1
 )sql");
@@ -864,7 +872,7 @@ SELECT id, definition_id, parent_run_id, root_run_id, continued_from_run_id,
        control_intent, control_generation, control_origin_run_id,
        control_requested_at, cancellation_generation, replay_count, resume_count,
        last_event_sequence, started_at, suspended_at,
-       completed_at, created_at, updated_at
+       completed_at, created_at, updated_at, evaluation_owner, evaluation_lease_expires_at
 FROM workflow_runs
 WHERE status NOT IN ('completed', 'failed', 'cancelled', 'nondeterministic')
 ORDER BY created_at, id
@@ -906,7 +914,7 @@ SELECT id, definition_id, parent_run_id, root_run_id, continued_from_run_id,
        control_intent, control_generation, control_origin_run_id,
        control_requested_at, cancellation_generation, replay_count, resume_count,
        last_event_sequence, started_at, suspended_at,
-       completed_at, created_at, updated_at
+       completed_at, created_at, updated_at, evaluation_owner, evaluation_lease_expires_at
 FROM workflow_runs
 WHERE ?1 IS NULL
    OR (created_at, id) < ((SELECT created_at FROM workflow_runs WHERE id = ?1), ?1)
@@ -940,6 +948,100 @@ LIMIT ?2
   }
 }
 
+auto workflow_repository::renew_evaluation_lease(std::string_view run_id, std::string_view owner, timestamp now,
+                                                 timestamp expires_at) -> std::expected<bool, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot renew an evaluation lease in a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement renew;
+  // One statement, so it commits on its own. An expired lease isn't renewed: once it has expired, another
+  // process may already be taking the run back on what it read.
+  if (auto prepared = renew.prepare(connection, R"sql(
+UPDATE workflow_runs
+SET evaluation_lease_expires_at = ?4
+WHERE id = ?1 AND status = 'running' AND evaluation_owner = ?2 AND evaluation_lease_expires_at > ?3
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, renew.get(), 1, run_id, "bind renewed run id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, renew.get(), 2, owner, "bind evaluation lease owner"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(renew.get(), 3, to_milliseconds(now)) != SQLITE_OK ||
+      sqlite3_bind_int64(renew.get(), 4, to_milliseconds(expires_at)) != SQLITE_OK || sqlite3_step(renew.get()) != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, "renew evaluation lease"));
+  }
+  return sqlite3_changes(connection) == 1;
+}
+
+auto workflow_repository::expired_evaluations(timestamp now) const -> std::expected<std::vector<workflow_run>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot scan evaluation leases in a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT id, definition_id, parent_run_id, root_run_id, continued_from_run_id,
+       history_generation, parent_command_key, status, input_json, result_json,
+       error_json, policy_snapshot_json, budget_snapshot_json, auto_resume,
+       control_intent, control_generation, control_origin_run_id,
+       control_requested_at, cancellation_generation, replay_count, resume_count,
+       last_event_sequence, started_at, suspended_at,
+       completed_at, created_at, updated_at, evaluation_owner, evaluation_lease_expires_at
+FROM workflow_runs
+WHERE status = 'running' AND control_intent IS NULL
+  AND evaluation_lease_expires_at IS NOT NULL AND evaluation_lease_expires_at <= ?1
+ORDER BY created_at, id
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (sqlite3_bind_int64(query.get(), 1, to_milliseconds(now)) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind evaluation lease time"));
+  }
+  std::vector<workflow_run> result;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      return result;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "scan expired evaluation leases"));
+    }
+    auto record = read_run_row(query.get());
+    if (!record) {
+      return std::unexpected(std::move(record.error()));
+    }
+    result.push_back(std::move(*record));
+  }
+}
+
+auto workflow_repository::next_evaluation_lease_expiry(timestamp now) const -> std::expected<std::optional<timestamp>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read evaluation leases in a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT min(evaluation_lease_expires_at) FROM workflow_runs
+WHERE status = 'running' AND control_intent IS NULL AND evaluation_lease_expires_at > ?1
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (sqlite3_bind_int64(query.get(), 1, to_milliseconds(now)) != SQLITE_OK || sqlite3_step(query.get()) != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read the next evaluation lease expiry"));
+  }
+  if (sqlite3_column_type(query.get(), 0) == SQLITE_NULL) {
+    return std::optional<timestamp>{};
+  }
+  return std::optional{from_milliseconds(sqlite3_column_int64(query.get(), 0))};
+}
+
 auto workflow_repository::runnable_runs() const -> std::expected<std::vector<workflow_run>, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot scan runnable workflow runs in a closed database"));
@@ -953,7 +1055,7 @@ SELECT id, definition_id, parent_run_id, root_run_id, continued_from_run_id,
        control_intent, control_generation, control_origin_run_id,
        control_requested_at, cancellation_generation, replay_count, resume_count,
        last_event_sequence, started_at, suspended_at,
-       completed_at, created_at, updated_at
+       completed_at, created_at, updated_at, evaluation_owner, evaluation_lease_expires_at
 FROM workflow_runs
 WHERE status = 'runnable' AND control_intent IS NULL
 ORDER BY created_at, id
