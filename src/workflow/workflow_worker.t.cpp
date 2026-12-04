@@ -1021,3 +1021,70 @@ TEST_CASE("a run claimed as the scheduler stops, before its evaluation starts, i
   REQUIRE(run->has_value());
   CHECK((**run).status_ == centurion::engine::store::run_status::runnable);
 }
+
+TEST_CASE("an evaluation whose run recovery took back drops its result instead of throwing (ADR-0018)",
+          "[workflow][worker][recovery][race]") {
+  // Another process's recover() suspends the run while it is evaluated here (the evaluation commits nothing until it
+  // returns, so recovery's fence holds). The evaluation's own commit then fails its fence. That is a lost run, not a
+  // failure: the worker drops the result and its scope ends cleanly; the run stays with whoever took it.
+  using centurion::engine::store::run_status;
+  workflow_workspace                              workspace;
+  auto                                            database = open_database(workspace.database_path());
+  centurion::engine::store::workflow_repository   repository(database);
+  centurion::engine::store::activity_repository   activities(database);
+  const auto                                      run_id = seed_runnable(repository);
+  centurion::engine::workflow::evaluator_registry registry;
+  REQUIRE(
+      registry
+          .register_evaluator(centurion::engine::workflow::evaluator_registration{
+              .engine_version_ = "fake-1",
+              .handler_        = [&repository](centurion::engine::workflow::evaluation_context context)
+                  -> centurion::engine::async::task<centurion::engine::workflow::evaluation_result> {
+                auto taken = repository.transition_run(centurion::engine::store::run_transition{
+                    .run_id_            = context.run_.id_,
+                    .expected_status_   = run_status::running,
+                    .expected_sequence_ = context.run_.last_event_sequence_,
+                    .target_status_     = run_status::suspended,
+                    .result_json_       = std::nullopt,
+                    .error_json_ =
+                        R"json({"class":"daemon_restart","message":"workflow evaluation was interrupted","schema_version":1})json",
+                    .event_id_           = "019d0000-0000-7000-8000-0000000000e1",
+                    .event_type_         = "workflow.suspended",
+                    .command_key_        = std::nullopt,
+                    .activity_id_        = std::nullopt,
+                    .causation_event_id_ = std::nullopt,
+                    .correlation_id_     = context.run_.root_run_id_,
+                    .payload_json_       = R"json({"reason":"daemon_restart","schema_version":1})json",
+                    .created_at_         = workflow_time(15),
+                });
+                if (!taken)
+                  throw std::runtime_error(std::string(taken.error().message()));
+                co_return centurion::engine::workflow::evaluation_result{
+                    .status_            = centurion::engine::workflow::evaluation_status::completed,
+                    .result_json_       = context.run_.input_json_,
+                    .error_json_        = std::nullopt,
+                    .replayed_commands_ = {},
+                    .activity_          = std::nullopt,
+                };
+              },
+          })
+          .has_value());
+  identifier_sequence identifiers;
+  auto                worker = centurion::engine::workflow::workflow_worker::create(
+      repository, activities, registry, [] { return workflow_time(10); }, [&identifiers] { return identifiers(); });
+  REQUIRE(worker.has_value());
+  centurion::engine::async::manual_executor executor;
+  centurion::engine::async::task_scope      scope(executor);
+  REQUIRE(worker->dispatch_one(scope).value());
+  executor.run_until_idle();
+  scope.request_stop();
+  auto joined = scope.join();
+  CHECK(joined.failures_.empty());
+  CHECK(worker->evaluator_drained(run_id));
+
+  auto run = repository.run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).status_ == run_status::suspended);
+  CHECK_FALSE((**run).result_json_.has_value());
+}
