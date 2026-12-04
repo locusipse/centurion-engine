@@ -79,6 +79,14 @@ for a different start is a conflict. These rules come from Centurion's
 ADR-0047 and ADR-0055, and the bundle tables are described in the
 [data model](data-model.md).
 
+`run pause`, `run resume` and `run cancel` send the run's last event
+sequence with the request, so a run that moves in between (under a running
+scheduler, say) is refused as a `conflict`, and that refusal is recorded as
+the key's outcome. Without `--key`, the command reads the run again and
+retries under a new key, up to 20 times. With `--key`, it tries once and
+reports the conflict: the outcome under that key is fixed, so the caller
+retries under a new one.
+
 ### Host surfaces
 
 `lua-5.5-v0` to `lua-5.5-v2` are always served. `lua-5.5-v3` and `lua-5.5-v4`
