@@ -41,5 +41,7 @@ only after the claim. An attempt claimed while its lane is full is refused
 with `resource_exhausted` and retried a second later, even if the lane frees
 up within milliseconds. Eight 50 ms thumbnails in a lane of four take over a
 second, not 100 ms; a test pins that. Lanes still hold their limit,
-but under load they add up to a second of latency per bounce. Claiming only
-what has a free slot is in the use-case document's gap table.
+but under load they add up to a second of latency per bounce. And every
+bounce uses one of the run's admitted attempts (16 by default): 24 one-second
+jobs in a lane of one complete only 15 runs. Claiming only what has a free
+slot is [ADR-0017](../../../docs/adr/0017-claim-only-what-a-lane-can-take.md).
