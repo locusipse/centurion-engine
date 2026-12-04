@@ -55,6 +55,8 @@ export struct activity_descriptor {
   store::activity_effect   effect_{store::activity_effect::unsafe}; /**< Frozen external-effect safety class. */
   std::vector<std::string> required_capabilities_;      /**< Capabilities a caller must be granted to invoke this contract. */
   std::size_t              max_concurrent_attempts_{1}; /**< Live handler-instance ceiling enforced at dispatch. */
+  /** The handler publishes its intent before starting any effect; see `activity_registration` (ADR-0019). */
+  bool intent_before_effect_{false};
 
   /**
    * @brief Build the stable identity string used as the registry and activity-type key.

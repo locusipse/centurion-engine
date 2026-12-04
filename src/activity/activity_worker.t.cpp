@@ -2,6 +2,7 @@
 // The suite exercises claim fencing, handler completion, failure mapping, cancellation, heartbeat, and restart behavior
 // across `centurion.engine.activity`, `centurion.engine.async`, and the activity repository.
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <sqlite3.h>
 
 import centurion.engine.activity;
@@ -385,4 +386,80 @@ TEST_CASE("activity registry rejects duplicate type ownership", "[activity][regi
   });
   REQUIRE_FALSE(duplicate.has_value());
   CHECK(duplicate.error().code() == error_code::duplicate_type);
+}
+
+namespace {
+
+/// Registers a handler that records its attempt's dispatch state as it starts, then fails retryably.
+auto register_observing(centurion::engine::activity::activity_registry& registry,
+                        centurion::engine::store::activity_repository& activities, std::string type,
+                        centurion::engine::store::activity_effect effect, bool intent_before_effect,
+                        std::shared_ptr<std::optional<centurion::engine::store::dispatch_state>> seen) -> void {
+  auto registered = registry.register_activity(centurion::engine::activity::activity_registration{
+      .activity_type_ = std::move(type),
+      .effect_        = effect,
+      .handler_       = [&activities, seen](centurion::engine::activity::activity_context context)
+          -> centurion::engine::async::task<centurion::engine::activity::execution_result> {
+        auto attempts = activities.attempts(context.claim_.activity_.id_);
+        if (attempts && !attempts->empty()) {
+          *seen = attempts->back().dispatch_;
+        }
+        co_return centurion::engine::activity::execution_result{
+            .status_        = centurion::engine::activity::execution_status::failed,
+            .result_json_   = std::nullopt,
+            .error_class_   = "unavailable",
+            .error_message_ = "the relay refused the connection before anything was sent",
+            .error_json_    = R"json({"code":"unavailable","retryable":true})json",
+            .retry_after_   = std::chrono::milliseconds(5),
+        };
+      },
+      .intent_before_effect_ = intent_before_effect,
+  });
+  INFO((registered.has_value() ? std::string_view{} : registered.error().message()));
+  REQUIRE(registered.has_value());
+}
+
+} // namespace
+
+TEST_CASE("a handler that declares its intent first runs undispatched, and its failure before the intent retries (ADR-0019)",
+          "[activity][worker][dispatch]") {
+  namespace st = centurion::engine::store;
+  struct shape {
+    st::activity_effect effect_;
+    bool                declared_;
+    st::dispatch_state  seen_;
+    st::activity_status settled_;
+  };
+  // Declared and non-repeatable: undispatched, so a failure before the intent retries. Undeclared: dispatched,
+  // so the same failure parks. `idempotent` is dispatched either way, and retries because repeating it is safe.
+  auto const [effect, declared, expected_seen, expected_status] = GENERATE(
+      shape{st::activity_effect::at_most_once, true, st::dispatch_state::not_dispatched, st::activity_status::waiting_retry},
+      shape{st::activity_effect::at_most_once, false, st::dispatch_state::dispatched,
+            st::activity_status::reconciliation_required},
+      shape{st::activity_effect::idempotent, true, st::dispatch_state::dispatched, st::activity_status::waiting_retry});
+  CAPTURE(declared);
+  worker_workspace        workspace;
+  auto                    connection = open_database(workspace.database_path());
+  st::workflow_repository workflows(connection);
+  st::activity_repository activities(connection);
+  auto                    run = prepare_running_workflow(workflows, "019b0000-0000-7000-8000-000000000310");
+  auto scheduled              = schedule_activity(activities, run, "019b0000-0000-7000-8000-000000000320", "fake.send", effect);
+
+  centurion::engine::activity::activity_registry registry;
+  auto                                           seen = std::make_shared<std::optional<st::dispatch_state>>();
+  register_observing(registry, activities, "fake.send", effect, declared, seen);
+  centurion::engine::async::manual_executor executor;
+  deterministic_ids                         ids(400);
+  auto                                      worker = make_worker(activities, registry, executor, ids);
+  centurion::engine::async::task_scope      scope(executor);
+  REQUIRE(worker.dispatch_one(scope).value());
+  executor.run_until_idle();
+  auto joined = scope.join();
+  CHECK(joined.failures_.empty());
+
+  CHECK(*seen == std::optional{expected_seen});
+  auto settled = activities.find(scheduled.id_);
+  REQUIRE(settled.has_value());
+  REQUIRE(settled->has_value());
+  CHECK((**settled).status_ == expected_status);
 }

@@ -739,3 +739,70 @@ TEST_CASE("an admitted intent records the dispatch of an attempt the worker left
   // dispatched: an expired lease now parks it rather than retrying it.
   CHECK(dispatch() == st::dispatch_state::dispatched);
 }
+
+TEST_CASE("an expired at-most-once attempt left undispatched with no intent is retried; with an intent it parks (ADR-0019)",
+          "[store][evidence][dispatch]") {
+  namespace st = centurion::engine::store;
+  st::testing::memory_database workspace("undispatched-recovery");
+  auto                         connection = open_database(workspace.database_path());
+  migrate(connection);
+  st::workflow_repository workflows(connection);
+  st::activity_repository activities(connection);
+  auto                    first  = prepare_running_workflow(workflows, evidence_uuid(0x20));
+  auto                    second = prepare_running_workflow(workflows, evidence_uuid(0x21), 0x100, false);
+  schedule_effect(activities, first, 0x40, st::activity_effect::at_most_once, 0x50);
+  schedule_effect(activities, second, 0x41, st::activity_effect::at_most_once, 0x51);
+  // Both claimed by a worker that left them undispatched (a declared handler); only the second declared its intent.
+  auto before = claim(activities, "sender", 0x60, 10, 100);
+  auto after  = claim(activities, "sender", 0x61, 10, 100);
+  REQUIRE(activities
+              .publish_effect_record(
+                  publication(0x70, after, "send:hello", st::effect_record_kind::intent, R"json({"to":"ops"})json", 20))
+              .has_value());
+
+  auto recovered = activities.recover_expired(evidence_time(500));
+  REQUIRE(recovered.has_value());
+  CHECK(recovered->retryable_ == 1U);
+  CHECK(recovered->reconciliation_required_ == 1U);
+  auto const status = [&](st::activity_claim const& of) {
+    auto read = activities.find(of.activity_.id_);
+    REQUIRE(read.has_value());
+    REQUIRE(read->has_value());
+    return (**read).status_;
+  };
+  CHECK(status(before) == st::activity_status::pending);
+  CHECK(status(after) == st::activity_status::reconciliation_required);
+}
+
+TEST_CASE("an at-most-once attempt that fails before its intent arms its retry (ADR-0019)", "[store][evidence][dispatch]") {
+  namespace st = centurion::engine::store;
+  st::testing::memory_database workspace("undispatched-failure");
+  auto                         connection = open_database(workspace.database_path());
+  migrate(connection);
+  st::workflow_repository workflows(connection);
+  st::activity_repository activities(connection);
+  auto                    run = prepare_running_workflow(workflows, evidence_uuid(0x20));
+  schedule_effect(activities, run, 0x40, st::activity_effect::at_most_once, 0x50);
+  auto claimed = claim(activities, "sender", 0x60, 10, 10'000);
+
+  // What the worker sends for a handler that failed before publishing anything: no admitted effect, so not unresolved.
+  auto failed = activities.fail(st::fail_activity_request{
+      .activity_id_        = claimed.activity_.id_,
+      .attempt_id_         = claimed.attempt_.id_,
+      .worker_id_          = claimed.attempt_.worker_id_,
+      .lease_generation_   = claimed.activity_.lease_generation_,
+      .error_class_        = "unavailable",
+      .error_message_      = "the mail relay refused the connection",
+      .error_json_         = R"json({"code":"unavailable","retryable":true})json",
+      .timer_id_           = evidence_uuid(0x81),
+      .retry_at_           = evidence_time(300),
+      .event_id_           = evidence_uuid(0x80),
+      .correlation_id_     = claimed.activity_.run_id_,
+      .event_payload_json_ = R"json({"schema_version":1,"error":{"code":"unavailable"}})json",
+      .failed_at_          = evidence_time(200),
+      .unresolved_         = false,
+  });
+  INFO((failed.has_value() ? std::string_view{} : failed.error().message()));
+  REQUIRE(failed.has_value());
+  CHECK(failed->status_ == st::activity_status::waiting_retry);
+}

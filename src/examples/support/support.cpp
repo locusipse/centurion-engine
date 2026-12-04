@@ -86,7 +86,8 @@ auto make_registry(std::vector<function_activity> activities, async::executor& o
                                                            .result_nullable_         = false,
                                                            .effect_                  = activity.effect_,
                                                            .required_capabilities_   = {},
-                                                           .max_concurrent_attempts_ = activity.max_concurrent_attempts_};
+                                                           .max_concurrent_attempts_ = activity.max_concurrent_attempts_,
+                                                           .intent_before_effect_    = activity.intent_before_effect_};
     auto       run        = std::move(activity.run_);
     if (auto registered = registry->register_extension(
             descriptor, [run] { return std::make_unique<function_handler>(run); }, on);
