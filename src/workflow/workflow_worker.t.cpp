@@ -1088,3 +1088,94 @@ TEST_CASE("an evaluation whose run recovery took back drops its result instead o
   CHECK((**run).status_ == run_status::suspended);
   CHECK_FALSE((**run).result_json_.has_value());
 }
+
+TEST_CASE("a claim leases its run, renewal extends it, and an expired lease is handed back (ADR-0018)",
+          "[workflow][worker][lease]") {
+  namespace st = centurion::engine::store;
+  namespace wf = centurion::engine::workflow;
+  workflow_workspace      workspace;
+  auto                    database = open_database(workspace.database_path());
+  st::workflow_repository repository(database);
+  st::activity_repository activities(database);
+  const auto              run_id = seed_runnable(repository);
+  wf::evaluator_registry  registry;
+  auto                    calls = std::make_shared<std::atomic_size_t>(0);
+  REQUIRE(registry.register_evaluator({.engine_version_ = "fake-1", .handler_ = successful_evaluator(calls)}).has_value());
+  identifier_sequence identifiers;
+  auto                ms    = std::make_shared<std::atomic<std::int64_t>>(10);
+  auto const          clock = [ms] { return workflow_time(ms->load()); };
+  auto const          read  = [&] {
+    auto run = repository.run(run_id);
+    REQUIRE(run.has_value());
+    REQUIRE(run->has_value());
+    return **run;
+  };
+
+  auto first = wf::workflow_worker::create(
+      repository, activities, registry, clock, [&identifiers] { return identifiers(); }, nullptr,
+      wf::workflow_worker_options{.worker_id_ = "a", .evaluation_lease_ = std::chrono::milliseconds{300}});
+  REQUIRE(first.has_value());
+  centurion::engine::async::manual_executor executor; // never run: the evaluation stays in flight
+  centurion::engine::async::task_scope      scope(executor);
+  REQUIRE(first->dispatch_one(scope).value());
+
+  auto claimed = read();
+  CHECK(claimed.status_ == st::run_status::running);
+  CHECK(claimed.evaluation_owner_ == std::optional<std::string>{"a"});
+  CHECK(claimed.evaluation_lease_expires_at_ == std::optional{workflow_time(310)});
+  CHECK(first->next_lease_renewal() == std::optional{workflow_time(210)});
+
+  // Not yet due: nothing renewed. Due: renewed a full lease from now.
+  CHECK(first->renew_evaluation_leases().value() == 0U);
+  ms->store(250);
+  CHECK(first->renew_evaluation_leases().value() == 1U);
+  CHECK(read().evaluation_lease_expires_at_ == std::optional{workflow_time(550)});
+
+  // Its own live evaluation is never handed back, even past the lease.
+  ms->store(600);
+  CHECK(first->recover_expired_evaluations().value() == 0U);
+
+  // Another worker takes back the run once the lease has expired; the owner can no longer renew it.
+  auto second = wf::workflow_worker::create(
+      repository, activities, registry, clock, [&identifiers] { return identifiers(); }, nullptr,
+      wf::workflow_worker_options{.worker_id_ = "b", .evaluation_lease_ = std::chrono::milliseconds{300}});
+  REQUIRE(second.has_value());
+  ms->store(549);
+  CHECK(second->recover_expired_evaluations().value() == 0U);
+  ms->store(551);
+  CHECK(second->recover_expired_evaluations().value() == 1U);
+  auto handed_back = read();
+  CHECK(handed_back.status_ == st::run_status::runnable);
+  CHECK(handed_back.resume_count_ == 1U);
+  CHECK_FALSE(handed_back.evaluation_owner_.has_value());
+  CHECK_FALSE(handed_back.evaluation_lease_expires_at_.has_value());
+  auto history = repository.events(run_id);
+  REQUIRE(history.has_value());
+  CHECK(std::ranges::any_of(*history, [](st::workflow_event const& event) {
+    return event.event_type_ == "workflow.suspended" && event.payload_json_.find("evaluation_lease_expired") != std::string::npos;
+  }));
+  CHECK(first->renew_evaluation_leases().value() == 0U);
+
+  scope.request_stop();
+  executor.run_until_idle();
+  static_cast<void>(scope.join());
+  CHECK(read().status_ == st::run_status::runnable); // the stale evaluation, run at shutdown, commits nothing
+}
+
+TEST_CASE("a workflow worker refuses an empty identity or a lease that isn't positive (ADR-0018)", "[workflow][worker][lease]") {
+  namespace wf = centurion::engine::workflow;
+  workflow_workspace                            workspace;
+  auto                                          database = open_database(workspace.database_path());
+  centurion::engine::store::workflow_repository repository(database);
+  centurion::engine::store::activity_repository activities(database);
+  wf::evaluator_registry                        registry;
+  identifier_sequence                           identifiers;
+  auto const                                    make = [&](wf::workflow_worker_options options) {
+    return wf::workflow_worker::create(
+        repository, activities, registry, [] { return workflow_time(10); }, [&identifiers] { return identifiers(); }, nullptr,
+        std::move(options));
+  };
+  CHECK_FALSE(make({.worker_id_ = "", .evaluation_lease_ = std::chrono::seconds{1}}).has_value());
+  CHECK_FALSE(make({.worker_id_ = "w", .evaluation_lease_ = std::chrono::milliseconds{0}}).has_value());
+  CHECK(make({}).has_value());
+}
