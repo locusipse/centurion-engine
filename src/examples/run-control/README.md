@@ -42,7 +42,7 @@ build/debug/bin/run-control rc.db
   tell it was made against the run as it is. While the run moves, the
   scheduler may commit an event first, and the control is refused as a
   conflict; `support::control_run` reads the run again and retries, as any
-  caller should.
+  caller should (`centurion-workflow run pause|resume|cancel` does too).
 - Writing this example found a bug, fixed in the same series: a run paused
   while an activity was scheduled but not yet claimed went back to
   `runnable` on resume and then failed. It now goes back to waiting on that

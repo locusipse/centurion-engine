@@ -6,6 +6,7 @@
 import centurion.engine.activity;
 import centurion.engine.async;
 import centurion.engine.extension;
+import centurion.engine.log;
 import centurion.engine.runtime;
 import centurion.engine.scheduler;
 import centurion.engine.store;
@@ -571,4 +572,52 @@ workflow.complete(done))lua";
   CHECK(slow_done->run_->status_ == st::run_status::completed);
   CHECK(attempts->load() == 2);
   CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds{10});
+}
+
+TEST_CASE("the runtime logs the error that ends its scheduler", "[runtime][scheduling][log]") {
+  // A failed pass ends the scheduler's loop. The failure must be logged when it happens, not only returned by a
+  // later `stop()`, or a host sees runs stop moving with nothing said.
+  namespace log = centurion::engine::log;
+  struct captured {
+    std::mutex               mutex;
+    std::vector<std::string> errors;
+  };
+  auto seen = std::make_shared<captured>();
+  log::set_sink([seen](log::record const& record) {
+    if (record.level_ == log::level::error) {
+      std::scoped_lock lock(seen->mutex);
+      seen->errors.emplace_back(record.message_);
+    }
+  });
+  struct restore_sink {
+    ~restore_sink() {
+      centurion::engine::log::set_sink({});
+    }
+  } restore;
+
+  workspace space;
+  auto      host = open(space);
+  REQUIRE(host.start().has_value());
+
+  // Break the schema under the running scheduler, from a connection of the test's own: its next pass fails.
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open((space.path() / "engine.db").string().c_str(), &raw) == SQLITE_OK);
+  sqlite3_busy_timeout(raw, 5000);
+  REQUIRE(sqlite3_exec(raw, "ALTER TABLE workflow_runs RENAME TO workflow_runs_gone", nullptr, nullptr, nullptr) == SQLITE_OK);
+  sqlite3_close(raw);
+
+  auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+  auto const logged   = [&] {
+    std::scoped_lock lock(seen->mutex);
+    return !seen->errors.empty();
+  };
+  while (!logged() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+  }
+  auto const stopped = host.stop();
+  CHECK_FALSE(stopped.has_value());
+  REQUIRE(logged());
+  std::scoped_lock lock(seen->mutex);
+  INFO(seen->errors.front());
+  CHECK(seen->errors.front().find("scheduler") != std::string::npos);
 }

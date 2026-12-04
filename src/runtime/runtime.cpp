@@ -236,6 +236,8 @@ struct internals {
       s.watch_cv.notify_all();
     });
     if (!result) {
+      // Said now, when it happens: `stop()` and a wait return it too, but only when a caller gets there.
+      log::error("the scheduler stopped on an error; no run moves until it is started again: {}", result.error().message());
       std::scoped_lock lock(s.outcome_mutex);
       s.scheduler_failure = std::format("scheduler: {}", result.error().message());
     }

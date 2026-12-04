@@ -1,6 +1,6 @@
 # ADR 0018 — Evaluation leases on runs
 
-**Status** · Proposed
+**Status** · Accepted
 
 ## Context
 

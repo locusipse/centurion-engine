@@ -1,6 +1,6 @@
 # ADR 0017 — A claim takes only what its type's limit has room for
 
-**Status** · Proposed
+**Status** · Accepted
 
 ## Context
 
