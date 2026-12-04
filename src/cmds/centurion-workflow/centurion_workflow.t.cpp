@@ -2,6 +2,7 @@
 // temporary database: install a bundle, run it, replay it (and an edited source), control a
 // waiting run, export a run, and the exit codes scripts branch on.
 #include <catch2/catch_test_macros.hpp>
+#include <sqlite3.h>
 
 import centurion.engine.cmd.centurion_workflow.application;
 import centurion.engine.cmd.centurion_workflow.context;
@@ -62,6 +63,33 @@ auto first_run_id(workspace const& space) -> std::string {
   auto listed = invoke(space, {"run", "list", "--all"});
   REQUIRE(listed.code_ == 0);
   return listed.out_.substr(0, listed.out_.find(' '));
+}
+
+// Makes the run move once, inside the next control request's own transaction: after the request is admitted to the
+// ledger and before the run's sequence is checked, one event is appended to the run (the schema's trigger advances its
+// sequence). The control then sees a run that moved since the caller read it, as it would under a running scheduler.
+auto move_run_once_under_next_control(workspace const& space, std::string_view run_id) -> void {
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open(space.path("engine.db").c_str(), &raw) == SQLITE_OK);
+  auto const sql     = std::format(R"sql(
+CREATE TABLE test_move_armed (armed INTEGER NOT NULL);
+INSERT INTO test_move_armed VALUES (1);
+CREATE TRIGGER test_move_run_once AFTER INSERT ON engine_requests
+WHEN (SELECT armed FROM test_move_armed) = 1
+BEGIN
+  UPDATE test_move_armed SET armed = 0;
+  INSERT INTO workflow_events (id, run_id, sequence, event_type, correlation_id, payload_json, created_at)
+  VALUES ('019d0000-0000-7000-8000-0000000000ff', '{0}',
+          (SELECT last_event_sequence + 1 FROM workflow_runs WHERE id = '{0}'), 'test.moved', '{0}', '{{}}', 0);
+END;
+)sql",
+                                   run_id);
+  char*      message = nullptr;
+  auto       status  = sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, &message);
+  INFO((message != nullptr ? message : ""));
+  sqlite3_free(message);
+  sqlite3_close(raw);
+  REQUIRE(status == SQLITE_OK);
 }
 
 constexpr std::string_view manifest =
@@ -155,4 +183,39 @@ TEST_CASE("usage errors exit with the usage code", "[cli]") {
   CHECK(invoke(space, {"run", "show"}).code_ == static_cast<int>(cw::exit_code::usage));
   CHECK(invoke(space, {"bundle", "publish", "greet"}).code_ == static_cast<int>(cw::exit_code::usage));
   CHECK(invoke(space, {"--help"}).code_ == 0);
+}
+
+TEST_CASE("run control retries a run that moved since it was read", "[cli][e2e][control]") {
+  // The control carries the sequence the CLI read; a run that moved in between is refused as a conflict. Without a
+  // `--key`, the CLI owns the request's identity, so it reads the run again and retries under a new key.
+  workspace space;
+  space.write(
+      "ask.lua",
+      R"lua(return workflow.complete(workflow.interact("approve", [[{"version":1,"prompt":"Go?","type":"approval"}]])))lua");
+  REQUIRE(invoke(space, {"script", "run", space.path("ask.lua"), "--wait", "--timeout", "20"}).code_ ==
+          static_cast<int>(cw::exit_code::run_waiting));
+  auto const run_id = first_run_id(space);
+
+  move_run_once_under_next_control(space, run_id);
+  auto cancelled = invoke(space, {"run", "cancel", run_id});
+  INFO(cancelled.err_);
+  CHECK(cancelled.code_ == 0);
+  CHECK(invoke(space, {"run", "show", run_id}).out_.find("cancel") != std::string::npos);
+}
+
+TEST_CASE("run control with a caller's key doesn't retry a conflict", "[cli][e2e][control]") {
+  // Under a caller's `--key`, the ledger has recorded the conflict as that key's outcome: a retry under the same key
+  // would replay it, and a new key isn't the caller's request. The CLI reports the conflict and the caller retries.
+  workspace space;
+  space.write(
+      "ask.lua",
+      R"lua(return workflow.complete(workflow.interact("approve", [[{"version":1,"prompt":"Go?","type":"approval"}]])))lua");
+  REQUIRE(invoke(space, {"script", "run", space.path("ask.lua"), "--wait", "--timeout", "20"}).code_ ==
+          static_cast<int>(cw::exit_code::run_waiting));
+  auto const run_id = first_run_id(space);
+
+  move_run_once_under_next_control(space, run_id);
+  auto refused = invoke(space, {"run", "cancel", run_id, "--key", "019d0000-0000-7000-8000-0000000000aa"});
+  CHECK(refused.code_ != 0);
+  CHECK(refused.err_.find("sequence changed") != std::string::npos);
 }
