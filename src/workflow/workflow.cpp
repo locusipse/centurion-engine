@@ -247,7 +247,8 @@ auto lost_scan_race(store::workflow_repository& repository, std::string_view run
 // its own. Fenced on the claim's sequence; a refusal means the run moved or a control intent arrived, and whoever
 // moved it owns it. Never fails the stop: on a store error the run stays `running` until the next recovery.
 auto return_interrupted_run(store::workflow_repository& repository, const store::workflow_run& claimed,
-                            const identifier_source& identifiers, const clock_source& clock) -> void {
+                            const identifier_source& identifiers, const clock_source& clock,
+                            std::string_view reason = "scheduler_stopped") -> bool {
   const auto transition = [&](const store::workflow_run& run, store::run_status target, std::string_view event_type,
                               std::optional<std::string> error_json) {
     return repository.transition_run(store::run_transition{
@@ -263,29 +264,30 @@ auto return_interrupted_run(store::workflow_repository& repository, const store:
         .activity_id_        = std::nullopt,
         .causation_event_id_ = std::nullopt,
         .correlation_id_     = run.root_run_id_,
-        .payload_json_       = R"json({"reason":"scheduler_stopped","schema_version":1})json",
+        .payload_json_       = std::format(R"json({{"reason":"{}","schema_version":1}})json", reason),
         .created_at_         = clock(),
     });
   };
   const auto refused = [&](std::string_view step, const store::error& failure) {
     if (failure.code() == store::error_code::conflict || failure.code() == store::error_code::invalid_state) {
-      centurion::engine::log::info("left run {} as it is after the scheduler stopped: it moved since its claim ({})", claimed.id_,
+      centurion::engine::log::info("left run {} as it is ({}): it moved since it was read ({})", claimed.id_, reason,
                                    failure.message());
       return;
     }
-    centurion::engine::log::warn("could not {} run {} after the scheduler stopped: {}", step, claimed.id_, failure.message());
+    centurion::engine::log::warn("could not {} run {} ({}): {}", step, claimed.id_, reason, failure.message());
   };
-  auto suspended =
-      transition(claimed, store::run_status::suspended, "workflow.suspended",
-                 R"json({"class":"scheduler_stopped","message":"workflow evaluation was interrupted","schema_version":1})json");
+  auto suspended = transition(
+      claimed, store::run_status::suspended, "workflow.suspended",
+      std::format(R"json({{"class":"{}","message":"workflow evaluation was interrupted","schema_version":1}})json", reason));
   if (!suspended) {
     refused("suspend", suspended.error());
-    return;
+    return false;
   }
   if (!suspended->auto_resume_)
-    return;
+    return true;
   if (auto resumed = transition(*suspended, store::run_status::runnable, "workflow.resumed", std::nullopt); !resumed)
     refused("resume", resumed.error());
+  return true;
 }
 
 } // namespace
@@ -301,6 +303,7 @@ struct workflow_worker::execution_state {
   evaluator_registration              registration_;
   std::shared_ptr<std::atomic_size_t> active_;
   std::stop_source                    control_stop_;
+  store::timestamp                    lease_expires_at_{}; // ADR-0018: read and renewed on the scheduler's thread.
 };
 /// @endcond
 
@@ -389,19 +392,25 @@ auto evaluator_registry::size() const -> std::size_t {
 
 workflow_worker::workflow_worker(store::workflow_repository& repository, store::activity_repository& activities,
                                  evaluator_registry& registry, clock_source clock, identifier_source identifiers,
-                                 store::interaction_repository* interactions)
+                                 store::interaction_repository* interactions, workflow_worker_options options)
     : _repository(std::addressof(repository)), _activities(std::addressof(activities)), _interactions(interactions),
       _registry(std::addressof(registry)), _clock(std::move(clock)), _identifiers(std::move(identifiers)),
-      _runtime(std::make_shared<runtime_state>()) {
+      _options(std::move(options)), _runtime(std::make_shared<runtime_state>()) {
 }
 
 auto workflow_worker::create(store::workflow_repository& repository, store::activity_repository& activities,
                              evaluator_registry& registry, clock_source clock, identifier_source identifiers,
-                             store::interaction_repository* interactions) -> std::expected<workflow_worker, error> {
+                             store::interaction_repository* interactions, workflow_worker_options options)
+    -> std::expected<workflow_worker, error> {
   if (!clock || !identifiers) {
     return std::unexpected(error(error_code::invalid_configuration, "workflow worker requires a clock and ID source"));
   }
-  return workflow_worker(repository, activities, registry, std::move(clock), std::move(identifiers), interactions);
+  if (options.worker_id_.empty() || options.evaluation_lease_ <= std::chrono::milliseconds::zero()) {
+    return std::unexpected(
+        error(error_code::invalid_configuration, "workflow worker requires an identity and a positive evaluation lease"));
+  }
+  return workflow_worker(repository, activities, registry, std::move(clock), std::move(identifiers), interactions,
+                         std::move(options));
 }
 
 auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bool, error> {
@@ -444,7 +453,8 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
     if (!journal) {
       return std::unexpected(std::move(journal.error()));
     }
-    auto claimed = _repository->transition_run(store::run_transition{
+    const auto claimed_at = _clock();
+    auto       claimed    = _repository->transition_run(store::run_transition{
         .run_id_             = candidate.id_,
         .expected_status_    = store::run_status::runnable,
         .expected_sequence_  = candidate.last_event_sequence_,
@@ -458,7 +468,9 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
         .causation_event_id_ = std::nullopt,
         .correlation_id_     = candidate.root_run_id_,
         .payload_json_       = R"json({"reason":"evaluator_dispatch","schema_version":1})json",
-        .created_at_         = _clock(),
+        .created_at_         = claimed_at,
+        .evaluation_lease_ =
+            store::evaluation_lease{.owner_ = _options.worker_id_, .expires_at_ = claimed_at + _options.evaluation_lease_},
     });
     if (!claimed) {
       if (lost_scan_race(*_repository, candidate.id_, claimed.error())) {
@@ -466,7 +478,7 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
       }
       return std::unexpected(error(error_code::store, std::string(claimed.error().message())));
     }
-    auto state = std::make_shared<execution_state>(execution_state{
+    auto state               = std::make_shared<execution_state>(execution_state{
         .definition_       = std::move(**definition),
         .run_              = std::move(*claimed),
         .history_          = std::move(*history),
@@ -477,6 +489,7 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
         .active_           = _runtime->active_,
         .control_stop_     = {},
     });
+    state->lease_expires_at_ = claimed_at + _options.evaluation_lease_;
     {
       std::scoped_lock lock(_runtime->mutex_);
       _runtime->executions_[state->run_.id_] = state;
@@ -488,7 +501,7 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
         _runtime->executions_.erase(state->run_.id_);
       }
       state->active_->fetch_sub(1, std::memory_order_acq_rel);
-      return_interrupted_run(*_repository, state->run_, _identifiers, _clock);
+      static_cast<void>(return_interrupted_run(*_repository, state->run_, _identifiers, _clock));
       return std::unexpected(error(error_code::scope_stopped, "workflow scope stopped before evaluator dispatch"));
     }
     return true;
@@ -574,18 +587,26 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
   if (cancellation.stop_requested() || state->control_stop_.stop_requested()) {
     // The scheduler is stopping (not only this run's pause or cancel, which run control settles): hand the run back.
     if (cancellation.stop_requested())
-      return_interrupted_run(*_repository, state->run_, _identifiers, _clock);
+      static_cast<void>(return_interrupted_run(*_repository, state->run_, _identifiers, _clock));
     co_return;
   }
+  // Whether a commit's fence failed because this evaluation lost its run (ADR-0018): to run control (a pause or a
+  // cancel), or to recovery, which suspends a run it finds `running` and may resume it for another worker to claim.
+  // Either way the result is dropped, not thrown: it committed nothing, and whoever holds the run evaluates it again.
   const auto expected_control_race = [this, &state](const store::error& failure) {
     if (failure.code() != store::error_code::conflict && failure.code() != store::error_code::invalid_state)
       return false;
     auto current = _repository->run(state->run_.id_);
     if (!current || !*current)
       return false;
-    const auto& run = **current;
-    return run.control_intent_.has_value() || run.control_generation_ != state->run_.control_generation_ ||
-           run.cancellation_generation_ != state->run_.cancellation_generation_;
+    const auto& run        = **current;
+    const auto  controlled = run.control_intent_.has_value() || run.control_generation_ != state->run_.control_generation_ ||
+                             run.cancellation_generation_ != state->run_.cancellation_generation_;
+    const auto  recovered  = run.status_ != store::run_status::running || run.resume_count_ != state->run_.resume_count_ ||
+                             run.suspended_at_ != state->run_.suspended_at_;
+    if (recovered && !controlled)
+      centurion::engine::log::warn("dropped the evaluation of run {}: it was taken back while evaluated here", run.id_);
+    return controlled || recovered;
   };
 
   if (!replay_matches(result, state->activities_, state->interactions_, state->history_, state->liveness_journal_)) {
@@ -757,6 +778,77 @@ auto workflow_worker::request_stop(std::string_view run_id) noexcept -> bool {
     }
   }
   return execution->control_stop_.request_stop();
+}
+
+auto workflow_worker::renew_evaluation_leases() -> std::expected<std::size_t, error> {
+  std::vector<std::shared_ptr<execution_state>> live;
+  {
+    std::scoped_lock lock(_runtime->mutex_);
+    for (auto const& [id, weak] : _runtime->executions_) {
+      if (auto execution = weak.lock()) {
+        live.push_back(std::move(execution));
+      }
+    }
+  }
+  auto const  now     = _clock();
+  auto const  due     = _options.evaluation_lease_ / 3;
+  std::size_t renewed = 0;
+  for (auto const& execution : live) {
+    if (execution->lease_expires_at_ - now > due) {
+      continue;
+    }
+    auto const until = now + _options.evaluation_lease_;
+    auto       done  = _repository->renew_evaluation_lease(execution->run_.id_, _options.worker_id_, now, until);
+    if (!done) {
+      return std::unexpected(error(error_code::store, std::string(done.error().message())));
+    }
+    if (*done) {
+      execution->lease_expires_at_ = until;
+      ++renewed;
+    } else {
+      // Expired or taken back: the evaluation's commit will find the run lost and drop its result. Stop renewing it.
+      centurion::engine::log::warn("could not renew the evaluation lease of run {}: it expired or was taken back",
+                                   execution->run_.id_);
+      execution->lease_expires_at_ = store::timestamp::max();
+    }
+  }
+  return renewed;
+}
+
+auto workflow_worker::recover_expired_evaluations() -> std::expected<std::size_t, error> {
+  auto expired = _repository->expired_evaluations(_clock());
+  if (!expired) {
+    return std::unexpected(error(error_code::store, std::string(expired.error().message())));
+  }
+  std::size_t handed_back = 0;
+  for (auto const& run : *expired) {
+    {
+      std::scoped_lock lock(_runtime->mutex_);
+      if (auto found = _runtime->executions_.find(run.id_); found != _runtime->executions_.end() && !found->second.expired()) {
+        continue;
+      }
+    }
+    if (return_interrupted_run(*_repository, run, _identifiers, _clock, "evaluation_lease_expired")) {
+      centurion::engine::log::info("handed back run {}: its evaluation lease held by {} expired", run.id_,
+                                   run.evaluation_owner_.value_or("no worker"));
+      ++handed_back;
+    }
+  }
+  return handed_back;
+}
+
+auto workflow_worker::next_lease_renewal() const -> std::optional<store::timestamp> {
+  std::optional<store::timestamp> next;
+  std::scoped_lock                lock(_runtime->mutex_);
+  for (auto const& [id, weak] : _runtime->executions_) {
+    if (auto execution = weak.lock()) {
+      auto const due = execution->lease_expires_at_ - _options.evaluation_lease_ / 3;
+      if (!next || due < *next) {
+        next = due;
+      }
+    }
+  }
+  return next;
 }
 
 auto workflow_worker::evaluator_drained(std::string_view run_id) noexcept -> bool {

@@ -58,8 +58,16 @@ auto recover_workflows(store::workflow_repository& workflows, const std::functio
         .created_at_         = now(),
     });
   };
+  auto const started = now();
   for (auto& run : *runs) {
     if (run.control_intent_) {
+      ++summary.deferred_;
+      continue;
+    }
+    // ADR-0018: a live evaluation lease means another process is evaluating this run. Leave it to that process; if
+    // it has died, a scheduler pass takes the run back once the lease expires.
+    if (run.status_ == store::run_status::running && run.evaluation_lease_expires_at_ &&
+        *run.evaluation_lease_expires_at_ > started) {
       ++summary.deferred_;
       continue;
     }
@@ -269,6 +277,10 @@ struct internals {
     case store::run_status::suspended:
       return "it is suspended and needs a resume";
     case store::run_status::running:
+      if (run.evaluation_owner_ && run.evaluation_lease_expires_at_) {
+        return std::format("it is being evaluated by worker {} until {:%FT%TZ}", *run.evaluation_owner_,
+                           std::chrono::floor<std::chrono::seconds>(*run.evaluation_lease_expires_at_));
+      }
       return "another process is evaluating it";
     case store::run_status::pending:
       return run.control_intent_ ? "it is pending under a pause or cancel request" : "it is pending and was not admitted";
@@ -388,8 +400,9 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
     return std::unexpected(std::move(registered.error()));
   }
 
-  auto workflow_worker =
-      workflow::workflow_worker::create(*s.workflows, *s.activities, s.evaluators, s.clock, s.identifiers, s.interactions.get());
+  auto workflow_worker = workflow::workflow_worker::create(
+      *s.workflows, *s.activities, s.evaluators, s.clock, s.identifiers, s.interactions.get(),
+      workflow::workflow_worker_options{.worker_id_ = s.options.worker_id_, .evaluation_lease_ = s.options.evaluation_lease_});
   if (!workflow_worker) {
     return std::unexpected(error(error_code::registration, std::string(workflow_worker.error().message())));
   }

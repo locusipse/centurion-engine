@@ -147,6 +147,16 @@ auto scheduler::pass(limits const& bounds) -> std::expected<pass_report, error> 
     p.after_recovery_(*recovered);
   }
 
+  // Evaluation leases (ADR-0018): this worker's own first, so a slow evaluation here is never handed back below.
+  if (auto renewed = p.workflow_worker_->renew_evaluation_leases(); !renewed) {
+    return std::unexpected(store_error("renew evaluation leases", renewed.error().message()));
+  }
+  auto handed_back = p.workflow_worker_->recover_expired_evaluations();
+  if (!handed_back) {
+    return std::unexpected(store_error("recover expired evaluations", handed_back.error().message()));
+  }
+  report.evaluations_recovered_ = *handed_back;
+
   // 3. Timers.
   auto fired = p.activities_->fire_due_timers(now);
   if (!fired) {
@@ -193,9 +203,17 @@ auto scheduler::pass(limits const& bounds) -> std::expected<pass_report, error> 
   if (!interaction_expiry) {
     return std::unexpected(store_error("read the next interaction expiry", interaction_expiry.error().message()));
   }
+  auto evaluation_expiry = p.workflows_->next_evaluation_lease_expiry(now);
+  if (!evaluation_expiry) {
+    return std::unexpected(store_error("read the next evaluation lease expiry", evaluation_expiry.error().message()));
+  }
   report.next_deadline_ = *activity_deadline;
-  if (*interaction_expiry && (!report.next_deadline_ || **interaction_expiry < *report.next_deadline_)) {
-    report.next_deadline_ = *interaction_expiry;
+  // An evaluation lease held elsewhere is a deadline too: when it expires this process may take the run back. And
+  // this worker's own leases are due for renewal a third of a lease before they would.
+  for (auto const& candidate : {*interaction_expiry, *evaluation_expiry, p.workflow_worker_->next_lease_renewal()}) {
+    if (candidate && (!report.next_deadline_ || *candidate < *report.next_deadline_)) {
+      report.next_deadline_ = *candidate;
+    }
   }
   return report;
 }

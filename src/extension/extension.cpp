@@ -27,6 +27,7 @@ import centurion.engine.crypto;
 import centurion.engine.store;
 import centurion.engine.error;
 import centurion.engine.json;
+import centurion.engine.log;
 import std;
 
 namespace centurion::engine::extension {
@@ -343,6 +344,7 @@ auto missing_contracts(const registry& source, const store::activity_repository&
 auto registry::adapt(std::string qualified_name) const -> std::expected<activity::activity_registration, error> {
   store::activity_effect            frozen_effect{};
   store::activity_contract_identity frozen_contract;
+  std::size_t                       frozen_limit{};
   {
     std::shared_lock lock(_mutex);
     const auto       found = _entries.find(qualified_name);
@@ -352,6 +354,7 @@ auto registry::adapt(std::string qualified_name) const -> std::expected<activity
     }
     frozen_effect   = found->second.descriptor_.effect_;
     frozen_contract = contract_identity(found->second.descriptor_);
+    frozen_limit    = found->second.descriptor_.max_concurrent_attempts_;
   }
 
   const registry*            self = this;
@@ -396,6 +399,10 @@ auto registry::adapt(std::string qualified_name) const -> std::expected<activity
       }
     }
     if (observed >= descriptor.max_concurrent_attempts_) {
+      // The claim already waits for a free slot (ADR-0017), so for one worker this can't happen: the stored count it
+      // checks is never lower than this one. Two workers sharing a registry could get here; the attempt is refused.
+      centurion::engine::log::warn("extension {} refused an attempt over its limit of {} after the claim", qualified_name,
+                                   descriptor.max_concurrent_attempts_);
       co_return capacity_exhausted();
     }
     struct instance_guard {
@@ -447,6 +454,7 @@ auto registry::adapt(std::string qualified_name) const -> std::expected<activity
       .effect_        = frozen_effect,
       .handler_       = std::move(handler),
       .contract_      = std::move(frozen_contract),
+      .max_running_   = frozen_limit,
   };
 }
 

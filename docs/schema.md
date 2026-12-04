@@ -12,6 +12,7 @@ table, in the same database file
 | Version | File | What it does |
 |---|---|---|
 | 0001 | `0001_engine_core` | Every engine table in its final shape, consolidated from Centurion's core migrations at `b98cb4aa`, with the couplings to Centurion tables removed |
+| 0002 | `0002_evaluation_leases` | `workflow_runs.evaluation_owner` and `evaluation_lease_expires_at`, a trigger that clears both when a run leaves `running`, and an index on the expiry of `running` runs ([ADR-0018](adr/0018-evaluation-leases.md)). Its down migration drops the trigger, the index and the columns |
 
 Rules for a new migration:
 

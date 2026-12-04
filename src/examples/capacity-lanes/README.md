@@ -8,9 +8,9 @@ analysis 1). This is shape S14 in
 ```sh
 make build
 build/debug/bin/capacity-lanes
-# encode     limit 2  peak 2  done 12  last finished at 5486 ms
-# thumbnail  limit 6  peak 6  done 12  last finished at 192 ms
-# 24 runs completed in 5503 ms
+# encode     limit 2  peak 2  done 12  last finished at 2456 ms
+# thumbnail  limit 6  peak 6  done 12  last finished at 174 ms
+# 24 runs completed in 2470 ms
 ```
 
 Each run is one job, [job.lua](job.lua), calling one activity. Nothing in
@@ -22,7 +22,7 @@ There are three, and every run shares them:
 
 | Limit | Set by | Behaves like |
 |---|---|---|
-| Per activity type | `activity_descriptor::max_concurrent_attempts_` | a lane, but see below |
+| Per activity type | `activity_descriptor::max_concurrent_attempts_` | a queue per type: a claim waits for a free slot of its type |
 | Per process | `runtime_options::scheduling_.limits_.activities_` (default 4) | a queue: the scheduler claims only when a slot is free |
 | Per run | `run_budget::activity_concurrency_` | matters once a run can wait on several activities (ADR-0015) |
 
@@ -34,14 +34,19 @@ The tests in [lanes.t.cpp](lanes.t.cpp) show each:
 - the process limit is shared: with four slots and two taken by encodes,
   thumbnails get two, not their six.
 
-## A lane isn't a queue
+## A lane is a queue
 
-The engine claims the oldest pending activity and checks its type's limit
-only after the claim. An attempt claimed while its lane is full is refused
-with `resource_exhausted` and retried a second later, even if the lane frees
-up within milliseconds. Eight 50 ms thumbnails in a lane of four take over a
-second, not 100 ms; a test pins that. Lanes still hold their limit,
-but under load they add up to a second of latency per bounce. And every
-bounce uses one of the run's admitted attempts (16 by default): 24 one-second
-jobs in a lane of one complete only 15 runs. Claiming only what has a free
-slot is [ADR-0017](../../../docs/adr/0017-claim-only-what-a-lane-can-take.md).
+A claim skips a type while this process already runs as many attempts of it
+as its limit allows ([ADR-0017](../../../docs/adr/0017-claim-only-what-a-lane-can-take.md)).
+The skipped activities stay pending, oldest first, and are claimed as slots
+free up; other types are claimed meanwhile. Two tests pin it:
+
+- eight 50 ms thumbnails in a lane of four finish in two rounds, well under
+  a second;
+- twenty 100 ms jobs in a lane of one all complete, each on its first
+  attempt.
+
+Before ADR-0017 the limit was checked only after the claim. An attempt over
+it was refused and retried a second later, and every refusal used one of
+the run's admitted attempts (16 by default), so long queues failed jobs.
+The encode lane above took 5.5 s, not 2.5 s.

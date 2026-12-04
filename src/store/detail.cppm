@@ -381,6 +381,16 @@ auto read_definition_summary_row(sqlite3_stmt* row) -> std::expected<workflow_de
   };
 }
 
+// The index of a run's lease column in @p row, when the query selected it (ADR-0018).
+auto lease_column(sqlite3_stmt* row, std::string_view name) -> std::optional<int> {
+  for (int column = 27; column < sqlite3_column_count(row); ++column) {
+    if (auto const* found = sqlite3_column_name(row, column); found != nullptr && name == found) {
+      return column;
+    }
+  }
+  return std::nullopt;
+}
+
 auto read_run_row(sqlite3_stmt* row) -> std::expected<workflow_run, error> {
   auto id                   = required_text(row, 0, "workflow_runs.id");
   auto definition_id        = required_text(row, 1, "workflow_runs.definition_id");
@@ -435,6 +445,12 @@ auto read_run_row(sqlite3_stmt* row) -> std::expected<workflow_run, error> {
       .completed_at_            = optional_timestamp(24),
       .created_at_              = from_milliseconds(sqlite3_column_int64(row, 25)),
       .updated_at_              = from_milliseconds(sqlite3_column_int64(row, 26)),
+      // ADR-0018. Looked up by name: some queries read a run without them, or put other columns after it.
+      .evaluation_owner_ =
+          lease_column(row, "evaluation_owner") ? optional_text(row, *lease_column(row, "evaluation_owner")) : std::nullopt,
+      .evaluation_lease_expires_at_ = lease_column(row, "evaluation_lease_expires_at")
+                                          ? optional_timestamp(*lease_column(row, "evaluation_lease_expires_at"))
+                                          : std::nullopt,
   };
 }
 
@@ -778,7 +794,10 @@ auto served_array(const std::vector<served_activity>& served) -> std::string {
     if (encoded.size() > 1U) {
       encoded.push_back(',');
     }
-    encoded += contract_id_array({pair.activity_type_, std::string(effect_name(pair.effect_))});
+    auto entry = contract_id_array({pair.activity_type_, std::string(effect_name(pair.effect_))});
+    entry.pop_back();
+    entry += pair.max_running_ ? std::format(",{}]", *pair.max_running_) : std::string(",null]");
+    encoded += entry;
   }
   encoded.push_back(']');
   return encoded;

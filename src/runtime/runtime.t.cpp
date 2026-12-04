@@ -621,3 +621,54 @@ TEST_CASE("the runtime logs the error that ends its scheduler", "[runtime][sched
   INFO(seen->errors.front());
   CHECK(seen->errors.front().find("scheduler") != std::string::npos);
 }
+
+TEST_CASE("recovery leaves a run another runtime is evaluating to that runtime (ADR-0018)", "[runtime][recovery][lease]") {
+  // Runtime A evaluates a run slowly. Runtime B, on the same database, recovers (as `run start --wait` does) while A
+  // is still evaluating. B must not take the run: A's lease is live. The run completes from A's one evaluation.
+  workspace  space;
+  auto       evaluations = std::make_shared<std::atomic<int>>(0);
+  auto const slow        = [evaluations](centurion::engine::workflow::evaluation_context context)
+      -> centurion::engine::async::task<centurion::engine::workflow::evaluation_result> {
+    evaluations->fetch_add(1);
+    co_await centurion::engine::async::sleep_for(std::chrono::seconds{2}, context.cancellation_);
+    co_return centurion::engine::workflow::evaluation_result{
+        .status_            = centurion::engine::workflow::evaluation_status::completed,
+        .result_json_       = R"({"done":true})",
+        .error_json_        = std::nullopt,
+        .replayed_commands_ = {},
+        .activity_          = std::nullopt,
+    };
+  };
+  auto first = open(space);
+  REQUIRE(first.evaluators().register_evaluator({.engine_version_ = "slow-1", .handler_ = slow}).has_value());
+  auto run = rt::start_script_run(
+      first, rt::script_start{
+                 .source_ = "slow", .name_ = "slow", .engine_version_ = "slow-1", .input_json_ = "{}", .principal_ = "local"});
+  REQUIRE(run.has_value());
+  REQUIRE(first.start().has_value());
+
+  auto       second   = open(space);
+  auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+  while (evaluations->load() == 0 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{10});
+  }
+  REQUIRE(evaluations->load() == 1);
+  auto recovered = second.recover();
+  REQUIRE(recovered.has_value());
+  CHECK(recovered->interrupted_ == 0U);
+
+  st::workflow_run settled;
+  while (std::chrono::steady_clock::now() < deadline) {
+    auto read = second.workflows().run(run->id_);
+    REQUIRE(read.has_value());
+    REQUIRE(read->has_value());
+    settled = **read;
+    if (settled.status_ == st::run_status::completed)
+      break;
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+  }
+  REQUIRE(first.stop().has_value());
+  CHECK(settled.status_ == st::run_status::completed);
+  CHECK(settled.resume_count_ == 0U);
+  CHECK(evaluations->load() == 1);
+}

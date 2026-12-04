@@ -134,6 +134,12 @@ stderr, and the exit code is 4. Only a run that is still moving when
 the `command` scheduling policy
 ([ADR-0009](adr/0009-runtime-scheduling-policies.md)).
 
+A command's recovery leaves alone a run another process is evaluating: that
+process holds an evaluation lease on it, and the command waits for the lease
+to end or the run to move. If that process died, the command takes the run
+back once its lease expires, 30 seconds at most by default
+([ADR-0018](adr/0018-evaluation-leases.md)).
+
 ## Layout
 
 ```text

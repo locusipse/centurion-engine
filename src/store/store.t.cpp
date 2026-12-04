@@ -88,10 +88,10 @@ values ('{1}', '{0}', '{1}', 'pending', '{{}}', '{{}}', '{{}}', 0, 1, 1);
 
 TEST_CASE("the engine schema applies once and is recorded in _engine_migrations", "[store][schema]") {
   auto connection = open_memory();
-  CHECK(store::migrate(connection).value() == 1U);
+  CHECK(store::migrate(connection).value() == 2U);
   CHECK(store::migrate(connection).value() == 0U);
   auto* raw = connection.native_handle();
-  CHECK(rows(raw, "select version from _engine_migrations") == std::vector<std::string>{"1"});
+  CHECK(rows(raw, "select version from _engine_migrations order by version") == std::vector<std::string>{"1", "2"});
   CHECK(rows(raw, "select count(*) from sqlite_master where name = '_sqlx_migrations'") == std::vector<std::string>{"0"});
 
   auto const migrations = store::engine_migrations();
@@ -99,9 +99,10 @@ TEST_CASE("the engine schema applies once and is recorded in _engine_migrations"
   CHECK(migrations->table() == store::migrations_table);
   auto status = migrations->status(connection);
   REQUIRE(status.has_value());
-  REQUIRE(status->size() == 1U);
+  REQUIRE(status->size() == 2U);
   CHECK(status->front().description_ == "engine core");
-  CHECK(status->front().applied_);
+  CHECK(status->back().description_ == "evaluation leases");
+  CHECK(std::ranges::all_of(*status, [](auto const& entry) { return entry.applied_; }));
 }
 
 TEST_CASE("the engine schema owns exactly the engine tables", "[store][schema]") {
@@ -133,6 +134,12 @@ TEST_CASE("reverting the engine schema removes every engine table", "[store][sch
   auto connection = migrated();
   auto migrations = store::engine_migrations();
   REQUIRE(migrations.has_value());
+  // 0002 first (ADR-0018): its columns, trigger and index go, and the core tables stay.
+  CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{2});
+  CHECK(rows(connection.native_handle(), "select count(*) from pragma_table_info('workflow_runs') "
+                                         "where name like 'evaluation_%'") == std::vector<std::string>{"0"});
+  CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where name like '%evaluation_lease%'") ==
+        std::vector<std::string>{"0"});
   CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{1});
   CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where type = 'table' and name not like 'sqlite_%' "
                                          "and name <> '_engine_migrations'") == std::vector<std::string>{"0"});
@@ -206,4 +213,14 @@ TEST_CASE("run_owners: one owner per principal without a lineage ref", "[store][
   CHECK(owner("alice").has_value());
   CHECK_FALSE(owner("alice").has_value());
   CHECK(owner("bob").has_value());
+}
+
+TEST_CASE("the engine schema carries evaluation lease columns and their clearing trigger (ADR-0018)", "[store][schema][lease]") {
+  auto  connection = migrated();
+  auto* handle     = connection.native_handle();
+  // The trigger clears a lease on any status change out of `running`, whichever path wrote it.
+  REQUIRE(rows(handle, "select count(*) from sqlite_master where type = 'trigger' "
+                       "and name = 'workflow_runs_clear_evaluation_lease'") == std::vector<std::string>{"1"});
+  REQUIRE(rows(handle, "select count(*) from pragma_table_info('workflow_runs') where name in "
+                       "('evaluation_owner', 'evaluation_lease_expires_at')") == std::vector<std::string>{"2"});
 }

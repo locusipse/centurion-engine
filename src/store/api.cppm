@@ -139,33 +139,35 @@ export struct new_workflow_run {
 
 /** @brief Current durable projection of one workflow run. */
 export struct workflow_run {
-  std::string                       id_;                      /**< Run identifier. */
-  std::string                       definition_id_;           /**< Frozen definition-version identifier. */
-  std::optional<std::string>        parent_run_id_;           /**< Optional parent run. */
-  std::string                       root_run_id_;             /**< Root run in this execution tree. */
-  std::optional<std::string>        continued_from_run_id_;   /**< Optional preceding history generation. */
-  std::uint64_t                     history_generation_;      /**< Generation within the root lineage. */
-  std::optional<std::string>        parent_command_key_;      /**< Parent command that created this run. */
-  run_status                        status_;                  /**< Current durable lifecycle state. */
-  std::string                       input_json_;              /**< Validated workflow input as JSON. */
-  std::optional<std::string>        result_json_;             /**< Terminal success result as JSON. */
-  std::optional<std::string>        error_json_;              /**< Terminal or suspension error as JSON. */
-  std::string                       policy_snapshot_json_;    /**< Immutable effective policy as JSON. */
-  std::string                       budget_snapshot_json_;    /**< Immutable effective budgets as JSON. */
-  bool                              auto_resume_;             /**< Whether startup recovery may resume the run. */
-  std::optional<run_control_intent> control_intent_;          /**< Current durable operator intent. */
-  std::uint64_t                     control_generation_;      /**< Monotonic accepted-control generation. */
-  std::optional<std::string>        control_origin_run_id_;   /**< Directly controlled root that propagated intent. */
-  std::optional<timestamp>          control_requested_at_;    /**< Current control acceptance time. */
-  std::uint64_t                     cancellation_generation_; /**< Authoritative cancellation fence. */
-  std::uint64_t                     replay_count_;            /**< Completed deterministic replay evaluations. */
-  std::uint64_t                     resume_count_;            /**< Completed interruption recoveries. */
-  std::uint64_t                     last_event_sequence_;     /**< Latest committed history sequence. */
-  std::optional<timestamp>          started_at_;              /**< First transition to running. */
-  std::optional<timestamp>          suspended_at_;            /**< Most recent suspension time. */
-  std::optional<timestamp>          completed_at_;            /**< Terminal transition time. */
-  timestamp                         created_at_;              /**< Run creation time. */
-  timestamp                         updated_at_;              /**< Latest projection update time. */
+  std::string                       id_;                            /**< Run identifier. */
+  std::string                       definition_id_;                 /**< Frozen definition-version identifier. */
+  std::optional<std::string>        parent_run_id_;                 /**< Optional parent run. */
+  std::string                       root_run_id_;                   /**< Root run in this execution tree. */
+  std::optional<std::string>        continued_from_run_id_;         /**< Optional preceding history generation. */
+  std::uint64_t                     history_generation_;            /**< Generation within the root lineage. */
+  std::optional<std::string>        parent_command_key_;            /**< Parent command that created this run. */
+  run_status                        status_;                        /**< Current durable lifecycle state. */
+  std::string                       input_json_;                    /**< Validated workflow input as JSON. */
+  std::optional<std::string>        result_json_;                   /**< Terminal success result as JSON. */
+  std::optional<std::string>        error_json_;                    /**< Terminal or suspension error as JSON. */
+  std::string                       policy_snapshot_json_;          /**< Immutable effective policy as JSON. */
+  std::string                       budget_snapshot_json_;          /**< Immutable effective budgets as JSON. */
+  bool                              auto_resume_;                   /**< Whether startup recovery may resume the run. */
+  std::optional<run_control_intent> control_intent_;                /**< Current durable operator intent. */
+  std::uint64_t                     control_generation_;            /**< Monotonic accepted-control generation. */
+  std::optional<std::string>        control_origin_run_id_;         /**< Directly controlled root that propagated intent. */
+  std::optional<timestamp>          control_requested_at_;          /**< Current control acceptance time. */
+  std::uint64_t                     cancellation_generation_;       /**< Authoritative cancellation fence. */
+  std::uint64_t                     replay_count_;                  /**< Completed deterministic replay evaluations. */
+  std::uint64_t                     resume_count_;                  /**< Completed interruption recoveries. */
+  std::uint64_t                     last_event_sequence_;           /**< Latest committed history sequence. */
+  std::optional<timestamp>          started_at_;                    /**< First transition to running. */
+  std::optional<timestamp>          suspended_at_;                  /**< Most recent suspension time. */
+  std::optional<timestamp>          completed_at_;                  /**< Terminal transition time. */
+  timestamp                         created_at_;                    /**< Run creation time. */
+  timestamp                         updated_at_;                    /**< Latest projection update time. */
+  std::optional<std::string>        evaluation_owner_{};            /**< Worker evaluating a `running` run (ADR-0018). */
+  std::optional<timestamp>          evaluation_lease_expires_at_{}; /**< When that worker's evaluation lease ends. */
 };
 
 /** @brief One immutable event in a workflow run's ordered history. */
@@ -181,6 +183,12 @@ export struct workflow_event {
   std::string                correlation_id_;     /**< Cross-run correlation identifier. */
   std::string                payload_json_;       /**< Versioned event payload as JSON. */
   timestamp                  created_at_;         /**< Event commit time. */
+};
+
+/** @brief An evaluation lease: who evaluates a `running` run, and until when (ADR-0018). */
+export struct evaluation_lease {
+  std::string owner_;      /**< The evaluating worker's identifier. */
+  timestamp   expires_at_; /**< When the lease ends unless renewed. */
 };
 
 /** @brief Optimistic request to change a run and append its corresponding event. */
@@ -200,6 +208,8 @@ export struct run_transition {
   std::string                payload_json_;       /**< Versioned event payload as JSON. */
   bool                       record_replay_{};    /**< Increment the completed evaluation counter. */
   timestamp                  created_at_;         /**< Projection and event update time. */
+  /** The lease a transition to `running` takes (ADR-0018); ignored for any other target. Leaving `running` clears it. */
+  std::optional<evaluation_lease> evaluation_lease_{};
 };
 
 /**
@@ -361,6 +371,34 @@ public:
    * @return Runnable runs ordered by creation time and identifier, or a store error.
    */
   [[nodiscard]] auto runnable_runs() const -> std::expected<std::vector<workflow_run>, error>;
+
+  /**
+   * @brief Extend a live evaluation lease, fenced on its owner (ADR-0018).
+   * @param run_id The run being evaluated.
+   * @param owner The worker holding the lease.
+   * @param now The renewal time; an already expired lease is not renewed.
+   * @param expires_at The new end of the lease.
+   * @return Whether the lease was renewed, or a store error.
+   */
+  auto renew_evaluation_lease(std::string_view run_id, std::string_view owner, timestamp now, timestamp expires_at)
+      -> std::expected<bool, error>;
+
+  /**
+   * @brief List `running` runs whose evaluation lease has expired (ADR-0018).
+   *
+   * A `running` run with no lease wasn't claimed by a worker (it predates the lease columns, or a caller moved it
+   * itself), so it isn't listed: it is left to a startup recovery, as before leases.
+   * @param now The time leases are compared against.
+   * @return Those runs without a control intent, oldest first, or a store error.
+   */
+  [[nodiscard]] auto expired_evaluations(timestamp now) const -> std::expected<std::vector<workflow_run>, error>;
+
+  /**
+   * @brief The earliest end of a live evaluation lease, for a scheduler's next deadline (ADR-0018).
+   * @param now Only leases ending after this count; one already over is recovered, not waited for.
+   * @return That time, none when no uncontrolled `running` run has a live lease, or a store error.
+   */
+  [[nodiscard]] auto next_evaluation_lease_expiry(timestamp now) const -> std::expected<std::optional<timestamp>, error>;
 
   /**
    * @brief Read committed run events after an exclusive sequence cursor.
@@ -556,11 +594,16 @@ export [[nodiscard]] auto activity_effect_name(activity_effect effect) noexcept 
 export struct served_activity {
   std::string     activity_type_; /**< Registered activity type. */
   activity_effect effect_;        /**< The effect class the registration declares. */
+  /**
+   * Most attempts of this type the claiming worker may hold `running` at once (ADR-0017). A claim skips the
+   * type while the worker's running attempts of it reach this; empty is unlimited.
+   */
+  std::optional<std::size_t> max_running_{};
 
   /**
-   * @brief Compare both fields.
-   * @param other Pair compared against this one.
-   * @return `true` when type and effect match.
+   * @brief Compare every field.
+   * @param other Entry compared against this one.
+   * @return `true` when type, effect and limit match.
    */
   [[nodiscard]] auto operator==(const served_activity& other) const -> bool = default;
 };
