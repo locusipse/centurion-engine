@@ -577,15 +577,23 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
       return_interrupted_run(*_repository, state->run_, _identifiers, _clock);
     co_return;
   }
+  // Whether a commit's fence failed because this evaluation lost its run (ADR-0018): to run control (a pause or a
+  // cancel), or to recovery, which suspends a run it finds `running` and may resume it for another worker to claim.
+  // Either way the result is dropped, not thrown: it committed nothing, and whoever holds the run evaluates it again.
   const auto expected_control_race = [this, &state](const store::error& failure) {
     if (failure.code() != store::error_code::conflict && failure.code() != store::error_code::invalid_state)
       return false;
     auto current = _repository->run(state->run_.id_);
     if (!current || !*current)
       return false;
-    const auto& run = **current;
-    return run.control_intent_.has_value() || run.control_generation_ != state->run_.control_generation_ ||
-           run.cancellation_generation_ != state->run_.cancellation_generation_;
+    const auto& run        = **current;
+    const auto  controlled = run.control_intent_.has_value() || run.control_generation_ != state->run_.control_generation_ ||
+                             run.cancellation_generation_ != state->run_.cancellation_generation_;
+    const auto  recovered  = run.status_ != store::run_status::running || run.resume_count_ != state->run_.resume_count_ ||
+                             run.suspended_at_ != state->run_.suspended_at_;
+    if (recovered && !controlled)
+      centurion::engine::log::warn("dropped the evaluation of run {}: it was taken back while evaluated here", run.id_);
+    return controlled || recovered;
   };
 
   if (!replay_matches(result, state->activities_, state->interactions_, state->history_, state->liveness_journal_)) {
