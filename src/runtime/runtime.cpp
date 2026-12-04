@@ -394,8 +394,15 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   // so a script written for the default keeps the surface it was written for.
   auto v5_resolver = s.options.extensions_ ? lua::make_contract_resolver(*s.options.extensions_, std::move(recorded_contract_ids))
                                            : lua::contract_resolver{[](std::string_view) { return lua::contract_lookup{}; }};
+  // `lua-5.5-v6` (ADR-0015) is v5 plus child workflows, with the same resolver. Like v5, a script picks it by name.
+  auto v6_resolver = v5_resolver;
   if (auto registered =
           register_lua(lua::host_api::durable_v5, lua::make_evaluator(lua::host_api::durable_v5, std::move(v5_resolver)), false);
+      !registered) {
+    return std::unexpected(std::move(registered.error()));
+  }
+  if (auto registered =
+          register_lua(lua::host_api::durable_v6, lua::make_evaluator(lua::host_api::durable_v6, std::move(v6_resolver)), false);
       !registered) {
     return std::unexpected(std::move(registered.error()));
   }

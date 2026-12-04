@@ -699,4 +699,178 @@ WHERE id = ?1 AND status = 'waiting_children' AND last_event_sequence = ?3
   }};
 }
 
+auto workflow_repository::settled_children(std::string_view parent_run_id, std::string_view command_key) const
+    -> std::expected<std::vector<settled_child>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read settled children in a closed database"));
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT i.item_key, i.ordinal, i.settle_ordinal, i.terminal_status, i.child_run_id,
+       CASE WHEN i.terminal_status = 'refused' THEN i.refusal_json
+            WHEN i.terminal_status = 'completed' THEN r.result_json
+            ELSE r.error_json END
+FROM workflow_child_items AS i
+JOIN workflow_child_groups AS g ON g.parent_run_id = i.parent_run_id AND g.command_key = i.command_key
+LEFT JOIN workflow_runs AS r ON r.id = i.child_run_id
+WHERE i.parent_run_id = ?1 AND i.command_key = ?2 AND g.status = 'resolved' AND i.status = 'settled'
+  AND i.settle_ordinal <= g.settled_through
+ORDER BY i.ordinal
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, parent_run_id, "bind settled children parent"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, query.get(), 2, command_key, "bind settled children group"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  std::vector<settled_child> settled;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE)
+      return settled;
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "read settled children"));
+    auto key    = required_text(query.get(), 0, "workflow_child_items.item_key");
+    auto status = required_text(query.get(), 3, "workflow_child_items.terminal_status");
+    if (!key || !status)
+      return std::unexpected(error(error_code::sqlite, "settled child item row is malformed"));
+    settled.push_back(settled_child{
+        .item_key_        = std::move(*key),
+        .ordinal_         = static_cast<std::uint32_t>(sqlite3_column_int64(query.get(), 1)),
+        .settle_ordinal_  = static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 2)),
+        .terminal_status_ = std::move(*status),
+        .child_run_id_    = optional_text(query.get(), 4),
+        .body_json_       = optional_text(query.get(), 5),
+    });
+  }
+}
+
+auto workflow_repository::start_detached(const start_detached_request& request) -> std::expected<workflow_run, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot start a detached run in a closed database"));
+  if (request.definition_id_.has_value() == request.refusal_json_.has_value() || request.command_key_.empty())
+    return std::unexpected(
+        error(error_code::invalid_data, "a detached start has a command key and is either resolved or refused"));
+  auto expected_sequence = sqlite_integer(request.expected_sequence_, "expected workflow sequence");
+  if (!expected_sequence)
+    return std::unexpected(std::move(expected_sequence.error()));
+  auto*              connection = _database->native_handle();
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin detached start"); !begun)
+    return std::unexpected(std::move(begun.error()));
+
+  auto parent = run(request.run_id_);
+  if (!parent)
+    return std::unexpected(std::move(parent.error()));
+  if (!*parent || (**parent).status_ != run_status::running || (**parent).last_event_sequence_ != request.expected_sequence_ ||
+      (**parent).control_intent_)
+    return std::unexpected(error(error_code::conflict, "workflow run changed before its detached start was recorded"));
+
+  if (request.definition_id_) {
+    auto root = run((**parent).root_run_id_);
+    if (!root)
+      return std::unexpected(std::move(root.error()));
+    if (!*root)
+      return std::unexpected(error(error_code::sqlite, "the parent's root run cannot be read"));
+    auto created = create_run(new_workflow_run{
+        .id_                    = request.child_run_id_,
+        .definition_id_         = *request.definition_id_,
+        .parent_run_id_         = std::nullopt,
+        .root_run_id_           = std::nullopt,
+        .continued_from_run_id_ = std::nullopt,
+        .history_generation_    = 0,
+        .parent_command_key_    = std::nullopt,
+        .input_json_            = request.input_json_,
+        .policy_snapshot_json_  = (**root).policy_snapshot_json_,
+        .budget_snapshot_json_  = (**root).budget_snapshot_json_,
+        .auto_resume_           = (**parent).auto_resume_,
+        .event_id_              = request.child_event_id_,
+        .correlation_id_        = request.child_run_id_,
+        .started_payload_json_ =
+            std::format(R"json({{"schema_version":1,"started_by_command_key":{},"started_by_run_id":{}}})json",
+                        json_string(request.command_key_), json_string(request.run_id_)),
+        .created_at_ = request.created_at_,
+    });
+    if (!created)
+      return std::unexpected(std::move(created.error()));
+
+    statement provenance;
+    if (auto prepared = provenance.prepare(connection, R"sql(
+UPDATE workflow_runs SET started_by_run_id = ?2, started_by_command_key = ?3 WHERE id = ?1
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    const std::array values{std::string_view(request.child_run_id_), std::string_view(request.run_id_),
+                            std::string_view(request.command_key_)};
+    for (int index = 0; auto value : values) {
+      if (auto bound = bind_text(connection, provenance.get(), ++index, value, "bind detached provenance"); !bound)
+        return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_step(provenance.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
+      return std::unexpected(constraint_error(connection, "record a detached run's provenance"));
+
+    statement owners;
+    if (auto prepared = owners.prepare(connection, R"sql(
+INSERT INTO run_owners (run_id, principal, lineage_kind, lineage_ref, created_at)
+SELECT ?1, principal, lineage_kind, lineage_ref, ?3 FROM run_owners WHERE run_id = ?2 ORDER BY id
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, owners.get(), 1, request.child_run_id_, "bind detached owner run"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, owners.get(), 2, (**parent).root_run_id_, "bind detached owner root"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_bind_int64(owners.get(), 3, to_milliseconds(request.created_at_)) != SQLITE_OK ||
+        sqlite3_step(owners.get()) != SQLITE_DONE)
+      return std::unexpected(constraint_error(connection, "copy detached owners"));
+  }
+
+  statement wake;
+  if (auto prepared = wake.prepare(connection, R"sql(
+UPDATE workflow_runs SET status = 'runnable', replay_count = replay_count + 1, updated_at = ?2
+WHERE id = ?1 AND status = 'running' AND last_event_sequence = ?3 AND control_intent IS NULL
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, wake.get(), 1, request.run_id_, "bind detached parent"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(wake.get(), 2, to_milliseconds(request.created_at_)) != SQLITE_OK ||
+      sqlite3_bind_int64(wake.get(), 3, *expected_sequence) != SQLITE_OK || sqlite3_step(wake.get()) != SQLITE_DONE)
+    return std::unexpected(sqlite_error(connection, "make a parent runnable after a detached start"));
+  if (sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::conflict, "workflow run changed before its detached start was recorded"));
+
+  auto event = workflow_event{
+      .id_                 = request.event_id_,
+      .run_id_             = request.run_id_,
+      .sequence_           = request.expected_sequence_ + 1U,
+      .event_type_         = "child.started",
+      .command_key_        = request.command_key_,
+      .activity_id_        = std::nullopt,
+      .interaction_id_     = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = (**parent).root_run_id_,
+      .payload_json_       = std::format(
+          R"json({{"command_key":{},"definition_id":{},"input_sha256":"{}","refusal":{},"run_id":{},)json"
+          R"json("schema_version":1,"workflow":{}}})json",
+          json_string(request.command_key_), request.definition_id_ ? json_string(*request.definition_id_) : std::string{"null"},
+          crypto::sha256_hex(request.input_json_), request.refusal_json_.value_or("null"),
+          request.definition_id_ ? json_string(request.child_run_id_) : std::string{"null"}, json_string(request.workflow_ref_)),
+      .created_at_ = request.created_at_,
+  };
+  if (auto inserted = insert_event(connection, event); !inserted)
+    return std::unexpected(std::move(inserted.error()));
+  if (auto committed = transaction.commit("commit detached start"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  _notify(request.run_id_, event.sequence_);
+  if (request.definition_id_)
+    _notify(request.child_run_id_, 1U);
+  auto updated = run(request.run_id_);
+  if (!updated)
+    return std::unexpected(std::move(updated.error()));
+  if (!*updated)
+    return std::unexpected(error(error_code::sqlite, "a parent after a detached start cannot be read back"));
+  return std::move(**updated);
+}
+
 } // namespace centurion::engine::store

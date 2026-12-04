@@ -288,6 +288,31 @@ export struct child_group_resolution {
   std::vector<std::string> unsettled_children_; /**< Started children a `fail_fast` resolution leaves live, to cancel. */
 };
 
+/** @brief An item a group's outcome includes, with what its child returned (ADR-0015). */
+export struct settled_child {
+  std::string                item_key_;         /**< The item's key. */
+  std::uint32_t              ordinal_{};        /**< Its position in the group. */
+  std::uint64_t              settle_ordinal_{}; /**< Its place in the group's settlement order. */
+  std::string                terminal_status_;  /**< `completed`, `failed`, `cancelled`, `nondeterministic` or `refused`. */
+  std::optional<std::string> child_run_id_;     /**< The child run; none when refused before it started. */
+  std::optional<std::string> body_json_;        /**< The result when completed, else the error or the refusal. */
+};
+
+/** @brief Request to start a detached run for a parent's command, and wake the parent (ADR-0015). */
+export struct start_detached_request {
+  std::string                run_id_;              /**< The parent, `running`. */
+  std::uint64_t              expected_sequence_{}; /**< The parent's sequence its evaluation read. */
+  std::string                command_key_;         /**< The command's key, unique per parent. */
+  std::string                workflow_ref_;        /**< The workflow as the script named it. */
+  std::string                input_json_;          /**< The new run's input. */
+  std::optional<std::string> definition_id_;       /**< The resolved definition; none when refused. */
+  std::optional<std::string> refusal_json_;        /**< Why the start was refused; none when resolved. */
+  std::string                child_run_id_;        /**< The new run's identifier. */
+  std::string                child_event_id_;      /**< The new run's `workflow.started` event identifier. */
+  std::string                event_id_;            /**< The parent's `child.started` event identifier. */
+  timestamp                  created_at_{};        /**< The start time. */
+};
+
 /**
  * @brief The group digest of an ordered item list (ADR-0015).
  * @param items The items, in order.
@@ -523,6 +548,29 @@ public:
    */
   auto resolve_child_group(std::string_view parent_run_id, std::string_view command_key, std::string_view event_id, timestamp now)
       -> std::expected<std::optional<child_group_resolution>, error>;
+
+  /**
+   * @brief The items a resolved group's outcome includes: those settled through its `settled_through` (ADR-0015).
+   *
+   * Children that settle after the group resolved are left out, so every replay sees the same outcome.
+   * @param parent_run_id The parent run.
+   * @param command_key The group's command key.
+   * @return The items in item order, each with its child's result or error; empty while the group is open.
+   */
+  auto settled_children(std::string_view parent_run_id, std::string_view command_key) const
+      -> std::expected<std::vector<settled_child>, error>;
+
+  /**
+   * @brief Start a detached run for a parent's command and make the parent runnable again (ADR-0015).
+   *
+   * In one transaction: the new root run (unless the start is refused), with the parent's root's owners and
+   * admission snapshots and its `started_by` columns set, the parent `runnable`, and a `child.started` event on
+   * the parent. Fenced on the parent's status and sequence; the `started_by` index refuses a second start of
+   * one command.
+   * @param request The start.
+   * @return The parent after the start, or a store error (`conflict` when the parent moved).
+   */
+  auto start_detached(const start_detached_request& request) -> std::expected<workflow_run, error>;
 
   /**
    * @brief Extend a live evaluation lease, fenced on its owner (ADR-0018).
