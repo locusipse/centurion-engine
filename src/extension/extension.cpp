@@ -345,6 +345,7 @@ auto registry::adapt(std::string qualified_name) const -> std::expected<activity
   store::activity_effect            frozen_effect{};
   store::activity_contract_identity frozen_contract;
   std::size_t                       frozen_limit{};
+  bool                              frozen_intent_before_effect{};
   {
     std::shared_lock lock(_mutex);
     const auto       found = _entries.find(qualified_name);
@@ -352,9 +353,10 @@ auto registry::adapt(std::string qualified_name) const -> std::expected<activity
       return std::unexpected(
           error(error_code::unknown_extension, std::format("no extension is registered as {}", qualified_name)));
     }
-    frozen_effect   = found->second.descriptor_.effect_;
-    frozen_contract = contract_identity(found->second.descriptor_);
-    frozen_limit    = found->second.descriptor_.max_concurrent_attempts_;
+    frozen_effect               = found->second.descriptor_.effect_;
+    frozen_contract             = contract_identity(found->second.descriptor_);
+    frozen_limit                = found->second.descriptor_.max_concurrent_attempts_;
+    frozen_intent_before_effect = found->second.descriptor_.intent_before_effect_;
   }
 
   const registry*            self = this;
@@ -450,11 +452,12 @@ auto registry::adapt(std::string qualified_name) const -> std::expected<activity
   };
 
   return activity::activity_registration{
-      .activity_type_ = std::move(qualified_name),
-      .effect_        = frozen_effect,
-      .handler_       = std::move(handler),
-      .contract_      = std::move(frozen_contract),
-      .max_running_   = frozen_limit,
+      .activity_type_        = std::move(qualified_name),
+      .effect_               = frozen_effect,
+      .handler_              = std::move(handler),
+      .contract_             = std::move(frozen_contract),
+      .max_running_          = frozen_limit,
+      .intent_before_effect_ = frozen_intent_before_effect,
   };
 }
 

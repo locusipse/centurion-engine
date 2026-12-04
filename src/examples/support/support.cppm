@@ -36,6 +36,7 @@ export struct function_activity {
   std::string            name_{};                               ///< Name within the namespace.
   store::activity_effect effect_{store::activity_effect::pure}; ///< What a repeat would do.
   std::size_t            max_concurrent_attempts_{4};           ///< Live attempts of this contract at once.
+  bool                   intent_before_effect_{};               ///< `run_` publishes its intent before any effect (ADR-0019).
   std::function<activity::execution_result(activity::activity_context const&)> run_{}; ///< The work.
 };
 

@@ -2520,6 +2520,27 @@ WHERE attempt_id = ?1 AND record_kind = 'intent' AND disposition = 'admitted'
       return std::unexpected(error(error_code::conflict, "an attempt may admit at most one operation, so a second intent "
                                                          "under a different operation key cannot be admitted"));
     }
+    // ADR-0019: an admitted intent is the handler's permission to start its effect, so it records the
+    // dispatch in the same transaction. A worker leaves an attempt `not_dispatched` for a handler that
+    // declares it starts nothing before this commit; any other attempt is already `dispatched`.
+    statement dispatched;
+    if (auto prepared = dispatched.prepare(connection, R"sql(
+UPDATE activity_attempts SET dispatch_state = 'dispatched'
+WHERE id = ?1 AND dispatch_state = 'not_dispatched'
+)sql");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, dispatched.get(), 1, request.attempt_id_, "bind dispatched intent attempt"); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_step(dispatched.get()) != SQLITE_DONE) {
+      auto failure = sqlite_error(connection, "record the dispatch of an admitted intent");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
   }
 
   statement insert;

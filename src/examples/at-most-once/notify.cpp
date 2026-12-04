@@ -28,7 +28,8 @@ auto send(settings const& with, activity::activity_context const& context) -> ac
   }
   auto publisher = extension::evidence_publisher((*connection)->activities(), context, support::new_identifier);
 
-  // 1. Declare the send before making it. Until this commits, recovery knows nothing was sent and may retry.
+  // 1. Declare the send before making it. Until this commits, recovery knows nothing was sent and retries it
+  //    (ADR-0019: the registration declares this order, so the attempt counts as dispatched only from here).
   auto intent = json::writer{}.begin_object().key("to").value(to).end_object().finish();
   if (!intent) {
     return support::failed("internal", std::string(intent.error().message()));
@@ -79,7 +80,9 @@ auto open_runtime(settings const& with, async::executor& on) -> std::expected<ru
       support::make_registry({{.namespace_ = "example",
                                .name_      = "send",
                                .effect_    = store::activity_effect::at_most_once,
-                               .run_       = [with](activity::activity_context const& context) { return send(with, context); }}},
+                               // `send` declares its intent before it sends (step 1), and sends nothing if it can't.
+                               .intent_before_effect_ = true,
+                               .run_ = [with](activity::activity_context const& context) { return send(with, context); }}},
                              on);
   if (!registry) {
     return std::unexpected(runtime::error{runtime::error_code::registration, std::string(registry.error().message())});

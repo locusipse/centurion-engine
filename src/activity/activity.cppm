@@ -69,6 +69,14 @@ export struct activity_registration {
   std::optional<store::activity_contract_identity> contract_{};    /**< Frozen contract this handler implements. */
   /** Most attempts of this type this process runs at once; a claim waits for a free slot (ADR-0017). Empty is unlimited. */
   std::optional<std::size_t> max_running_{};
+  /**
+   * The handler starts no effect before `extension::evidence_publisher::publish_intent` returns an admitted
+   * record, and none when it can't publish one (ADR-0019). For a non-repeatable effect the worker then leaves
+   * the attempt `not_dispatched` and the intent's commit records the dispatch, so a crash or failure before the
+   * intent is retried rather than parked. The engine can't check the promise: a handler that declares it and
+   * starts an effect before its intent commits can have that effect repeated.
+   */
+  bool intent_before_effect_{};
 };
 
 /** @brief In-process registry of typed activity coroutine implementations. */

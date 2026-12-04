@@ -34,13 +34,16 @@ it. The tests in [notify.t.cpp](notify.t.cpp) do each.
 | none | intent, outcome | completes | one message |
 | `after-evidence` | intent, outcome | accepts the recorded outcome and completes, without sending | one message |
 | `after-send` | intent only | parks the send in `reconciliation_required`; the run waits (exit 3) | one message |
-| `before-intent` | none | parks the send too (exit 3) | none |
+| `before-intent` | none | retries the send and completes | one message |
 
-The last row is a limit, not a choice: no intent means nothing can have been
-sent, and `extension::reconcile` decides `retry`. But the worker marks the
-attempt `dispatched` before calling the handler, and recovery acts only on
-proven outcomes, so it parks the send like an ambiguous one. The gap is
-recorded in the use-case document.
+The last row relies on a promise the registration makes:
+`intent_before_effect_` says `send` publishes its intent before it sends, and
+sends nothing if it can't. The worker then leaves the attempt
+`not_dispatched` until the intent commits, so after a crash before the
+intent, recovery knows nothing was sent and retries it
+([ADR-0019](../../docs/adr/0019-intent-gates-dispatch.md)). Without the
+declaration, the worker records `dispatched` before calling the handler, and
+that crash parks the send like an ambiguous one.
 
 A parked send stays parked: no later process sends it again. Today the only
 way out is to cancel the run; settling it from outside evidence (an operator

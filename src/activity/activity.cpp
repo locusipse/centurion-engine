@@ -414,15 +414,21 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
       result.error_json_ = state->refusal_json_;
     }
   } else {
+    // ADR-0019: a handler that publishes its intent before any effect leaves a non-repeatable attempt
+    // undispatched; the intent's commit records the dispatch. Every other handler is dispatched now.
+    const auto effect        = state->registration_->effect_;
+    const auto gated         = state->registration_->intent_before_effect_ && effect != store::activity_effect::pure &&
+                               effect != store::activity_effect::idempotent;
     const auto dispatch_time = _clock();
-    auto       dispatched    = _repository->record_dispatch(store::activity_dispatch{
-        .activity_id_      = state->claim_.activity_.id_,
-        .attempt_id_       = state->claim_.attempt_.id_,
-        .worker_id_        = state->claim_.attempt_.worker_id_,
-        .lease_generation_ = state->claim_.activity_.lease_generation_,
-        .state_            = store::dispatch_state::dispatched,
-        .observed_at_      = dispatch_time,
-    });
+    auto       dispatched    = gated ? std::expected<void, store::error>{}
+                                     : _repository->record_dispatch(store::activity_dispatch{
+                                           .activity_id_      = state->claim_.activity_.id_,
+                                           .attempt_id_       = state->claim_.attempt_.id_,
+                                           .worker_id_        = state->claim_.attempt_.worker_id_,
+                                           .lease_generation_ = state->claim_.activity_.lease_generation_,
+                                           .state_            = store::dispatch_state::dispatched,
+                                           .observed_at_      = dispatch_time,
+                                       });
     if (!dispatched) {
       if (expected_control_fence(*_repository, state->claim_, dispatched.error()))
         co_return;
