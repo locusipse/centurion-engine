@@ -333,6 +333,16 @@ TEST_CASE("a fail_fast group resolves at its first failure, skips what hasn't st
   CHECK((*items)[1].settle_ordinal_ == std::optional<std::uint64_t>{2});
 }
 
+TEST_CASE("a new root's bounded budget carries the default child ceiling of 64 (ADR-0015)", "[store][children]") {
+  fixture    at;
+  auto const budget = [&](std::string_view column) {
+    return scalar(at.connection, std::format("select {} from run_resource_budgets where run_id = '{}'", column, at.root_id));
+  };
+  CHECK(budget("legacy_unbounded") == "0");
+  CHECK(budget("child_ceiling") == "64");
+  CHECK(budget("children_started") == "0");
+}
+
 TEST_CASE("past the root's child ceiling, or 8 levels deep, an item is refused instead of started (ADR-0015)",
           "[store][children]") {
   SECTION("child ceiling") {
