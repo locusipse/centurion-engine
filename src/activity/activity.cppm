@@ -67,6 +67,8 @@ export struct activity_registration {
   store::activity_effect                           effect_;        /**< Effect contract required by the handler. */
   activity_handler                                 handler_;       /**< Coroutine implementation. */
   std::optional<store::activity_contract_identity> contract_{};    /**< Frozen contract this handler implements. */
+  /** Most attempts of this type this process runs at once; a claim waits for a free slot (ADR-0017). Empty is unlimited. */
+  std::optional<std::size_t> max_running_{};
 };
 
 /** @brief In-process registry of typed activity coroutine implementations. */

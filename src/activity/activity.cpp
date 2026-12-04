@@ -286,7 +286,8 @@ auto activity_registry::served() const -> std::vector<store::served_activity> {
   std::vector<store::served_activity> pairs;
   pairs.reserve(_registrations.size());
   for (auto const& [type, registration] : _registrations) {
-    pairs.push_back(store::served_activity{.activity_type_ = type, .effect_ = registration.effect_});
+    pairs.push_back(store::served_activity{
+        .activity_type_ = type, .effect_ = registration.effect_, .max_running_ = registration.max_running_});
   }
   std::ranges::sort(pairs, {}, &store::served_activity::activity_type_);
   return pairs;
