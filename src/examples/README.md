@@ -18,6 +18,7 @@ other code.
 | [run-control](run-control/README.md) | Pausing, resuming and cancelling a run from another caller (S18) |
 | [capacity-lanes](capacity-lanes/README.md) | Concurrency limits per activity type and per process, shared by every run (S14) |
 | [shared-daemon](shared-daemon/README.md) | One daemon process serving a consumer's activities, and callers in other processes using `centurion-workflow` as different principals (H3) |
+| [fan-out](fan-out/README.md) | A parent waiting on owned child runs with a concurrency bound, reading their results, then starting a detached run (S6, S7) |
 
 ## Building and running
 

@@ -104,10 +104,12 @@ runtime has extensions and to `lua-5.5-v2` otherwise; pass
 `lua-5.5-v6` is v5 plus `workflow.child`, `workflow.children`,
 `workflow.child_result` and `workflow.start`
 ([ADR-0015](adr/0015-child-workflows-and-fan-out.md)), and is always
-served. The runtime doesn't resolve child workflow names, start children
-or resolve groups yet. A detached start is refused with `not_configured`,
-and a run that issues `workflow.child` or `workflow.children` records the
-group and stays `waiting_children`.
+served. A child names an installed bundle (`name` for the published
+version, `name@N` for one), and the run's owner must be authorized for it.
+Each scheduler pass starts children, resolves groups, cancels the children
+a `fail_fast` group or a closing run leaves live, and writes a closing
+run's outcome once its owned children have ended. `run list` shows a parent
+that waits on its children as `waiting_children`.
 
 The engine's own binary registers no activities, so its runs can complete,
 interact, hold and release. A run that schedules an activity waits in

@@ -192,8 +192,10 @@ auto started_payload(store::workflow_definition const& definition, std::string_v
 } // namespace
 
 auto resolve_budget(run_budget const& profile, run_budget const& invocation) -> std::expected<store::admission_budget, error> {
-  constexpr auto gib      = std::uint64_t{1} << 30U;
-  constexpr auto counts   = std::uint64_t{65536};
+  constexpr auto gib    = std::uint64_t{1} << 30U;
+  constexpr auto counts = std::uint64_t{65536};
+  // ADR-0015: a run tree's attempts count every child's, so the attempt ceiling may reach 2^20.
+  constexpr auto attempts = std::uint64_t{1} << 20U;
   constexpr auto one_day  = std::uint64_t{24} * 60 * 60 * 1000;
   auto           resolved = store::admission_budget{};
   auto const     pick     = [&](store::admission_value& into, std::optional<std::uint64_t> from_profile,
@@ -221,7 +223,7 @@ auto resolve_budget(run_budget const& profile, run_budget const& invocation) -> 
            pick(resolved.evidence_bytes_, profile.evidence_bytes_, invocation.evidence_bytes_, "evidence_bytes", gib),
            pick(resolved.activity_concurrency_, profile.activity_concurrency_, invocation.activity_concurrency_,
                 "activity_concurrency", counts),
-           pick(resolved.attempt_ceiling_, profile.attempt_ceiling_, invocation.attempt_ceiling_, "attempt_ceiling", counts),
+           pick(resolved.attempt_ceiling_, profile.attempt_ceiling_, invocation.attempt_ceiling_, "attempt_ceiling", attempts),
            pick(resolved.run_deadline_ms_, millis(profile.run_deadline_), millis(invocation.run_deadline_), "run_deadline_ms",
                 one_day),
        }) {
@@ -439,6 +441,60 @@ auto install_bundles(store::bundle_repository& bundles, std::filesystem::path co
 
 // ---------------------------------------------------------------------------
 // starting runs
+
+auto make_child_resolver(store::bundle_repository& bundles, store::workflow_repository& workflows) -> workflow::child_resolver {
+  return [&bundles, &workflows](store::workflow_run const& parent, std::string_view reference,
+                                std::string_view input_json) -> workflow::child_resolution {
+    auto const refuse = [](std::string_view code, std::string_view message) {
+      json::writer out;
+      out.begin_object();
+      out.key("code").value(code);
+      out.key("message").value(message);
+      out.key("schema_version").value(std::int64_t{1});
+      out.end_object();
+      return workflow::child_resolution{.definition_id_ = std::nullopt, .refusal_json_ = out.finish().value_or("{}")};
+    };
+    // `name` is the published version; `name@N` names one.
+    auto                         name = reference;
+    std::optional<std::uint64_t> version;
+    if (auto const at = reference.rfind('@'); at != std::string_view::npos) {
+      name                      = reference.substr(0, at);
+      std::uint64_t parsed      = 0;
+      auto const    digits      = reference.substr(at + 1);
+      auto const [end, failure] = std::from_chars(digits.data(), digits.data() + digits.size(), parsed);
+      if (failure != std::errc{} || end != digits.data() + digits.size() || parsed == 0U)
+        return refuse("invalid_argument", "a workflow reference is a bundle name or name@version");
+      version = parsed;
+    }
+    auto principals = workflows.run_principals(parent.root_run_id_);
+    if (!principals)
+      return refuse("internal_error", "the parent's owners cannot be read");
+    auto resolved = version ? bundles.find(name, *version) : bundles.published(name);
+    if (!resolved)
+      return refuse("internal_error", "the workflow bundle cannot be read");
+    // As for a start: unknown, unauthorized and retired are one answer.
+    auto const authorized = *resolved && std::ranges::any_of(*principals, [&](std::string const& principal) {
+      return std::ranges::contains((**resolved).identity_.authorized_principals_, principal);
+    });
+    if (!authorized)
+      return refuse("not_found", "host-installed workflow bundle does not exist");
+    auto state = bundles.admission_state((**resolved).id_);
+    if (!state || !*state || **state == store::bundle_admission_state::retired)
+      return refuse("not_found", "host-installed workflow bundle does not exist");
+    auto contract = json::document::parse((**resolved).identity_.input_contract_json_);
+    if (!contract || validate_contract(*contract))
+      return refuse("internal_error", "the bundle's input contract is unusable");
+    auto canonical_input = canonical(input_json);
+    if (!canonical_input)
+      return refuse("invalid_argument", canonical_input.error());
+    auto input = json::document::parse(*canonical_input);
+    if (!input)
+      return refuse("invalid_argument", "input is not JSON");
+    if (auto rejected = check_input(*contract, input->root()))
+      return refuse("invalid_argument", *rejected);
+    return workflow::child_resolution{.definition_id_ = (**resolved).definition_id_, .refusal_json_ = std::nullopt};
+  };
+}
 
 auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expected<store::workflow_run, error> {
   if (request.principal_.empty() || request.request_key_.empty() || request.name_.empty()) {

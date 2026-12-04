@@ -1128,7 +1128,7 @@ WHERE json_extract(?1, '$.version') = 1
   AND json_type(?2, '$.result_bytes') = 'integer' AND json_extract(?2, '$.result_bytes') BETWEEN 1 AND 1073741824
   AND json_type(?2, '$.evidence_bytes') = 'integer' AND json_extract(?2, '$.evidence_bytes') BETWEEN 1 AND 1073741824
   AND json_type(?2, '$.activity_concurrency') = 'integer' AND json_extract(?2, '$.activity_concurrency') BETWEEN 1 AND 65536
-  AND json_type(?2, '$.attempt_ceiling') = 'integer' AND json_extract(?2, '$.attempt_ceiling') BETWEEN 1 AND 65536
+  AND json_type(?2, '$.attempt_ceiling') = 'integer' AND json_extract(?2, '$.attempt_ceiling') BETWEEN 1 AND 1048576
   AND json_type(?2, '$.run_deadline_ms') = 'integer' AND json_extract(?2, '$.run_deadline_ms') BETWEEN 1 AND 86400000
 )sql");
       !prepared)

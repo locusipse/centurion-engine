@@ -252,3 +252,49 @@ TEST_CASE("without a resolver, a child is refused and workflow.child fails its p
   CHECK(failed.error_json_->contains(R"("status":"refused")"));
   CHECK(failed.error_json_->contains("not_configured"));
 }
+
+TEST_CASE("a script that finishes while owned children are live closes, and ends once they do (ADR-0015)",
+          "[workflow][worker][children][closing]") {
+  harness at{R"lua(
+local outcome = workflow.children("pair", { workflow = "child.wf", concurrency = 2, on_failure = "fail_fast",
+  items = { { key = "a", input = "{}" }, { key = "b", input = "{}" } } })
+return workflow.complete(json.encode({ failed = outcome.failed })))lua"};
+  link_control_console(at.workspace.database_path(), at.run_id);
+  at.pass();
+  auto a = at.start("pair");
+  auto b = at.start("pair");
+  at.finish(*a.child_run_id_, st::run_status::failed, R"({"code":"boom"})");
+  at.resolve("pair");
+
+  // b is still live: the outcome is held, and b is the engine's to cancel.
+  at.pass();
+  auto closing = at.read(at.run_id);
+  REQUIRE(closing.status_ == st::run_status::waiting_children);
+  auto history = at.workflows.events(at.run_id);
+  REQUIRE(history.has_value());
+  CHECK(history->back().event_type_ == "workflow.closing");
+  CHECK(history->back().payload_json_.contains(R"("outcome":"completed")"));
+  auto closing_runs = at.workflows.closing_runs();
+  REQUIRE(closing_runs.has_value());
+  CHECK(*closing_runs == std::vector<std::string>{at.run_id});
+  auto doomed = at.workflows.children_to_cancel();
+  REQUIRE(doomed.has_value());
+  REQUIRE(doomed->size() == 1U);
+  CHECK(doomed->front().run_id_ == *b.child_run_id_);
+  CHECK(doomed->front().principal_ == std::optional<std::string>{"principal:test"});
+
+  auto early = at.workflows.finish_closing(at.run_id, at.identifiers(), workflow_time(14));
+  REQUIRE(early.has_value());
+  CHECK_FALSE(early->has_value());
+
+  at.finish(*b.child_run_id_, st::run_status::failed, R"({"code":"late"})");
+  auto finished = at.workflows.finish_closing(at.run_id, at.identifiers(), workflow_time(15));
+  INFO((finished.has_value() ? std::string_view{} : finished.error().message()));
+  REQUIRE(finished.has_value());
+  REQUIRE(finished->has_value());
+  CHECK((**finished).status_ == st::run_status::completed);
+  CHECK((**finished).result_json_ == std::optional<std::string>{R"({"failed":1})"});
+  auto none = at.workflows.children_to_cancel();
+  REQUIRE(none.has_value());
+  CHECK(none->empty());
+}

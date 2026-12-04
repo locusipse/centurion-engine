@@ -128,12 +128,16 @@ TEST_CASE("a run's budget comes from its start, else the runtime's profile, else
   CHECK(resolved->input_bytes_.source_ == st::admission_source::defaults);
 
   for (auto const& wrong :
-       {rt::run_budget{.attempt_ceiling_ = 0}, rt::run_budget{.attempt_ceiling_ = 70'000},
+       {rt::run_budget{.attempt_ceiling_ = 0}, rt::run_budget{.attempt_ceiling_ = (1U << 20U) + 1},
         rt::run_budget{.input_bytes_ = (1ULL << 30U) + 1}, rt::run_budget{.run_deadline_ = std::chrono::hours{25}}}) {
     auto const refused = rt::resolve_budget({}, wrong);
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().code() == rt::error_code::invalid);
   }
+  // ADR-0015: a run tree's attempts count every child's, so the ceiling reaches 2^20 (it was 65,536).
+  auto const tree_wide = rt::resolve_budget({}, rt::run_budget{.attempt_ceiling_ = 1U << 20U});
+  REQUIRE(tree_wide.has_value());
+  CHECK(tree_wide->attempt_ceiling_.amount_ == 1U << 20U);
   auto start    = script(1);
   start.budget_ = rt::run_budget{.attempt_ceiling_ = 0};
   auto host     = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = ":memory:"}});

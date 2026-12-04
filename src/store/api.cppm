@@ -313,6 +313,25 @@ export struct start_detached_request {
   timestamp                  created_at_{};        /**< The start time. */
 };
 
+/** @brief An owned child the engine must cancel: left live by a `fail_fast` group or a closing parent (ADR-0015). */
+export struct child_to_cancel {
+  std::string                run_id_;                /**< The child run. */
+  std::uint64_t              last_event_sequence_{}; /**< Its sequence, for the control's fence. */
+  std::optional<std::string> principal_;             /**< An owner to act as; none when the child has no owner. */
+  std::optional<std::string> lineage_ref_;           /**< That owner's lineage reference. */
+};
+
+/** @brief Request to hold a finished run until its owned children end (ADR-0015). */
+export struct close_run_request {
+  std::string                run_id_;              /**< The run, `running`. */
+  std::uint64_t              expected_sequence_{}; /**< Its sequence the evaluation read. */
+  bool                       completed_{};         /**< Whether the script completed; otherwise it failed. */
+  std::optional<std::string> result_json_;         /**< The result, when completed. */
+  std::optional<std::string> error_json_;          /**< The error, when failed. */
+  std::string                event_id_;            /**< The `workflow.closing` event identifier. */
+  timestamp                  created_at_{};        /**< The decision time. */
+};
+
 /**
  * @brief The group digest of an ordered item list (ADR-0015).
  * @param items The items, in order.
@@ -571,6 +590,55 @@ public:
    * @return The parent after the start, or a store error (`conflict` when the parent moved).
    */
   auto start_detached(const start_detached_request& request) -> std::expected<workflow_run, error>;
+
+  /**
+   * @brief How many of a run's owned children are not terminal (ADR-0015).
+   * @param run_id The parent run.
+   * @return The count, or a store error.
+   */
+  auto live_children(std::string_view run_id) const -> std::expected<std::size_t, error>;
+
+  /**
+   * @brief The principals that own a run, in the order they were recorded.
+   * @param run_id The run.
+   * @return Each owner's principal (repeated principals once), or a store error.
+   */
+  auto run_principals(std::string_view run_id) const -> std::expected<std::vector<std::string>, error>;
+
+  /**
+   * @brief Record a finished script's outcome and hold the run in `waiting_children` until its owned children end.
+   *
+   * In one transaction: `running` to `waiting_children`, fenced on the sequence, and a `workflow.closing` event
+   * carrying the outcome. `finish_closing` writes the terminal status once no owned child is live.
+   * @param request The outcome.
+   * @return The run after, or a store error (`conflict` when it moved).
+   */
+  auto close_run(const close_run_request& request) -> std::expected<workflow_run, error>;
+
+  /**
+   * @brief The runs held by `workflow.closing`, still `waiting_children` (ADR-0015).
+   * @return Their identifiers, oldest first.
+   */
+  auto closing_runs() const -> std::expected<std::vector<std::string>, error>;
+
+  /**
+   * @brief Write a closing run's recorded outcome once none of its owned children is live (ADR-0015).
+   * @param run_id The closing run.
+   * @param event_id The terminal event identifier.
+   * @param now The completion time.
+   * @return The run when it ended, none while children are live or when it isn't closing, or a store error.
+   */
+  auto finish_closing(std::string_view run_id, std::string_view event_id, timestamp now)
+      -> std::expected<std::optional<workflow_run>, error>;
+
+  /**
+   * @brief The owned children the engine must cancel (ADR-0015).
+   *
+   * Started children of a resolved `fail_fast` group, and every child of a closing run, that are neither terminal
+   * nor already being cancelled. Each is listed with an owner to act as, so the caller cancels it through run control.
+   * @return The children, oldest first.
+   */
+  auto children_to_cancel() const -> std::expected<std::vector<child_to_cancel>, error>;
 
   /**
    * @brief Extend a live evaluation lease, fenced on its owner (ADR-0018).

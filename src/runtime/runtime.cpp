@@ -274,6 +274,14 @@ struct internals {
     }
     case store::run_status::waiting_retry:
       return "it waits for a retry timer that falls after the wait ends";
+    case store::run_status::waiting_children: {
+      // ADR-0015: the run waits on its owned children, and each of those is blocked for a reason of its own.
+      auto live = s.workflows->live_children(run.id_);
+      if (live && *live != 0U) {
+        return std::format("it waits on {} owned child run(s), none of which this process can move (see run list)", *live);
+      }
+      return "it waits on a child group that nothing in this process resolves";
+    }
     case store::run_status::suspended:
       return "it is suspended and needs a resume";
     case store::run_status::running:
@@ -409,7 +417,9 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
 
   auto workflow_worker = workflow::workflow_worker::create(
       *s.workflows, *s.activities, s.evaluators, s.clock, s.identifiers, s.interactions.get(),
-      workflow::workflow_worker_options{.worker_id_ = s.options.worker_id_, .evaluation_lease_ = s.options.evaluation_lease_});
+      workflow::workflow_worker_options{.worker_id_        = s.options.worker_id_,
+                                        .evaluation_lease_ = s.options.evaluation_lease_,
+                                        .child_resolver_   = make_child_resolver(*s.bundles, *s.workflows)});
   if (!workflow_worker) {
     return std::unexpected(error(error_code::registration, std::string(workflow_worker.error().message())));
   }
@@ -677,7 +687,7 @@ auto runtime::drain(std::function<store::timestamp()> clock) -> std::expected<sc
     if (s.immediate->child_failed()) {
       return std::unexpected(error(error_code::execution, "an evaluation or activity child ended with an exception"));
     }
-    if (pass->evaluations_started_ == 0U && pass->activities_started_ == 0U && ran == 0U) {
+    if (pass->idle() && ran == 0U) { // idle() counts child-workflow progress too (ADR-0015)
       break;
     }
   }

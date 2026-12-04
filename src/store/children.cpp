@@ -873,4 +873,243 @@ WHERE id = ?1 AND status = 'running' AND last_event_sequence = ?3 AND control_in
   return std::move(**updated);
 }
 
+auto workflow_repository::live_children(std::string_view run_id) const -> std::expected<std::size_t, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot count children in a closed database"));
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT count(*) FROM workflow_runs
+WHERE parent_run_id = ?1 AND status NOT IN ('completed', 'failed', 'cancelled', 'nondeterministic')
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, run_id, "bind live children parent"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(query.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "count live children"));
+  return static_cast<std::size_t>(sqlite3_column_int64(query.get(), 0));
+}
+
+auto workflow_repository::close_run(const close_run_request& request) -> std::expected<workflow_run, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot close a run in a closed database"));
+  if (request.completed_ != request.result_json_.has_value() || request.completed_ == request.error_json_.has_value())
+    return std::unexpected(error(error_code::invalid_data, "a closing run carries a result or an error"));
+  auto expected_sequence = sqlite_integer(request.expected_sequence_, "expected workflow sequence");
+  if (!expected_sequence)
+    return std::unexpected(std::move(expected_sequence.error()));
+  auto*              connection = _database->native_handle();
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin run closing"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  auto current = run(request.run_id_);
+  if (!current)
+    return std::unexpected(std::move(current.error()));
+  if (!*current)
+    return std::unexpected(error(error_code::not_found, "a closing run doesn't exist"));
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE workflow_runs SET status = 'waiting_children', updated_at = ?2
+WHERE id = ?1 AND status = 'running' AND last_event_sequence = ?3 AND control_intent IS NULL
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, update.get(), 1, request.run_id_, "bind closing run"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(update.get(), 2, to_milliseconds(request.created_at_)) != SQLITE_OK ||
+      sqlite3_bind_int64(update.get(), 3, *expected_sequence) != SQLITE_OK || sqlite3_step(update.get()) != SQLITE_DONE)
+    return std::unexpected(sqlite_error(connection, "hold a closing run"));
+  if (sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::conflict, "workflow run changed before it could close"));
+  auto event = workflow_event{
+      .id_                 = request.event_id_,
+      .run_id_             = request.run_id_,
+      .sequence_           = request.expected_sequence_ + 1U,
+      .event_type_         = "workflow.closing",
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .interaction_id_     = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = (**current).root_run_id_,
+      .payload_json_ =
+          request.completed_
+              ? std::format(R"json({{"outcome":"completed","result":{},"schema_version":1}})json", *request.result_json_)
+              : std::format(R"json({{"error":{},"outcome":"failed","schema_version":1}})json", *request.error_json_),
+      .created_at_ = request.created_at_,
+  };
+  if (auto inserted = insert_event(connection, event); !inserted)
+    return std::unexpected(std::move(inserted.error()));
+  if (auto committed = transaction.commit("commit run closing"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  _notify(request.run_id_, event.sequence_);
+  auto updated = run(request.run_id_);
+  if (!updated || !*updated)
+    return std::unexpected(error(error_code::sqlite, "a closing run cannot be read back"));
+  return std::move(**updated);
+}
+
+auto workflow_repository::closing_runs() const -> std::expected<std::vector<std::string>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot list closing runs in a closed database"));
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT r.id FROM workflow_runs AS r
+WHERE r.status = 'waiting_children'
+  AND EXISTS (SELECT 1 FROM workflow_events AS e WHERE e.run_id = r.id AND e.event_type = 'workflow.closing')
+ORDER BY r.updated_at, r.id
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  std::vector<std::string> runs;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE)
+      return runs;
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "list closing runs"));
+    auto id = required_text(query.get(), 0, "workflow_runs.id");
+    if (!id)
+      return std::unexpected(std::move(id.error()));
+    runs.push_back(std::move(*id));
+  }
+}
+
+auto workflow_repository::finish_closing(std::string_view run_id, std::string_view event_id, timestamp now)
+    -> std::expected<std::optional<workflow_run>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot finish a closing run in a closed database"));
+  auto*              connection = _database->native_handle();
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin closing finish"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  const auto nothing = [&]() -> std::expected<std::optional<workflow_run>, error> {
+    if (auto committed = transaction.commit("end closing finish"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return std::optional<workflow_run>{};
+  };
+  auto current = run(run_id);
+  if (!current)
+    return std::unexpected(std::move(current.error()));
+  if (!*current || (**current).status_ != run_status::waiting_children)
+    return nothing();
+  auto live = live_children(run_id);
+  if (!live)
+    return std::unexpected(std::move(live.error()));
+  if (*live != 0U)
+    return nothing();
+  statement closing;
+  if (auto prepared = closing.prepare(connection, R"sql(
+SELECT json_extract(payload_json, '$.outcome'), json(json_extract(payload_json, '$.result')),
+       json(json_extract(payload_json, '$.error'))
+FROM workflow_events WHERE run_id = ?1 AND event_type = 'workflow.closing'
+ORDER BY sequence DESC LIMIT 1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, closing.get(), 1, run_id, "bind closing outcome run"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(closing.get()) != SQLITE_ROW)
+    return nothing();
+  const auto completed = optional_text(closing.get(), 0) == std::optional<std::string>{"completed"};
+  auto       result    = optional_text(closing.get(), 1);
+  auto       failure   = optional_text(closing.get(), 2);
+  sqlite3_reset(closing.get());
+  // transition_run opens its own transaction, fenced on the status and sequence read here. No owned child can become
+  // live in between: a closing run has no open group, and a detached start is not owned.
+  if (auto committed = transaction.commit("end closing read"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  auto ended = transition_run(run_transition{
+      .run_id_             = std::string(run_id),
+      .expected_status_    = run_status::waiting_children,
+      .expected_sequence_  = (**current).last_event_sequence_,
+      .target_status_      = completed ? run_status::completed : run_status::failed,
+      .result_json_        = completed ? std::move(result) : std::nullopt,
+      .error_json_         = completed ? std::nullopt : std::move(failure),
+      .event_id_           = std::string(event_id),
+      .event_type_         = completed ? "workflow.completed" : "workflow.failed",
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = (**current).root_run_id_,
+      .payload_json_       = R"json({"reason":"owned_children_ended","schema_version":1})json",
+      .created_at_         = now,
+  });
+  if (!ended)
+    return std::unexpected(std::move(ended.error()));
+  return std::optional{std::move(*ended)};
+}
+
+auto workflow_repository::children_to_cancel() const -> std::expected<std::vector<child_to_cancel>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot list children to cancel in a closed database"));
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT c.id, c.last_event_sequence,
+       (SELECT o.principal FROM run_owners AS o WHERE o.run_id = c.id ORDER BY o.id LIMIT 1),
+       (SELECT o.lineage_ref FROM run_owners AS o WHERE o.run_id = c.id ORDER BY o.id LIMIT 1)
+FROM workflow_runs AS c
+JOIN workflow_runs AS p ON p.id = c.parent_run_id
+WHERE c.status NOT IN ('completed', 'failed', 'cancelled', 'nondeterministic')
+  AND c.control_intent IS NOT 'cancel'
+  AND (
+    EXISTS (
+      SELECT 1 FROM workflow_child_items AS i
+      JOIN workflow_child_groups AS g ON g.parent_run_id = i.parent_run_id AND g.command_key = i.command_key
+      WHERE i.child_run_id = c.id AND i.status = 'started' AND g.status = 'resolved' AND g.on_failure = 'fail_fast'
+    )
+    OR (p.status = 'waiting_children'
+        AND EXISTS (SELECT 1 FROM workflow_events AS e WHERE e.run_id = p.id AND e.event_type = 'workflow.closing'))
+  )
+ORDER BY c.created_at, c.id
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  std::vector<child_to_cancel> children;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE)
+      return children;
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "list children to cancel"));
+    auto id = required_text(query.get(), 0, "workflow_runs.id");
+    if (!id)
+      return std::unexpected(std::move(id.error()));
+    children.push_back(child_to_cancel{
+        .run_id_              = std::move(*id),
+        .last_event_sequence_ = static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 1)),
+        .principal_           = optional_text(query.get(), 2),
+        .lineage_ref_         = optional_text(query.get(), 3),
+    });
+  }
+}
+
+auto workflow_repository::run_principals(std::string_view run_id) const -> std::expected<std::vector<std::string>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read run owners in a closed database"));
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT principal FROM run_owners WHERE run_id = ?1 GROUP BY principal ORDER BY min(id)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, run_id, "bind run owner run"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  std::vector<std::string> principals;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE)
+      return principals;
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "read run owners"));
+    auto principal = required_text(query.get(), 0, "run_owners.principal");
+    if (!principal)
+      return std::unexpected(std::move(principal.error()));
+    principals.push_back(std::move(*principal));
+  }
+}
+
 } // namespace centurion::engine::store
