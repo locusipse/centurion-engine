@@ -794,7 +794,10 @@ auto served_array(const std::vector<served_activity>& served) -> std::string {
     if (encoded.size() > 1U) {
       encoded.push_back(',');
     }
-    encoded += contract_id_array({pair.activity_type_, std::string(effect_name(pair.effect_))});
+    auto entry = contract_id_array({pair.activity_type_, std::string(effect_name(pair.effect_))});
+    entry.pop_back();
+    entry += pair.max_running_ ? std::format(",{}]", *pair.max_running_) : std::string(",null]");
+    encoded += entry;
   }
   encoded.push_back(']');
   return encoded;

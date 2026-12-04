@@ -36,12 +36,8 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0014](0014-shared-engine-daemon.md) | A shared engine daemon: transport, principals and remote activity workers | Accepted |
 | [0015](0015-child-workflows-and-fan-out.md) | Child workflows and fan-out | Accepted |
 | [0016](0016-stop-returns-interrupted-evaluations.md) | Stopping the scheduler returns the runs it interrupted | Accepted |
-<<<<<<< HEAD
-| [0017](0017-claim-only-what-a-lane-can-take.md) | A claim takes only what its type's limit has room for | Proposed |
-| [0018](0018-evaluation-leases.md) | Evaluation leases on runs | Accepted |
-=======
 | [0017](0017-claim-only-what-a-lane-can-take.md) | A claim takes only what its type's limit has room for | Accepted |
->>>>>>> origin/master
+| [0018](0018-evaluation-leases.md) | Evaluation leases on runs | Accepted |
 
 The first consumer was called herdr-prompter until 2026-12-01 and is now
 [planar-impulsor](https://github.com/rdrsss/planar-impulsor) (binary

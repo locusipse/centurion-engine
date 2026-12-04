@@ -640,10 +640,16 @@ WHERE status = 'pending'
 AND (timeout_at IS NULL OR timeout_at > ?1)
 -- Only what this worker serves (ADR-0010): a registered type and effect class, and, for a pinned
 -- activity, a contract it resolves exactly. Anything else stays pending for a process that serves it.
+-- A type with a limit is skipped while this worker holds that many of it running (ADR-0017): it stays
+-- pending, in order, until a slot frees, instead of being claimed and refused.
 AND EXISTS (
   SELECT 1 FROM json_each(?3) AS served
   WHERE json_extract(served.value, '$[0]') = activities.activity_type
     AND json_extract(served.value, '$[1]') = activities.effect_class
+    AND (json_extract(served.value, '$[2]') IS NULL
+         OR (SELECT count(*) FROM activities AS held
+             WHERE held.status = 'running' AND held.lease_owner = ?4
+               AND held.activity_type = activities.activity_type) < json_extract(served.value, '$[2]'))
 )
 AND (contract_id IS NULL OR contract_id IN (SELECT value FROM json_each(?2)))
 AND EXISTS (
@@ -670,6 +676,10 @@ LIMIT 1
   }
   const auto served_filter = served_array(request.served_);
   if (auto bound = bind_text(connection, select.get(), 3, served_filter, "bind served activity types"); !bound) {
+    rollback(connection);
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, select.get(), 4, request.worker_id_, "bind claiming worker"); !bound) {
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
   }
