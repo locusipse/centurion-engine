@@ -120,43 +120,53 @@ auto run_control(cli::arguments const& args, context& invocation, store::run_con
   if (!host) {
     return fail(invocation, host.error());
   }
-  auto const run_id = *args.value("run");
-  auto       run    = host->workflows().run(run_id);
-  if (!run || !*run) {
-    return fail(invocation, std::format("workflow run {} does not exist", run_id));
-  }
+  auto const run_id  = *args.value("run");
   auto const name    = operation == store::run_control_operation::pause    ? "pause"
                        : operation == store::run_control_operation::resume ? "resume"
                                                                            : "cancel";
   auto const reason  = args.value("reason").value_or(std::format("{} requested from the command line", name));
-  auto const key     = args.value("key").value_or(host->new_identifier());
+  auto const caller  = args.value("key");
   auto const lineage = args.value("lineage");
-  auto       result  = host->controls().control(store::run_control_request{
-      .operation_               = operation,
-      .lineage_ref_             = lineage,
-      .run_id_                  = run_id,
-      .expected_event_sequence_ = (**run).last_event_sequence_,
-      .correlation_id_          = run_id,
-      .reason_                  = reason,
-      .requested_at_            = runtime::utc_now(),
-      .request_ = store::request_identity{.scope_ = invocation.principal_,
-                                          .key_   = key,
-                                          .operation_digest_ =
-                                              crypto::sha256_hex(std::format("{}\n{}\n{}", name, run_id, lineage.value_or("")))},
-      .event_factory_ = [&host](std::string_view, std::string_view event_type, std::optional<std::string_view>,
-                                std::uint64_t generation,
-                                std::uint64_t) -> std::expected<store::run_control_event_values, store::error> {
-        return store::run_control_event_values{
-            .id_           = host->new_identifier(),
-            .payload_json_ = std::format(R"json({{"schema_version":1,"control_generation":{},"event_type":"{}"}})json",
-                                         generation, event_type)};
-      },
-  });
-  if (!result) {
-    return fail(invocation, result.error().message());
+  auto const digest  = crypto::sha256_hex(std::format("{}\n{}\n{}", name, run_id, lineage.value_or("")));
+
+  // The control carries the sequence read here, so a run that moves in between (under a running scheduler, say) is
+  // refused as a conflict, and the ledger records that as the key's outcome. When the CLI chose the key, it reads the
+  // run again and retries under a new one. A caller's `--key` is tried once: its outcome is the caller's to act on.
+  constexpr int attempts = 20;
+  for (int attempt = 1;; ++attempt) {
+    auto run = host->workflows().run(run_id);
+    if (!run || !*run) {
+      return fail(invocation, std::format("workflow run {} does not exist", run_id));
+    }
+    auto result = host->controls().control(store::run_control_request{
+        .operation_               = operation,
+        .lineage_ref_             = lineage,
+        .run_id_                  = run_id,
+        .expected_event_sequence_ = (**run).last_event_sequence_,
+        .correlation_id_          = run_id,
+        .reason_                  = reason,
+        .requested_at_            = runtime::utc_now(),
+        .request_                 = store::request_identity{.scope_            = invocation.principal_,
+                                                            .key_              = caller.value_or(host->new_identifier()),
+                                                            .operation_digest_ = digest},
+        .event_factory_           = [&host](std::string_view, std::string_view event_type, std::optional<std::string_view>,
+                                            std::uint64_t generation,
+                                            std::uint64_t) -> std::expected<store::run_control_event_values, store::error> {
+          return store::run_control_event_values{
+              .id_           = host->new_identifier(),
+              .payload_json_ = std::format(R"json({{"schema_version":1,"control_generation":{},"event_type":"{}"}})json",
+                                           generation, event_type)};
+        },
+    });
+    if (result) {
+      print_run(invocation, result->run_);
+      return exit_code::ok;
+    }
+    if (caller || result.error().code() != store::error_code::conflict || attempt == attempts) {
+      return fail(invocation, result.error().message());
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{std::min(10 * attempt, 100)});
   }
-  print_run(invocation, result->run_);
-  return exit_code::ok;
 }
 
 auto run_replay(cli::arguments const& args, context& invocation) -> exit_code {
