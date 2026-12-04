@@ -139,7 +139,7 @@ daemon Centurion needs, so both consumers drive one design.
 | Schedules and triggers | S11 | Centurion, media-vault | In the daemon; ADR |
 | Activity progress and priorities | S14, S18, S19 | media-vault | ADR |
 | Answering interactions from the CLI and transports | S9 | Centurion | CLI command; part of the transport ADR, [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |
-| Lanes that queue: claim an attempt only when its type has a free slot, rather than claiming, refusing and retrying a second later | S14 | media-vault | Claim-side admission per contract; [ADR-0017](adr/0017-claim-only-what-a-lane-can-take.md) (proposed) |
+| Lanes that queue: claim an attempt only when its type has a free slot, rather than claiming, refusing and retrying a second later | S14 | media-vault | Claim-side admission per contract; [ADR-0017](adr/0017-claim-only-what-a-lane-can-take.md) (accepted) |
 | Settling ambiguous effects from outside evidence (G9) | S16 | planar-impulsor | ADR (already recorded in the [extraction plan](extraction-plan.md)) |
 | Retrying a non-repeatable activity whose evidence proves nothing started | S16 | planar-impulsor, media-vault | Recovery acts on `reconcile`'s `retry` (no admitted intent) as well as on proven outcomes, or the worker records `dispatched` only once the intent commits; ADR (durability model) |
 
