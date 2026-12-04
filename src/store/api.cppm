@@ -556,11 +556,16 @@ export [[nodiscard]] auto activity_effect_name(activity_effect effect) noexcept 
 export struct served_activity {
   std::string     activity_type_; /**< Registered activity type. */
   activity_effect effect_;        /**< The effect class the registration declares. */
+  /**
+   * Most attempts of this type the claiming worker may hold `running` at once (ADR-0017). A claim skips the
+   * type while the worker's running attempts of it reach this; empty is unlimited.
+   */
+  std::optional<std::size_t> max_running_{};
 
   /**
-   * @brief Compare both fields.
-   * @param other Pair compared against this one.
-   * @return `true` when type and effect match.
+   * @brief Compare every field.
+   * @param other Entry compared against this one.
+   * @return `true` when type, effect and limit match.
    */
   [[nodiscard]] auto operator==(const served_activity& other) const -> bool = default;
 };

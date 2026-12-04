@@ -45,11 +45,9 @@ TEST_CASE("capacity-lanes runs a fast lane while a slow lane is full", "[example
   CHECK(found->lanes_[0].finished_after_ >= std::chrono::milliseconds{2000});
 }
 
-TEST_CASE("capacity-lanes retries an attempt over its lane's limit a second later instead of queueing it",
-          "[example][capacity_lanes]") {
-  // Eight 50 ms thumbnails in a lane of four. The four claimed while the lane is full are refused with
-  // `resource_exhausted` and retried a second later, though the lane frees up within 50 ms. This pins
-  // today's behaviour; docs/use-cases.md records it under S14.
+TEST_CASE("capacity-lanes queues an attempt over its lane's limit until a slot frees (ADR-0017)", "[example][capacity_lanes]") {
+  // Eight 50 ms thumbnails in a lane of four. The four over the limit wait, pending, and are claimed as the
+  // first four finish: two rounds of 50 ms, not a one-second refusal and retry.
   auto const found = example::run_lanes(
       {
           {.name_ = "thumbnail", .limit_ = 4, .work_time_ = std::chrono::milliseconds{50}, .jobs_ = 8},
@@ -58,7 +56,21 @@ TEST_CASE("capacity-lanes retries an attempt over its lane's limit a second late
   REQUIRE(found.has_value());
   CHECK(found->completed_ == 8);
   CHECK(found->lanes_[0].peak_ == 4);
-  CHECK(found->lanes_[0].finished_after_ >= std::chrono::milliseconds{1000});
+  CHECK(found->lanes_[0].finished_after_ < std::chrono::milliseconds{800});
+}
+
+TEST_CASE("capacity-lanes doesn't spend a waiting job's attempts (ADR-0017)", "[example][capacity_lanes]") {
+  // Twenty 100 ms jobs in a lane of one: the last waits about two seconds. Each wait used to be a refused attempt,
+  // and a run admits only 16, so long queues failed jobs. Queued, every job completes on its first attempt.
+  auto const found = example::run_lanes(
+      {
+          {.name_ = "single", .limit_ = 1, .work_time_ = std::chrono::milliseconds{100}, .jobs_ = 20},
+      },
+      4);
+  REQUIRE(found.has_value());
+  CHECK(found->completed_ == 20);
+  CHECK(found->lanes_[0].peak_ == 1);
+  CHECK(found->lanes_[0].finished_after_ < std::chrono::milliseconds{4000});
 }
 
 TEST_CASE("capacity-lanes shares the process's activity limit between lanes", "[example][capacity_lanes]") {

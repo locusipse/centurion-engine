@@ -1198,3 +1198,49 @@ TEST_CASE("releasing a lease ends it now only for its current owner", "[store][a
   // Released twice is harmless: the activity no longer runs.
   CHECK(release("worker-one", 1).has_value());
 }
+
+TEST_CASE("a claim waits for a free slot of a type with a limit, per worker (ADR-0017)", "[store][activity][claim][limit]") {
+  centurion::engine::store::testing::memory_database workspace("lane-limit");
+  auto                                               connection = open_activity_database(workspace.database_path());
+  migrate_activity_database(connection);
+  centurion::engine::store::workflow_repository workflows(connection);
+  centurion::engine::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  std::vector<std::string> scheduled;
+  for (int index = 0; index < 3; ++index) {
+    auto const id       = [index](int tail) { return std::format("01990000-0000-7000-8000-000000000{}{:02}", 7 + index, tail); };
+    auto       run      = create_running_run(workflows, id(10), id(11), id(12), id(13), id(90));
+    auto       activity = activities.schedule(schedule_request(run, id(20), id(21), std::format("lane-{}", index),
+                                                               centurion::engine::store::activity_effect::idempotent,
+                                                               static_cast<char>('a' + index), 10 + index));
+    REQUIRE(activity.has_value());
+    scheduled.push_back(activity->id_);
+  }
+  auto const claim = [&](std::string attempt, std::string worker) {
+    auto request = claim_request(std::move(attempt), std::move(worker), 30, 1000);
+    for (auto& served : request.served_) {
+      served.max_running_ = 1U;
+    }
+    auto claimed = activities.claim_next(request);
+    REQUIRE(claimed.has_value());
+    return *claimed;
+  };
+
+  // A lane of one: worker one takes the oldest, then nothing while it runs.
+  auto first = claim("01990000-0000-7000-8000-000000000a01", "worker-one");
+  REQUIRE(first.has_value());
+  CHECK(first->activity_.id_ == scheduled[0]);
+  CHECK_FALSE(claim("01990000-0000-7000-8000-000000000a02", "worker-one").has_value());
+
+  // The limit is per worker: another worker's lane is empty.
+  auto second = claim("01990000-0000-7000-8000-000000000a03", "worker-two");
+  REQUIRE(second.has_value());
+  CHECK(second->activity_.id_ == scheduled[1]);
+
+  // A freed slot takes the next in order, on its first attempt.
+  REQUIRE(activities.complete(complete_request(*first, "01990000-0000-7000-8000-000000000a04", 40)).has_value());
+  auto third = claim("01990000-0000-7000-8000-000000000a05", "worker-one");
+  REQUIRE(third.has_value());
+  CHECK(third->activity_.id_ == scheduled[2]);
+  CHECK(third->attempt_.ordinal_ == 1U);
+}
