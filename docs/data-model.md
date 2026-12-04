@@ -362,12 +362,13 @@ stateDiagram-v2
   running --> cancelled
   running --> nondeterministic: replay diverged
   running --> waiting_children: child group requested
+  running --> waiting_children: finished, owned children live (workflow.closing)
   waiting_children --> runnable: group resolved
   waiting_children --> paused
   waiting_children --> completed: closed, owned children ended
   waiting_children --> failed: closed, owned children ended
   waiting_children --> cancelled
-  paused --> waiting_children: resume, a group open
+  paused --> waiting_children: resume, a group open or closing
   waiting_activity --> runnable: activity result
   waiting_activity --> paused
   waiting_activity --> suspended
@@ -381,6 +382,7 @@ stateDiagram-v2
   waiting_user --> cancelled
   paused --> runnable: resume
   paused --> waiting_activity: resume, an activity outstanding
+  paused --> waiting_user: resume, an interaction pending
   paused --> cancelled
   suspended --> runnable: recovery, scheduler stop or lease expiry, if auto_resume
   suspended --> failed
@@ -416,6 +418,14 @@ trigger. Once the group's condition holds (every item settled, or for
 replay sees only the items settled through that ordinal, so children that end
 afterwards never change it. An item a run can't start (too deep, past the
 tree's child ceiling, or unresolvable) settles `refused`.
+
+A run whose script finishes while owned children it no longer waits on are
+still live (a `fail_fast` group's others) doesn't end at once: it records
+`workflow.closing` with the outcome and its result or error, and waits in
+`waiting_children`. Passes cancel those children, as one of their owners,
+and once none is live write the recorded outcome. A resume of a closing run
+returns it to `waiting_children`, and a resume of a run with a pending
+interaction returns it to `waiting_user`.
 
 Durable operator intent (`control_intent`: pause or cancel) is held apart
 from the status, with its own generations, so a pause can be requested while

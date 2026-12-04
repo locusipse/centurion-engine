@@ -318,7 +318,8 @@ auto transition_allowed(run_status from, run_status to) noexcept -> bool {
   case run_status::waiting_user:
     return to == run_status::runnable || to == run_status::paused || to == run_status::cancelled;
   case run_status::paused:
-    return to == run_status::runnable || to == run_status::waiting_children || to == run_status::cancelled;
+    return to == run_status::runnable || to == run_status::waiting_children || to == run_status::waiting_user ||
+           to == run_status::cancelled;
   case run_status::suspended:
     return to == run_status::runnable || to == run_status::failed || to == run_status::cancelled;
   case run_status::completed:

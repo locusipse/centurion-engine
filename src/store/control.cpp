@@ -106,7 +106,7 @@ ORDER BY sequence DESC LIMIT 1
   bool resume_achieved = false;
   if (request.operation_ == run_control_operation::resume &&
       (root.status_ == run_status::runnable || root.status_ == run_status::waiting_activity ||
-       root.status_ == run_status::waiting_children) &&
+       root.status_ == run_status::waiting_children || root.status_ == run_status::waiting_user) &&
       !root.control_intent_) {
     statement latest;
     if (auto prepared = latest.prepare(connection, R"sql(
@@ -224,7 +224,8 @@ LIMIT 1
       // A pause can settle while an activity is scheduled but not yet claimed (nothing runs, so it is safe).
       // Such a run goes back to waiting on that activity; made runnable, its next evaluation would find the
       // activity unfinished and fail the run. Likewise a run with an open child group, or one closing while its
-      // owned children end, goes back to waiting on them (ADR-0015).
+      // owned children end, goes back to waiting on them (ADR-0015), and one with a pending interaction goes back
+      // to waiting on its answer: a runnable run with a pending interaction is an inconsistent pair.
       statement outstanding;
       if (auto prepared = outstanding.prepare(connection, R"sql(
 SELECT EXISTS (
@@ -235,6 +236,9 @@ EXISTS (
   SELECT 1 FROM workflow_child_groups WHERE parent_run_id = ?1 AND status = 'open'
 ) OR EXISTS (
   SELECT 1 FROM workflow_events WHERE run_id = ?1 AND event_type = 'workflow.closing'
+),
+EXISTS (
+  SELECT 1 FROM interactions WHERE run_id = ?1 AND status = 'pending'
 )
 )sql");
           !prepared)
@@ -245,6 +249,7 @@ EXISTS (
         return std::unexpected(sqlite_error(connection, "read resumed run activities"));
       const auto resumed_status = sqlite3_column_int(outstanding.get(), 1) != 0   ? run_status::waiting_children
                                   : sqlite3_column_int(outstanding.get(), 0) != 0 ? run_status::waiting_activity
+                                  : sqlite3_column_int(outstanding.get(), 2) != 0 ? run_status::waiting_user
                                                                                   : run_status::runnable;
       statement  update;
       if (auto prepared = update.prepare(connection, R"sql(
