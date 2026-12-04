@@ -186,3 +186,26 @@ TEST_CASE("a fail_fast group resolves at its first failure and the engine cancel
   CHECK((*items)[2].status_ == st::child_item_status::skipped);
   CHECK_FALSE((*items)[2].child_run_id_.has_value());
 }
+TEST_CASE("a parent waiting on children pauses with them, resumes to waiting, and cancels its tree (ADR-0015)",
+          "[runtime][children][control]") {
+  host_fixture at;
+  auto const   parent = at.start("collect_all", "[9]");
+  at.drain();
+  REQUIRE(at.read(parent).status_ == st::run_status::waiting_children);
+  REQUIRE(at.child(parent, "g9").status_ == st::run_status::waiting_user);
+
+  at.control(st::run_control_operation::pause, parent);
+  at.drain();
+  CHECK(at.read(parent).status_ == st::run_status::paused);
+  CHECK(at.child(parent, "g9").status_ == st::run_status::paused);
+
+  at.control(st::run_control_operation::resume, parent);
+  at.drain();
+  CHECK(at.read(parent).status_ == st::run_status::waiting_children);
+  CHECK(at.child(parent, "g9").status_ == st::run_status::waiting_user);
+
+  at.control(st::run_control_operation::cancel, parent);
+  at.drain();
+  CHECK(at.read(parent).status_ == st::run_status::cancelled);
+  CHECK(at.child(parent, "g9").status_ == st::run_status::cancelled);
+}
