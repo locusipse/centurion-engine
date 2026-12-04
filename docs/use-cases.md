@@ -141,6 +141,7 @@ daemon Centurion needs, so both consumers drive one design.
 | Answering interactions from the CLI and transports | S9 | Centurion | CLI command; part of the transport ADR, [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |
 | Lanes that queue: claim an attempt only when its type has a free slot, rather than claiming, refusing and retrying a second later | S14 | media-vault | Claim-side admission per contract; ADR (concurrency topology) |
 | Settling ambiguous effects from outside evidence (G9) | S16 | planar-impulsor | ADR (already recorded in the [extraction plan](extraction-plan.md)) |
+| Evaluation leases: free a run whose evaluator crashed, and keep `recover()` (as `--wait` commands call it) from taking a run a live process is evaluating, which today can end that process's scheduler | H2, H3 | all | Lease columns on `workflow_runs`, renewal, per-pass recovery of expired evaluations; [ADR-0018](adr/0018-evaluation-leases.md) (proposed) |
 | Retrying a non-repeatable activity whose evidence proves nothing started | S16 | planar-impulsor, media-vault | Recovery acts on `reconcile`'s `retry` (no admitted intent) as well as on proven outcomes, or the worker records `dispatched` only once the intent commits; ADR (durability model) |
 
 ## Addendum: examples for every use case
