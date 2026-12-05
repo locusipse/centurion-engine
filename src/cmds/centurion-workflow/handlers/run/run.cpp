@@ -169,6 +169,42 @@ auto run_control(cli::arguments const& args, context& invocation, store::run_con
   }
 }
 
+// ADR-0022: sends a signal to a run's inbox. A run waiting on its name takes it at once; otherwise it waits there.
+auto run_signal(cli::arguments const& args, context& invocation) -> exit_code {
+  auto host = open_runtime(invocation);
+  if (!host) {
+    return fail(invocation, host.error());
+  }
+  auto sent = host->signal(runtime::signal_send{.run_id_       = *args.value("run"),
+                                                .name_         = *args.value("name"),
+                                                .payload_json_ = args.value("payload").value_or("{}"),
+                                                .principal_    = invocation.principal_,
+                                                .lineage_ref_  = args.value("lineage"),
+                                                .request_key_  = args.value("key").value_or("")});
+  if (!sent) {
+    return fail(invocation, sent.error());
+  }
+  auto const outcome = sent->delivered_ ? "delivered" : "queued";
+  if (invocation.json_) {
+    json::writer out;
+    out.begin_object()
+        .key("signal_id")
+        .value(sent->signal_id_)
+        .key("ordinal")
+        .value(sent->ordinal_)
+        .key("outcome")
+        .value(outcome)
+        .key("replayed")
+        .value(sent->replayed_)
+        .end_object();
+    invocation.out_ << out.finish().value_or("{}") << '\n';
+    return exit_code::ok;
+  }
+  invocation.out_ << std::format("{}  ordinal {}  {}{}\n", sent->signal_id_, sent->ordinal_, outcome,
+                                 sent->replayed_ ? "  (replayed)" : "");
+  return exit_code::ok;
+}
+
 auto run_replay(cli::arguments const& args, context& invocation) -> exit_code {
   std::optional<std::string> source;
   if (auto const file = args.value("source")) {
@@ -343,6 +379,11 @@ auto add_run_commands(cli::application& application, runtime::runtime_options co
        .options_     = {lineage, key, {.name_ = "reason", .help_ = "why"}},
        .handler_ =
            bind(base, [](cli::arguments const& args, context& invocation) { return run_control(args, invocation, cancel); })},
+      {.path_        = {"run", "signal"},
+       .help_        = "send a signal to a run's inbox (lua-5.5-v9 workflow.receive takes it)",
+       .positionals_ = {run, {.name_ = "name", .help_ = "signal name: letters, digits, '.', ':', '_' and '-'"}},
+       .options_     = {{.name_ = "payload", .help_ = "payload JSON", .default_ = "{}"}, lineage, key},
+       .handler_     = bind(base, run_signal)},
       {.path_        = {"run", "replay"},
        .help_        = "re-evaluate a run against its frozen source (or --source) and report any divergence",
        .positionals_ = {run},

@@ -34,6 +34,7 @@ drives `centurion.engine.runtime`
 | `run show <id>` | one run: status, result, error, and its pending activities, marked by whether this binary serves them |
 | `run history <id>` | the run's event history |
 | `run pause` / `run resume` / `run cancel <id> [--lineage REF] [--key K]` | durable run control, authorized against the run's owners |
+| `run signal <id> <name> [--payload JSON] [--lineage REF] [--key K]` | send a signal to the run's inbox, authorized against the run's owners and idempotent by key; prints the signal, its ordinal, and whether it was `delivered` to a waiting receive or `queued` ([ADR-0022](adr/0022-signals.md)) |
 | `run replay <id> [--source FILE]` | re-evaluate the run against its frozen source, or against `FILE`, and report any divergence; read-only |
 | `run export <id>` | JSON lines: the run, its definition and source, every event, every activity, and every interaction |
 | `serve` | recover, then run workflows until interrupted (SIGINT or SIGTERM) |
@@ -125,6 +126,18 @@ and is always served. A sleep records a durable timer and the run waits as
 due, and the call returns the recorded fire time in epoch milliseconds.
 `sleep` takes 0 to 30 days. `run list` shows a sleeping run as
 `waiting_timer`, and `--wait` keeps passing until its timer fires.
+
+`lua-5.5-v9` is v8 plus `workflow.receive(key, name [, {timeout_ms}])`
+([ADR-0022](adr/0022-signals.md)), and is always served. A receive takes the
+oldest signal of its name from the run's inbox and returns its payload JSON,
+or `nil` when its timeout ran out; `timeout_ms = 0` polls, and without a
+timeout it waits as long as it takes. A run with nothing to take waits as
+`waiting_signal`, holding no worker or lease, and `--wait` reports it
+blocked until something sends: `run signal`, or `runtime::signal` from a
+host. A send never touches the run's history, so it can arrive at any time;
+a run waiting on that name takes it in the send's own transaction, and
+otherwise it stays in the inbox (at most 1,000 unread per run) for the next
+receive. A send to an ended run is refused.
 
 The engine's own binary registers no activities, so its runs can complete,
 interact, hold and release. A run that schedules an activity waits in

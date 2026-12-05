@@ -40,6 +40,7 @@ export enum class evaluation_status {
   start_children,      /**< Atomically record one new child group and wait on it (ADR-0015). */
   start_detached,      /**< Atomically start one detached run and evaluate again (ADR-0015). */
   sleep,               /**< Atomically record one durable timer and wait for it to fire (ADR-0021). */
+  receive_signal,      /**< Atomically record one receive, then take a signal, time out, or wait (ADR-0022). */
 };
 
 /** @brief New durable activity command emitted by deterministic workflow evaluation. */
@@ -94,6 +95,22 @@ export struct recorded_timer {
   store::timer_kind           kind_;         /**< How its time was asked for. */
   std::int64_t                requested_ms_; /**< The duration or absolute time asked for. */
   std::optional<std::int64_t> fired_at_;     /**< When it fired, in epoch milliseconds; none while pending. */
+};
+
+/** @brief A receive emitted by deterministic evaluation: new, or replayed against its record (ADR-0022). */
+export struct signal_command {
+  std::string                 command_key_; /**< Stable replay identity within the run. */
+  std::string                 name_;        /**< The signal name it waits for. */
+  std::optional<std::int64_t> timeout_ms_;  /**< 0 to 30 days, or none to wait without a deadline. */
+};
+
+/** @brief A receive already recorded for the run, from its `signal.requested` event and its outcome (ADR-0022). */
+export struct recorded_signal {
+  std::string                 command_key_;  /**< The command's key. */
+  std::string                 name_;         /**< The signal name it waited for. */
+  std::optional<std::int64_t> timeout_ms_;   /**< Its timeout, or none. */
+  bool                        settled_{};    /**< Whether `signal.received` or `signal.timed_out` follows it. */
+  std::optional<std::string>  payload_json_; /**< The received payload, minified; none for a timeout. */
 };
 
 /** @brief A child group already recorded for the run, with what its outcome includes (ADR-0015). */
@@ -222,6 +239,7 @@ export enum class command_kind {
   children,    /**< Child group (ADR-0015). */
   detached,    /**< Detached start (ADR-0015). */
   timer,       /**< Durable timer (ADR-0021). */
+  signal,      /**< Signal receive (ADR-0022). */
 };
 
 /** @brief Replay-consumed durable command identity in source order. */
@@ -248,6 +266,8 @@ export struct evaluation_result {
   std::optional<detached_start_command> detached_start_{};        /**< New detached start when requested. */
   std::vector<timer_command>            replayed_timers_{};       /**< Timers consumed from history, in order (ADR-0021). */
   std::optional<timer_command>          timer_{};                 /**< New timer when requested. */
+  std::vector<signal_command>           replayed_signals_{};      /**< Receives consumed from history, in order (ADR-0022). */
+  std::optional<signal_command>         signal_{};                /**< New receive when requested. */
 };
 
 /** @brief Frozen durable input supplied to a workflow evaluator. */
@@ -262,6 +282,7 @@ export struct evaluation_context {
   std::vector<recorded_child_group>    child_groups_{};     /**< Child groups recorded in history, in order. */
   std::vector<recorded_detached_start> detached_starts_{};  /**< Detached starts recorded in history, in order. */
   std::vector<recorded_timer>          timers_{};           /**< Durable timers recorded in history, in order (ADR-0021). */
+  std::vector<recorded_signal>         signals_{};          /**< Receives recorded in history, in order (ADR-0022). */
 };
 
 /** @brief Coroutine handler for one compatible workflow engine version. */

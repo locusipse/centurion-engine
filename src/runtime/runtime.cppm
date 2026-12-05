@@ -113,9 +113,18 @@ export [[nodiscard]] auto settled(store::run_status status) noexcept -> bool;
 struct internals; // The implementation unit's helpers over `runtime::state`.
 /// @endcond
 
+/// A signal to send to a run's inbox (ADR-0022).
+export struct signal_send {
+  std::string                run_id_;             ///< The run.
+  std::string                name_;               ///< 1 to 128 bytes of letters, digits, `.`, `:`, `_` and `-`.
+  std::string                payload_json_{"{}"}; ///< Valid JSON, at most 64 KiB.
+  std::string                principal_;          ///< Who sends it; must own the run.
+  std::optional<std::string> lineage_ref_{};      ///< The lineage the principal acts through, or none (ADR-0003).
+  std::string                request_key_{};      ///< Idempotency key, or empty for a new one.
+};
+
 /// One process's engine: a database, its repositories, the evaluators, the workers and, once started,
 /// the scheduler's loop on a thread executor. Move-only; destruction stops it.
-
 export class runtime {
   struct state;
   friend struct internals;
@@ -195,6 +204,12 @@ public:
   /// @return The replay report, or an error.
   auto replay(std::string_view run_id, std::optional<std::string> source = std::nullopt)
       -> std::expected<workflow::replay_report, error>;
+
+  /// Sends a signal to a run's inbox (ADR-0022): queued, or delivered at once to a run waiting on its name.
+  /// @param request The signal and who sends it.
+  /// @return What the send did; `not_found` for a run the principal doesn't own, `invalid` for a bad name or
+  ///         payload, `refused` for an ended run or a full inbox, `conflict` for a key reused for another signal.
+  auto signal(signal_send const& request) -> std::expected<store::signal_send_result, error>;
 
   /// Returns the database.
   /// @return The database.

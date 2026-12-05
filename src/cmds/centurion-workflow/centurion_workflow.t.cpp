@@ -219,3 +219,27 @@ TEST_CASE("run control with a caller's key doesn't retry a conflict", "[cli][e2e
   CHECK(refused.code_ != 0);
   CHECK(refused.err_.find("sequence changed") != std::string::npos);
 }
+
+TEST_CASE("run signal delivers to a run waiting on a receive, and refuses bad names (ADR-0022)", "[cli][e2e][signal]") {
+  workspace space;
+  space.write("wait.lua", R"lua(return workflow.complete(workflow.receive("go", "proceed")))lua");
+  CHECK(invoke(space, {"script", "check", space.path("wait.lua"), "--engine-version", "lua-5.5-v9"})
+            .out_.starts_with("first evaluation: receive_signal"));
+  auto waiting =
+      invoke(space, {"script", "run", space.path("wait.lua"), "--engine-version", "lua-5.5-v9", "--wait", "--timeout", "20"});
+  CHECK(waiting.code_ == static_cast<int>(cw::exit_code::run_waiting));
+  CHECK(waiting.out_.find("waiting_signal") != std::string::npos);
+  CHECK(waiting.err_.find("it waits for a signal") != std::string::npos);
+
+  auto const run_id = first_run_id(space);
+  auto       bad    = invoke(space, {"run", "signal", run_id, "no spaces"});
+  CHECK(bad.code_ == static_cast<int>(cw::exit_code::usage));
+  auto sent = invoke(space, {"run", "signal", run_id, "proceed", "--payload", R"({"ok":true})", "--key", "s-1"});
+  INFO(sent.err_);
+  CHECK(sent.code_ == 0);
+  CHECK(sent.out_.find("ordinal 1  delivered") != std::string::npos);
+  CHECK(invoke(space, {"run", "signal", run_id, "proceed", "--payload", R"({"ok":true})", "--key", "s-1"})
+            .out_.find("(replayed)") != std::string::npos);
+  CHECK(invoke(space, {"run", "show", run_id}).out_.find("runnable") != std::string::npos);
+  CHECK(invoke(space, {"run", "history", run_id}).out_.find("signal.received") != std::string::npos);
+}
