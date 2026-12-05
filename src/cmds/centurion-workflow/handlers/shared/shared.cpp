@@ -36,6 +36,8 @@ auto status_name(store::run_status status) -> std::string_view {
     return "nondeterministic";
   case store::run_status::waiting_children:
     return "waiting_children";
+  case store::run_status::waiting_timer:
+    return "waiting_timer";
   }
   return "unknown";
 }

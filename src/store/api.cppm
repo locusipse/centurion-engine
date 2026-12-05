@@ -49,6 +49,7 @@ export enum class run_status {
   cancelled,        /**< Cancelled terminal state. */
   nondeterministic, /**< Replay disagreed with committed history. */
   waiting_children, /**< Waiting for a group of owned child runs, or for them to end before closing (ADR-0015). */
+  waiting_timer,    /**< Waiting for a durable timer from `workflow.sleep` (ADR-0021). */
 };
 
 /** @brief Durable operator intent held independently from run execution status. */
@@ -247,6 +248,26 @@ export struct request_children_request {
   std::string                     event_id_;          /**< The `children.requested` event's identifier. */
   std::string                     correlation_id_;    /**< Cross-run correlation identifier. */
   timestamp                       created_at_;        /**< Commit time. */
+};
+
+/** @brief How a durable timer's time was asked for (ADR-0021). */
+export enum class timer_kind {
+  sleep, /**< A duration from when the timer is recorded. */
+  until, /**< An absolute time, in epoch milliseconds. */
+};
+
+/** @brief Values for recording a run's durable timer and moving it to `waiting_timer` (ADR-0021). */
+export struct request_timer_request {
+  std::string   run_id_;            /**< The run, `running`. */
+  std::uint64_t expected_sequence_; /**< The run's latest sequence, as its evaluation read it. */
+  std::string   command_key_;       /**< The timer's command key, unique in the run. */
+  timer_kind    kind_;              /**< How its time was asked for. */
+  std::int64_t  requested_ms_;      /**< The duration, or the absolute time, the script asked for. */
+  timestamp     fire_at_;           /**< When it fires. */
+  std::string   timer_id_;          /**< The timer row's identifier. */
+  std::string   event_id_;          /**< The `timer.scheduled` event's identifier. */
+  std::string   correlation_id_;    /**< Cross-run correlation identifier. */
+  timestamp     created_at_;        /**< Commit time. */
 };
 
 /** @brief A group of owned children, as stored (ADR-0015). */
@@ -512,6 +533,27 @@ public:
    * @return The run, now `waiting_children`, or a store error (`conflict` when the run moved).
    */
   auto request_children(const request_children_request& request) -> std::expected<workflow_run, error>;
+
+  /**
+   * @brief Record a durable timer for a run and move it from `running` to `waiting_timer` (ADR-0021).
+   *
+   * One transaction: the `workflow_sleep` timer, the `timer.scheduled` event and the transition, fenced on the run's
+   * sequence and on it having no control intent.
+   * @param request The timer.
+   * @return The waiting run, or a `conflict` when it changed, or `invalid_data` for a bad request.
+   */
+  auto request_timer(const request_timer_request& request) -> std::expected<workflow_run, error>;
+
+  /**
+   * @brief Fire every due `workflow_sleep` timer whose run waits on it and has no control intent (ADR-0021).
+   *
+   * Each fires in its own transaction: the timer is marked fired, `timer.fired` records `{command_key, fired_at}`,
+   * and the run becomes runnable.
+   * @param now Scan time, recorded as each timer's fire time.
+   * @param new_event_id Returns a new event identifier, once per timer.
+   * @return Number of timers fired.
+   */
+  auto fire_due_sleeps(timestamp now, const std::function<std::string()>& new_event_id) -> std::expected<std::size_t, error>;
 
   /**
    * @brief Read one child group.

@@ -18,7 +18,7 @@ centurion_engine_add_module(store
   DOMAIN store
   INTERFACES store.cppm api.cppm
   PRIVATE_INTERFACES detail.cppm
-  SOURCES store.cpp workflow.cpp children.cpp activity.cpp policy.cpp control.cpp interaction.cpp bundle.cpp "${_ce_embedded_migrations}"
+  SOURCES store.cpp workflow.cpp children.cpp activity.cpp policy.cpp timers.cpp control.cpp interaction.cpp bundle.cpp "${_ce_embedded_migrations}"
   DEPS centurion_engine::store_sqlite
   PRIVATE_DEPS centurion_engine::crypto centurion_engine::json
   TEST_DEPS SQLite::SQLite3)

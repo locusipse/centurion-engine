@@ -56,6 +56,7 @@ flowchart LR
   activity_attempts --> activities_t
   activity_effect_records --> activity_attempts
   durable_timers --> activities_t
+  durable_timers --> workflow_runs
   activity_attempt_resource_reservations --> activity_attempts
   run_control_outcomes --> workflow_runs
   run_control_outcomes --> engine_requests
@@ -227,8 +228,10 @@ erDiagram
   }
   durable_timers {
     text id PK
-    text activity_id FK "at most one pending per activity"
-    text timer_type "activity_retry"
+    text activity_id FK "a retry's activity; at most one pending per activity"
+    text run_id FK "a sleep's run"
+    text command_key "a sleep's key, unique in its run"
+    text timer_type "activity_retry, workflow_sleep"
     integer fire_at
     text status "pending, fired, cancelled"
   }
@@ -248,7 +251,7 @@ erDiagram
 | `activity_attempts` | Each try at an activity, under one lease generation | Ordinals and lease generations are unique per activity; a late result from an old generation is fenced out |
 | `activity_contracts` | The frozen contract an extension activity was registered with | Immutable; an activity pinned to a contract must agree with its effect class |
 | `activity_effect_records` | Evidence of external effects: the intent before an effect, checkpoints while it runs, and evidence of what happened (Centurion ADR-0045/0046) | One record per `(attempt_id, operation_key)`; repeating identical content is idempotent; changed content is refused |
-| `durable_timers` | Retry timers that survive restarts | At most one pending timer per activity |
+| `durable_timers` | Timers that survive restarts: an activity's retry, or a run's `workflow.sleep` ([ADR-0021](adr/0021-durable-timers.md)) | A retry timer names its activity, at most one pending per activity; a sleep names its run and command key, unique in the run |
 | `activity_attempt_resource_reservations` | The bytes an attempt reserved against its root's budget, and how they settled | Settled exactly once; an attempt whose usage is unknown stays `uncertain` until reconciled |
 
 ## Requests, ownership, control and interactions
@@ -369,6 +372,11 @@ stateDiagram-v2
   waiting_children --> failed: closed, owned children ended
   waiting_children --> cancelled
   paused --> waiting_children: resume, a group open or closing
+  running --> waiting_timer: workflow.sleep
+  waiting_timer --> runnable: timer fired
+  waiting_timer --> paused
+  waiting_timer --> cancelled
+  paused --> waiting_timer: resume, a sleep pending
   waiting_activity --> runnable: activity result
   waiting_activity --> paused
   waiting_activity --> suspended
@@ -426,6 +434,14 @@ still live (a `fail_fast` group's others) doesn't end at once: it records
 and once none is live write the recorded outcome. A resume of a closing run
 returns it to `waiting_children`, and a resume of a run with a pending
 interaction returns it to `waiting_user`.
+
+A run that sleeps ([ADR-0021](adr/0021-durable-timers.md)) records a
+`workflow_sleep` timer and `timer.scheduled`, and waits in `waiting_timer`
+with no worker and no lease. A scheduler pass fires a due timer whose run
+still waits on it and has no control intent: it records `timer.fired` with the
+fire time, which the sleep returns to the script, and makes the run
+runnable. A paused run's timer waits, a resume returns the run to
+`waiting_timer` while its timer is pending, and a cancel cancels it.
 
 Durable operator intent (`control_intent`: pause or cancel) is held apart
 from the status, with its own generations, so a pause can be requested while
@@ -487,7 +503,7 @@ stateDiagram-v2
     a_running --> a_cancelled
     a_running --> a_abandoned: lease expired
   }
-  state "Retry timer" as timer {
+  state "Retry or sleep timer" as timer {
     [*] --> t_pending
     t_pending --> t_fired
     t_pending --> t_cancelled

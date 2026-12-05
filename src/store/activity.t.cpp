@@ -1282,3 +1282,124 @@ TEST_CASE("a pending activity past its timeout fails, and its run becomes runnab
   CHECK(activities.expire_timed_out(activity_time(5'000), ids).value() == 0U);
   CHECK(activities.next_deadline().value() == std::nullopt);
 }
+
+TEST_CASE("a recorded sleep waits until it is due, then wakes its run with the fire time (ADR-0021)", "[store][timer]") {
+  namespace st = centurion::engine::store;
+  st::testing::memory_database workspace("sleep");
+  auto                         connection = open_activity_database(workspace.database_path());
+  migrate_activity_database(connection);
+  st::workflow_repository workflows(connection);
+  st::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  auto       run   = create_running_run(workflows, "019a0000-0000-7000-8000-000000000410", "019a0000-0000-7000-8000-000000000411",
+                                        "019a0000-0000-7000-8000-000000000412", "019a0000-0000-7000-8000-000000000413",
+                                        "019a0000-0000-7000-8000-000000000490");
+  auto const timer = [&run](std::uint64_t sequence, std::string key, std::string timer_id, std::string event_id) {
+    return st::request_timer_request{.run_id_            = run.id_,
+                                     .expected_sequence_ = sequence,
+                                     .command_key_       = std::move(key),
+                                     .kind_              = st::timer_kind::sleep,
+                                     .requested_ms_      = 500,
+                                     .fire_at_           = activity_time(1'500),
+                                     .timer_id_          = std::move(timer_id),
+                                     .event_id_          = std::move(event_id),
+                                     .correlation_id_    = "019a0000-0000-7000-8000-000000000490",
+                                     .created_at_        = activity_time(1'000)};
+  };
+
+  // Fenced on the sequence the evaluation read.
+  auto stale = workflows.request_timer(timer(run.last_event_sequence_ - 1U, "settle", "019a0000-0000-7000-8000-000000000420",
+                                             "019a0000-0000-7000-8000-000000000421"));
+  REQUIRE_FALSE(stale.has_value());
+  CHECK(stale.error().code() == st::error_code::conflict);
+
+  auto waiting = workflows.request_timer(
+      timer(run.last_event_sequence_, "settle", "019a0000-0000-7000-8000-000000000420", "019a0000-0000-7000-8000-000000000421"));
+  INFO((waiting ? std::string_view{} : waiting.error().message()));
+  REQUIRE(waiting.has_value());
+  CHECK(waiting->status_ == st::run_status::waiting_timer);
+  auto history = workflows.events(run.id_);
+  REQUIRE(history.has_value());
+  CHECK(history->back().event_type_ == "timer.scheduled");
+  CHECK(history->back().command_key_ == std::optional<std::string>{"settle"});
+  CHECK(history->back().payload_json_ ==
+        R"json({"command_key":"settle","duration_ms":500,"fire_at":1760000001500,"kind":"sleep","schema_version":1})json");
+  CHECK(activities.next_deadline().value() == std::optional{activity_time(1'500)});
+
+  auto       next_id = 0;
+  auto const ids     = [&next_id] { return std::format("019a0000-0000-7000-8000-0000000004{:02x}", 0x40 + next_id++); };
+  CHECK(workflows.fire_due_sleeps(activity_time(1'499), ids).value() == 0U);
+  CHECK(workflows.fire_due_sleeps(activity_time(1'520), ids).value() == 1U);
+  auto woken = workflows.run(run.id_);
+  REQUIRE(woken.has_value());
+  REQUIRE(woken->has_value());
+  CHECK((**woken).status_ == st::run_status::runnable);
+  history = workflows.events(run.id_);
+  REQUIRE(history.has_value());
+  CHECK(history->back().event_type_ == "timer.fired");
+  CHECK(history->back().payload_json_ == R"json({"command_key":"settle","fired_at":1760000001520,"schema_version":1})json");
+  // Fired once: nothing is due again, and no deadline is left behind.
+  CHECK(workflows.fire_due_sleeps(activity_time(9'000), ids).value() == 0U);
+  CHECK(activities.next_deadline().value() == std::nullopt);
+}
+
+TEST_CASE("a run records each sleep's command key once (ADR-0021)", "[store][timer]") {
+  namespace st = centurion::engine::store;
+  st::testing::memory_database workspace("sleep-key");
+  auto                         connection = open_activity_database(workspace.database_path());
+  migrate_activity_database(connection);
+  st::workflow_repository workflows(connection);
+  insert_activity_definition(workflows);
+  auto       run   = create_running_run(workflows, "019a0000-0000-7000-8000-000000000510", "019a0000-0000-7000-8000-000000000511",
+                                        "019a0000-0000-7000-8000-000000000512", "019a0000-0000-7000-8000-000000000513",
+                                        "019a0000-0000-7000-8000-000000000590");
+  auto const timer = [&run](std::uint64_t sequence, std::string timer_id, std::string event_id) {
+    return st::request_timer_request{.run_id_            = run.id_,
+                                     .expected_sequence_ = sequence,
+                                     .command_key_       = "once",
+                                     .kind_              = st::timer_kind::until,
+                                     .requested_ms_      = 1'760'000'000'100,
+                                     .fire_at_           = activity_time(100),
+                                     .timer_id_          = std::move(timer_id),
+                                     .event_id_          = std::move(event_id),
+                                     .correlation_id_    = "019a0000-0000-7000-8000-000000000590",
+                                     .created_at_        = activity_time(10)};
+  };
+  auto first = workflows.request_timer(
+      timer(run.last_event_sequence_, "019a0000-0000-7000-8000-000000000520", "019a0000-0000-7000-8000-000000000521"));
+  REQUIRE(first.has_value());
+  auto history = workflows.events(run.id_);
+  REQUIRE(history.has_value());
+  CHECK(history->back().payload_json_ ==
+        R"json({"command_key":"once","until_ms":1760000000100,"fire_at":1760000000100,"kind":"until","schema_version":1})json");
+  auto       next_id = 0;
+  auto const ids     = [&next_id] { return std::format("019a0000-0000-7000-8000-0000000005{:02x}", 0x40 + next_id++); };
+  REQUIRE(workflows.fire_due_sleeps(activity_time(100), ids).value() == 1U);
+  auto woken = workflows.run(run.id_);
+  REQUIRE(woken.has_value());
+  REQUIRE(woken->has_value());
+  REQUIRE(workflows
+              .transition_run({.run_id_             = run.id_,
+                               .expected_status_    = st::run_status::runnable,
+                               .expected_sequence_  = (**woken).last_event_sequence_,
+                               .target_status_      = st::run_status::running,
+                               .result_json_        = std::nullopt,
+                               .error_json_         = std::nullopt,
+                               .event_id_           = "019a0000-0000-7000-8000-000000000530",
+                               .event_type_         = "workflow.status_changed",
+                               .command_key_        = std::nullopt,
+                               .activity_id_        = std::nullopt,
+                               .causation_event_id_ = std::nullopt,
+                               .correlation_id_     = "019a0000-0000-7000-8000-000000000590",
+                               .payload_json_       = "{}",
+                               .created_at_         = activity_time(200)})
+              .has_value());
+  // The same key again is refused, and the refusal leaves the run running.
+  auto again = workflows.request_timer(
+      timer((**woken).last_event_sequence_ + 1U, "019a0000-0000-7000-8000-000000000522", "019a0000-0000-7000-8000-000000000523"));
+  REQUIRE_FALSE(again.has_value());
+  auto still = workflows.run(run.id_);
+  REQUIRE(still.has_value());
+  REQUIRE(still->has_value());
+  CHECK((**still).status_ == st::run_status::running);
+}

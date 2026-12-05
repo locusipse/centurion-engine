@@ -700,3 +700,93 @@ TEST_CASE("resuming a run paused with an activity outstanding waits on that acti
   CHECK(again->achieved_state_);
   CHECK(again->run_.status_ == run_status::waiting_activity);
 }
+
+TEST_CASE("a paused sleep waits, resumes to waiting on its timer, and a cancelled one never fires (ADR-0021)",
+          "[store][control][timer]") {
+  using enum centurion::engine::store::run_control_operation;
+  using centurion::engine::store::run_status;
+  namespace st = centurion::engine::store;
+  st::testing::memory_database workspace("sleep-control");
+  auto                         database = open_database(workspace.database_path());
+  REQUIRE(migrations().run(database).has_value());
+  st::workflow_repository workflows(database);
+  REQUIRE(workflows.insert_definition(definition()).has_value());
+  constexpr std::string_view run_id = "019a0000-0000-7000-8000-000000000010";
+  REQUIRE(workflows.create_run(new_run(std::string(run_id), "019a0000-0000-7000-8000-000000000011")).has_value());
+  REQUIRE(workflows
+              .transition_run(
+                  transition(run_id, run_status::pending, 1, run_status::runnable, "019a0000-0000-7000-8000-000000000012", 2))
+              .has_value());
+  REQUIRE(workflows
+              .transition_run(
+                  transition(run_id, run_status::runnable, 2, run_status::running, "019a0000-0000-7000-8000-000000000013", 3))
+              .has_value());
+  auto sleeping = workflows.request_timer({.run_id_            = std::string(run_id),
+                                           .expected_sequence_ = 3,
+                                           .command_key_       = "settle",
+                                           .kind_              = st::timer_kind::sleep,
+                                           .requested_ms_      = 100,
+                                           .fire_at_           = at(104),
+                                           .timer_id_          = "019a0000-0000-7000-8000-000000000030",
+                                           .event_id_          = "019a0000-0000-7000-8000-000000000031",
+                                           .correlation_id_    = "019a0000-0000-7000-8000-000000000090",
+                                           .created_at_        = at(4)});
+  INFO((sleeping ? std::string_view{} : sleeping.error().message()));
+  REQUIRE(sleeping.has_value());
+  link_console(workspace.database_path(), run_id);
+  st::run_control_repository controls(database);
+  auto                       next_id = 0;
+  auto const ids = [&next_id] { return std::format("019a0000-0000-7000-8000-0000000006{:02x}", 0x40 + next_id++); };
+
+  auto paused = controls.control(request(pause, sleeping->last_event_sequence_, "019a0000-0000-7000-8000-0000000000c0", 'g', 6));
+  INFO((paused ? std::string_view{} : paused.error().message()));
+  REQUIRE(paused.has_value());
+  auto quiesced = controls.quiesce({.run_id_                    = std::string(run_id),
+                                    .correlation_id_            = "019a0000-0000-7000-8000-000000000090",
+                                    .quiesced_at_               = at(7),
+                                    .evaluator_drained_run_ids_ = {std::string(run_id)},
+                                    .event_factory_             = factory()});
+  REQUIRE(quiesced.has_value());
+  auto current = workflows.run(run_id);
+  REQUIRE(current.has_value());
+  REQUIRE(current->has_value());
+  REQUIRE((**current).status_ == run_status::paused);
+  // Due, but paused: the timer waits.
+  CHECK(workflows.fire_due_sleeps(at(200), ids).value() == 0U);
+
+  auto resumed =
+      controls.control(request(resume, (**current).last_event_sequence_, "019a0000-0000-7000-8000-0000000000c1", 'h', 8));
+  INFO((resumed ? std::string_view{} : resumed.error().message()));
+  REQUIRE(resumed.has_value());
+  CHECK(resumed->run_.status_ == run_status::waiting_timer);
+  CHECK(workflows.fire_due_sleeps(at(300), ids).value() == 1U);
+  auto woken = workflows.run(run_id);
+  REQUIRE(woken.has_value());
+  REQUIRE(woken->has_value());
+  CHECK((**woken).status_ == run_status::runnable);
+
+  // Back to running, then asleep again under a new key, then cancelled: the timer is cancelled with the run.
+  REQUIRE(workflows
+              .transition_run(transition(run_id, run_status::runnable, (**woken).last_event_sequence_, run_status::running,
+                                         "019a0000-0000-7000-8000-000000000014", 301))
+              .has_value());
+  auto again = workflows.request_timer({.run_id_            = std::string(run_id),
+                                        .expected_sequence_ = (**woken).last_event_sequence_ + 1U,
+                                        .command_key_       = "later",
+                                        .kind_              = st::timer_kind::sleep,
+                                        .requested_ms_      = 1'000,
+                                        .fire_at_           = at(1'302),
+                                        .timer_id_          = "019a0000-0000-7000-8000-000000000032",
+                                        .event_id_          = "019a0000-0000-7000-8000-000000000033",
+                                        .correlation_id_    = "019a0000-0000-7000-8000-000000000090",
+                                        .created_at_        = at(302)});
+  INFO((again ? std::string_view{} : again.error().message()));
+  REQUIRE(again.has_value());
+  auto cancelled =
+      controls.control(request(cancel, again->last_event_sequence_, "019a0000-0000-7000-8000-0000000000c2", 'i', 303));
+  INFO((cancelled ? std::string_view{} : cancelled.error().message()));
+  REQUIRE(cancelled.has_value());
+  CHECK(scalar(workspace.database_path(),
+               "select count(*) from durable_timers where command_key = 'later' and status = 'cancelled'") == 1);
+  CHECK(workflows.fire_due_sleeps(at(5'000), ids).value() == 0U);
+}
