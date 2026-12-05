@@ -465,6 +465,88 @@ TEST_CASE("dispatched cancellation retains and fences uncertain resource settlem
   auto stale        = reconciliation;
   stale.attempt_id_ = "01990000-0000-7000-8000-000000000d28";
   CHECK_FALSE(activities.reconcile_resource(stale).has_value());
+  auto settled = activities.resource_reservation(attempt_id);
+  REQUIRE(settled.has_value());
+  REQUIRE(settled->has_value());
+  CHECK_FALSE((**settled).overran_);
+}
+
+TEST_CASE("reconciled usage above its reservation settles in full and is marked an overrun", "[store][activity][budget]") {
+  // ADR-0024: reconciled usage describes an effect that already happened. Result and evidence bytes over
+  // the reservation are charged in full and marked; input, known before the attempt ran, stays bounded.
+  using centurion::engine::store::error_code;
+
+  centurion::engine::store::testing::memory_database workspace("reconciled-overrun");
+  auto                                               connection = open_activity_database(workspace.database_path());
+  migrate_activity_database(connection);
+  centurion::engine::store::workflow_repository workflows(connection);
+  centurion::engine::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  auto run = create_running_run(workflows, "01990000-0000-7000-8000-000000007010", "01990000-0000-7000-8000-000000007011",
+                                "01990000-0000-7000-8000-000000007012", "01990000-0000-7000-8000-000000007013",
+                                "01990000-0000-7000-8000-000000007090");
+  REQUIRE(activities
+              .schedule(schedule_request(run, "01990000-0000-7000-8000-000000007020", "01990000-0000-7000-8000-000000007021",
+                                         "overrun", centurion::engine::store::activity_effect::idempotent, 'f', 10))
+              .has_value());
+  const auto attempt_id               = std::string("01990000-0000-7000-8000-000000007022");
+  auto       request                  = claim_request(attempt_id, "worker-overrun", 20, 40);
+  request.result_bytes_reservation_   = 4U;
+  request.evidence_bytes_reservation_ = 4U;
+  auto claimed                        = activities.claim_next(request);
+  REQUIRE(claimed.has_value());
+  REQUIRE(claimed->has_value());
+  REQUIRE(activities
+              .record_dispatch({
+                  .activity_id_      = (**claimed).activity_.id_,
+                  .attempt_id_       = (**claimed).attempt_.id_,
+                  .worker_id_        = (**claimed).attempt_.worker_id_,
+                  .lease_generation_ = (**claimed).activity_.lease_generation_,
+                  .state_            = centurion::engine::store::dispatch_state::dispatched,
+                  .observed_at_      = activity_time(30),
+              })
+              .has_value());
+  REQUIRE(activities.cancel(cancel_request((**claimed).activity_.id_, "01990000-0000-7000-8000-000000007023", 35)).has_value());
+  auto uncertain = activities.resource_reservation(attempt_id);
+  REQUIRE(uncertain.has_value());
+  REQUIRE(uncertain->has_value());
+  REQUIRE((**uncertain).status_ == "uncertain");
+
+  const auto evidence       = std::string(R"json({"bytes":"measured"})json");
+  const auto reconciliation = centurion::engine::store::reconcile_activity_resource_request{
+      .attempt_id_               = attempt_id,
+      .input_bytes_used_         = (**uncertain).input_bytes_reserved_,
+      .result_bytes_used_        = 100,
+      .evidence_bytes_used_      = evidence.size(),
+      .completion_evidence_json_ = evidence,
+      .settled_at_               = activity_time(60),
+  };
+
+  // Input over its reservation is a caller error and changes nothing.
+  auto too_much_input = reconciliation;
+  too_much_input.input_bytes_used_ += 1U;
+  auto refused = activities.reconcile_resource(too_much_input);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == error_code::conflict);
+  auto still = activities.resource_reservation(attempt_id);
+  REQUIRE(still.has_value());
+  REQUIRE(still->has_value());
+  CHECK((**still).status_ == "uncertain");
+
+  // Result and evidence over theirs settle in full, once.
+  REQUIRE(activities.reconcile_resource(reconciliation).has_value());
+  REQUIRE(activities.reconcile_resource(reconciliation).has_value());
+  auto settled = activities.resource_reservation(attempt_id);
+  REQUIRE(settled.has_value());
+  REQUIRE(settled->has_value());
+  CHECK((**settled).status_ == "settled");
+  CHECK((**settled).overran_);
+  auto budget = activities.resource_budget(run.id_);
+  REQUIRE(budget.has_value());
+  REQUIRE(budget->has_value());
+  CHECK((**budget).settled_attempts_ == 1U);
+  CHECK((**budget).result_bytes_used_ == 100U);
+  CHECK((**budget).evidence_bytes_used_ == evidence.size());
 }
 
 TEST_CASE("root descendants reserve UTF-8 bytes and settle aggregate capacity", "[store][activity][budget][utf8]") {

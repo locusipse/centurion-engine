@@ -1080,6 +1080,7 @@ export struct activity_attempt_resource_reservation {
   std::size_t result_bytes_reserved_{};   /**< Canonical result bytes charged while pending. */
   std::size_t evidence_bytes_reserved_{}; /**< Canonical evidence bytes charged while pending. */
   std::string status_;                    /**< `reserved`, `settled`, or `uncertain`. */
+  bool        overran_{}; /**< Settled above its reservation: a proven or reconciled outcome charged in full (ADR-0024). */
 };
 
 /** @brief Why a claimed attempt may not run: its root run's budget can no longer admit it (ADR-0012). */
@@ -1508,7 +1509,9 @@ public:
    * The activity must be parked in `reconciliation_required` and its run must still be waiting for
    * it behind an unchanged cancellation fence, so a proof that arrives after cancellation can
    * neither resurrect the run nor overwrite a terminal outcome. A repeat of the same acceptance
-   * observes the committed result instead of charging capacity twice.
+   * observes the committed result instead of charging capacity twice. A proof larger than the
+   * attempt's reservation is still accepted: the run is charged what the effect produced and the
+   * reservation is marked `overran` (ADR-0024).
    *
    * @param request Proven result, backing evidence, and acceptance event.
    * @return The accepted activity, or a classified conflict.
@@ -1517,6 +1520,9 @@ public:
 
   /**
    * @brief Settle one uncertain reservation exactly once from authoritative usage evidence.
+   *
+   * Result and evidence usage above the reservation is charged in full and marked `overran`, because
+   * the effect already happened (ADR-0024). Input usage above the reservation is refused.
    * @param request Reservation identity and the evidence of what was actually used.
    * @return Success, or a classified conflict or store error.
    */
