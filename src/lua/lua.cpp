@@ -69,6 +69,8 @@ struct evaluation_state {
   std::size_t                                        start_ordinal_{};
   // Item key to position in a recorded group's settled items, built on a group's first `child_result`.
   std::map<std::size_t, std::unordered_map<std::string_view, std::size_t>> settled_index_{};
+  // ADR-0020: `lua-5.5-v7` reads an options table as `workflow.activity`'s fourth argument.
+  bool call_options_{};
 };
 
 int activity_boundary_sentinel;
@@ -81,6 +83,8 @@ int interaction_failure_sentinel;
 int children_boundary_sentinel;
 int detached_boundary_sentinel;
 int child_failure_sentinel;
+int invalid_argument_sentinel;
+int workflow_failed_sentinel;
 
 auto valid_utf8(std::string_view value) noexcept -> bool {
   std::size_t index{};
@@ -274,11 +278,190 @@ auto stop_evaluation(lua_State* state, int& sentinel) -> int {
   return sandbox::raise_boundary(state, std::addressof(sentinel));
 }
 
-auto run_activity(lua_State* state) -> int {
-  sandbox::refuse_while_unwinding(state, "workflow.activity");
+// ADR-0020: the bounds of a call's options.
+constexpr std::int64_t max_call_attempts = 100;
+constexpr std::int64_t max_call_ms       = 86'400'000;
+constexpr std::int64_t min_timeout_ms    = 1'000;
+constexpr std::size_t  max_non_retryable = 32;
+constexpr std::size_t  max_code_bytes    = 128;
+
+// The keys of an options table, or of its `retry` table, that aren't in @p allowed, sorted, so the message a
+// script sees doesn't depend on the table's internal order.
+auto unknown_keys(lua_State* state, int table, std::initializer_list<std::string_view> allowed) -> std::vector<std::string> {
+  std::vector<std::string> unknown;
+  lua_pushnil(state);
+  while (lua_next(state, table) != 0) {
+    lua_pop(state, 1);
+    if (lua_type(state, -1) != LUA_TSTRING) {
+      unknown.emplace_back("<non-string key>");
+      continue;
+    }
+    std::size_t length{};
+    const auto* key = lua_tolstring(state, -1, &length);
+    if (std::ranges::find(allowed, std::string_view(key, length)) == allowed.end())
+      unknown.emplace_back(key, length);
+  }
+  std::ranges::sort(unknown);
+  return unknown;
+}
+
+// Reads the integer field @p name of the table at @p table into @p out when present, within [low, high].
+auto integer_option(lua_State* state, int table, const char* name, std::int64_t low, std::int64_t high,
+                    std::optional<std::int64_t>& out, std::string& message) -> bool {
+  const auto type = lua_getfield(state, table, name);
+  if (type == LUA_TNIL) {
+    lua_pop(state, 1);
+    return true;
+  }
+  int        exact{};
+  const auto value = lua_tointegerx(state, -1, &exact);
+  lua_pop(state, 1);
+  if (type != LUA_TNUMBER || exact == 0 || value < low || value > high) {
+    message = std::format("{} must be an integer from {} to {}", name, low, high);
+    return false;
+  }
+  out = value;
+  return true;
+}
+
+// Turns `workflow.activity`'s options table at @p index into the canonical `schema_version: 2` retry policy
+// document (ADR-0020), with every field filled in and its keys in sorted order, so replay compares it exactly.
+auto call_policy(lua_State* state, int index, std::string& policy, std::string& message) -> bool {
+  if (!lua_istable(state, index)) {
+    message = "the options must be a table";
+    return false;
+  }
+  const auto options = lua_absindex(state, index);
+  if (auto unknown = unknown_keys(state, options, {"retry", "attempt_timeout_ms", "timeout_ms"}); !unknown.empty()) {
+    message = std::format("unknown option {}", unknown.front());
+    return false;
+  }
+  std::optional<std::int64_t> attempt_timeout_ms;
+  std::optional<std::int64_t> timeout_ms;
+  if (!integer_option(state, options, "attempt_timeout_ms", min_timeout_ms, max_call_ms, attempt_timeout_ms, message) ||
+      !integer_option(state, options, "timeout_ms", min_timeout_ms, max_call_ms, timeout_ms, message))
+    return false;
+
+  std::optional<std::int64_t>        max_attempts;
+  std::optional<std::int64_t>        initial_ms;
+  std::optional<std::int64_t>        max_ms;
+  std::variant<std::int64_t, double> backoff{std::int64_t{2}};
+  bool                               jitter{true};
+  std::vector<std::string>           non_retryable;
+  const auto                         retry_type = lua_getfield(state, options, "retry");
+  if (retry_type != LUA_TNIL) {
+    if (retry_type != LUA_TTABLE) {
+      message = "retry must be a table";
+      return false;
+    }
+    const auto retry = lua_absindex(state, -1);
+    if (auto unknown = unknown_keys(state, retry, {"max_attempts", "initial_ms", "backoff", "max_ms", "jitter", "non_retryable"});
+        !unknown.empty()) {
+      message = std::format("unknown retry option {}", unknown.front());
+      return false;
+    }
+    if (!integer_option(state, retry, "max_attempts", 1, max_call_attempts, max_attempts, message) ||
+        !integer_option(state, retry, "initial_ms", 0, max_call_ms, initial_ms, message) ||
+        !integer_option(state, retry, "max_ms", 0, max_call_ms, max_ms, message))
+      return false;
+    if (const auto type = lua_getfield(state, retry, "backoff"); type != LUA_TNIL) {
+      const auto number = lua_tonumber(state, -1);
+      if (type != LUA_TNUMBER || !(number >= 1.0 && number <= 10.0)) {
+        message = "backoff must be a number from 1 to 10";
+        return false;
+      }
+      if (lua_isinteger(state, -1))
+        backoff = static_cast<std::int64_t>(lua_tointeger(state, -1));
+      else
+        backoff = number;
+    }
+    lua_pop(state, 1);
+    if (const auto type = lua_getfield(state, retry, "jitter"); type != LUA_TNIL) {
+      if (type != LUA_TBOOLEAN) {
+        message = "jitter must be a boolean";
+        return false;
+      }
+      jitter = lua_toboolean(state, -1) != 0;
+    }
+    lua_pop(state, 1);
+    if (const auto type = lua_getfield(state, retry, "non_retryable"); type != LUA_TNIL) {
+      if (type != LUA_TTABLE) {
+        message = "non_retryable must be a list of error codes";
+        return false;
+      }
+      const auto list   = lua_absindex(state, -1);
+      const auto length = luaL_len(state, list);
+      if (length < 0 || static_cast<std::size_t>(length) > max_non_retryable) {
+        message = std::format("non_retryable holds at most {} codes", max_non_retryable);
+        return false;
+      }
+      for (lua_Integer i = 1; i <= length; ++i) {
+        std::size_t size{};
+        const auto  item_type = lua_geti(state, list, i);
+        const auto* code      = item_type == LUA_TSTRING ? lua_tolstring(state, -1, &size) : nullptr;
+        if (code == nullptr || size == 0U || size > max_code_bytes) {
+          message = std::format("non_retryable codes must be strings of 1 to {} bytes", max_code_bytes);
+          return false;
+        }
+        non_retryable.emplace_back(code, size);
+        lua_pop(state, 1);
+      }
+      std::ranges::sort(non_retryable);
+      non_retryable.erase(std::ranges::unique(non_retryable).begin(), non_retryable.end());
+    }
+    lua_pop(state, 1);
+  }
+  lua_pop(state, 1);
+  const auto initial = initial_ms.value_or(1'000);
+  const auto cap     = max_ms.value_or(std::max<std::int64_t>(60'000, initial));
+  if (cap < initial) {
+    message = "max_ms must not be less than initial_ms";
+    return false;
+  }
+
+  centurion::engine::json::writer out;
+  out.begin_object();
+  if (attempt_timeout_ms)
+    out.key("attempt_timeout_ms").value(*attempt_timeout_ms);
+  else
+    out.key("attempt_timeout_ms").null();
+  std::visit([&out](auto value) { out.key("backoff").value(value); }, backoff);
+  out.key("initial_ms").value(initial);
+  out.key("jitter").value(jitter);
+  out.key("max_attempts").value(max_attempts.value_or(1));
+  out.key("max_ms").value(cap);
+  out.key("non_retryable").begin_array();
+  for (auto const& code : non_retryable)
+    out.value(code);
+  out.end_array();
+  out.key("schema_version").value(std::int64_t{2});
+  if (timeout_ms)
+    out.key("timeout_ms").value(*timeout_ms);
+  else
+    out.key("timeout_ms").null();
+  out.end_object();
+  auto written = out.finish();
+  if (!written) {
+    message = "the options cannot be written";
+    return false;
+  }
+  policy = std::move(*written);
+  return true;
+}
+
+// Whether a recorded activity error is one of the engine's limits (ADR-0012's budget refusals name their
+// `ceiling`), which `workflow.try_activity` never returns as a value (ADR-0020).
+auto engine_limit(std::string_view error_json) -> bool {
+  auto parsed = centurion::engine::json::document::parse(error_json);
+  return parsed && parsed->root().at_key("ceiling").has_value();
+}
+
+auto schedule_activity(lua_State* state, bool as_value) -> int {
+  const auto* name = as_value ? "workflow.try_activity" : "workflow.activity";
+  sandbox::refuse_while_unwinding(state, name);
   auto& evaluation = *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
   if (evaluation.result_json_) {
-    return luaL_error(state, "workflow.activity cannot be called after workflow.complete");
+    return luaL_error(state, "%s cannot be called after workflow.complete", name);
   }
   std::size_t command_key_length{};
   std::size_t activity_type_length{};
@@ -287,12 +470,26 @@ auto run_activity(lua_State* state) -> int {
   const auto* activity_type = luaL_checklstring(state, 2, &activity_type_length);
   const auto* input         = luaL_checklstring(state, 3, &input_length);
   if (command_key_length == 0U || activity_type_length == 0U) {
-    return luaL_error(state, "workflow.activity requires non-empty command key and activity type");
+    return luaL_error(state, "%s requires non-empty command key and activity type", name);
   }
   std::string input_json(input, input_length);
   const auto  valid_input = centurion::engine::json::document::parse(input_json).has_value();
   if (!valid_input) {
-    return luaL_error(state, "workflow.activity input must be valid JSON");
+    return luaL_error(state, "%s input must be valid JSON", name);
+  }
+  std::string retry_policy_json{R"json({"max_attempts":1})json"};
+  if (evaluation.call_options_ && !lua_isnoneornil(state, 4)) {
+    std::string message;
+    if (!call_policy(state, 4, retry_policy_json, message)) {
+      centurion::engine::json::writer err_out;
+      err_out.begin_object();
+      err_out.key("code").value("invalid_argument");
+      err_out.key("message").value(std::format("{}: {}", name, message));
+      err_out.key("retryable").value(false);
+      err_out.end_object();
+      evaluation.error_json_ = err_out.finish().value_or(std::string{});
+      return stop_evaluation(state, invalid_argument_sentinel);
+    }
   }
   workflow::activity_command command{
       .command_key_                = std::string(command_key, command_key_length),
@@ -303,7 +500,7 @@ auto run_activity(lua_State* state) -> int {
       .late_result_policy_json_    = "{}",
       .input_json_                 = std::move(input_json),
       .input_sha256_               = crypto::sha256_hex(std::string_view(input, input_length)),
-      .retry_policy_json_          = R"json({"max_attempts":1})json",
+      .retry_policy_json_          = std::move(retry_policy_json),
       .timeout_at_                 = std::nullopt,
   };
   if (!evaluation.command_keys_.insert(command.command_key_).second) {
@@ -349,6 +546,13 @@ auto run_activity(lua_State* state) -> int {
     lua_pushlstring(state, recorded.result_json_->data(), recorded.result_json_->size());
     return 1;
   }
+  // ADR-0020: `try_activity` returns a failed step as `nil, error`, unless the failure is one of the engine's limits.
+  if (as_value && recorded.status_ == store::activity_status::failed && recorded.error_json_ &&
+      !engine_limit(*recorded.error_json_)) {
+    lua_pushnil(state);
+    lua_pushlstring(state, recorded.error_json_->data(), recorded.error_json_->size());
+    return 2;
+  }
   if (recorded.status_ == store::activity_status::failed || recorded.status_ == store::activity_status::cancelled ||
       recorded.status_ == store::activity_status::abandoned) {
     evaluation.error_json_ = recorded.error_json_.value_or(
@@ -358,6 +562,41 @@ auto run_activity(lua_State* state) -> int {
   evaluation.error_json_ =
       R"json({"code":"invalid_activity_history","message":"Workflow resumed before its activity was terminal","retryable":false})json";
   return stop_evaluation(state, invalid_history_sentinel);
+}
+
+auto run_activity(lua_State* state) -> int {
+  return schedule_activity(state, false);
+}
+
+auto try_activity(lua_State* state) -> int {
+  return schedule_activity(state, true);
+}
+
+// `workflow.fail(error_json)` (ADR-0020): ends the run `failed` with a structured error, at once. A boundary, so
+// `pcall` can't catch it and nothing after it runs.
+auto fail_workflow(lua_State* state) -> int {
+  sandbox::refuse_while_unwinding(state, "workflow.fail");
+  auto& evaluation = *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
+  if (evaluation.result_json_) {
+    return luaL_error(state, "workflow.fail cannot be called after workflow.complete");
+  }
+  std::size_t length{};
+  const auto* error  = luaL_checklstring(state, 1, &length);
+  auto        parsed = centurion::engine::json::document::parse(std::string_view(error, length));
+  const auto  valid  = [&parsed] {
+    if (!parsed || !parsed->root().get_object())
+      return false;
+    auto code = parsed->root().at_key("code");
+    if (!code)
+      return false;
+    auto text = code->get<std::string_view>();
+    return text.has_value() && !text->empty();
+  }();
+  if (!valid) {
+    return luaL_error(state, "workflow.fail requires a JSON object with a non-empty string code");
+  }
+  evaluation.error_json_.emplace(error, length);
+  return stop_evaluation(state, workflow_failed_sentinel);
 }
 
 /**
@@ -847,7 +1086,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
 
   // `lua-5.5-v5` opens its standard-library subset and `json` (ADR-0007) before the `workflow` table is set, so
   // nothing the libraries do can touch it. Opening allocates, so it runs protected against the memory limit.
-  if (api == host_api::durable_v5 || api == host_api::durable_v6) {
+  if (api == host_api::durable_v5 || api == host_api::durable_v6 || api == host_api::durable_v7) {
     lua_pushcfunction(state, sandbox::open_v5);
     if (lua_pcall(state, 0, 0, 0) != LUA_OK) {
       return failure_result("lua_memory_limit");
@@ -857,6 +1096,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
   lua_createtable(state, 0,
                   api == host_api::completion_v0                               ? 1
                   : api == host_api::durable_v1                                ? 3
+                  : api == host_api::durable_v7                                ? 12
                   : api == host_api::durable_v6                                ? 10
                   : api == host_api::durable_v4 || api == host_api::durable_v5 ? 6
                                                                                : 4);
@@ -871,7 +1111,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
     lua_pushcclosure(state, run_activity, 1);
     lua_setfield(state, -2, "activity");
     if (api == host_api::durable_v2 || api == host_api::durable_v3 || api == host_api::durable_v4 ||
-        api == host_api::durable_v5 || api == host_api::durable_v6) {
+        api == host_api::durable_v5 || api == host_api::durable_v6 || api == host_api::durable_v7) {
       lua_pushlightuserdata(state, std::addressof(execution));
       lua_pushcclosure(state, run_interaction, 1);
       lua_setfield(state, -2, "interact");
@@ -879,7 +1119,8 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
     // Registered only for `durable_v4`. An older definition therefore finds `workflow.hold` nil and
     // calling it is an ordinary "attempt to call a nil value" runtime error -- the surface it was
     // admitted with, rather than a capability it silently gained because a newer one exists.
-    if (api == host_api::durable_v4 || api == host_api::durable_v5 || api == host_api::durable_v6) {
+    if (api == host_api::durable_v4 || api == host_api::durable_v5 || api == host_api::durable_v6 ||
+        api == host_api::durable_v7) {
       lua_pushlightuserdata(state, std::addressof(execution));
       lua_pushcclosure(state, hold_liveness, 1);
       lua_setfield(state, -2, "hold");
@@ -888,9 +1129,19 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
       lua_setfield(state, -2, "release");
     }
     // ADR-0015: registered only for `durable_v6`, so an older definition keeps the surface it was admitted with.
-    if (api == host_api::durable_v6) {
+    if (api == host_api::durable_v6 || api == host_api::durable_v7) {
       for (auto const& [name, function] : std::initializer_list<std::pair<const char*, lua_CFunction>>{
                {"children", run_children}, {"child", run_child}, {"child_result", child_result}, {"start", start_detached_run}}) {
+        lua_pushlightuserdata(state, std::addressof(execution));
+        lua_pushcclosure(state, function, 1);
+        lua_setfield(state, -2, name);
+      }
+    }
+    // ADR-0020: registered only for `durable_v7`.
+    if (api == host_api::durable_v7) {
+      execution.call_options_ = true;
+      for (auto const& [name, function] : std::initializer_list<std::pair<const char*, lua_CFunction>>{
+               {"try_activity", try_activity}, {"fail", fail_workflow}}) {
         lua_pushlightuserdata(state, std::addressof(execution));
         lua_pushcclosure(state, function, 1);
         lua_setfield(state, -2, name);
@@ -986,6 +1237,12 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
                               std::move(execution.replayed_interactions_), std::move(execution.command_order_),
                               std::move(execution.replayed_liveness_));
       }
+      if (sentinel == std::addressof(invalid_argument_sentinel) || sentinel == std::addressof(workflow_failed_sentinel)) {
+        return failure_result(sentinel == std::addressof(invalid_argument_sentinel) ? "invalid_argument" : "workflow_failed",
+                              std::move(execution.replayed_commands_), std::move(execution.error_json_),
+                              std::move(execution.replayed_interactions_), std::move(execution.command_order_),
+                              std::move(execution.replayed_liveness_));
+      }
       if (sentinel == std::addressof(contract_refused_sentinel)) {
         return failure_result("contract_refused", std::move(execution.replayed_commands_), std::move(execution.error_json_),
                               std::move(execution.replayed_interactions_), std::move(execution.command_order_),
@@ -1073,6 +1330,8 @@ auto engine_version(host_api api) noexcept -> std::string_view {
     return "lua-5.5-v5";
   case host_api::durable_v6:
     return "lua-5.5-v6";
+  case host_api::durable_v7:
+    return "lua-5.5-v7";
   }
   std::unreachable();
 }
@@ -1082,7 +1341,8 @@ auto make_evaluator(sandbox_limits limits) -> std::expected<workflow::evaluator,
 }
 
 auto make_evaluator(host_api api, sandbox_limits limits) -> std::expected<workflow::evaluator, std::string> {
-  if (api == host_api::durable_v3 || api == host_api::durable_v4 || api == host_api::durable_v5 || api == host_api::durable_v6) {
+  if (api == host_api::durable_v3 || api == host_api::durable_v4 || api == host_api::durable_v5 || api == host_api::durable_v6 ||
+      api == host_api::durable_v7) {
     return std::unexpected(std::format("the {} host surface requires a contract resolver", engine_version(api)));
   }
   if (limits.memory_bytes_ < 64U * 1024U || limits.instructions_ < hook_granularity) {
@@ -1096,8 +1356,9 @@ auto make_evaluator(host_api api, sandbox_limits limits) -> std::expected<workfl
 
 auto make_evaluator(host_api api, contract_resolver resolver, sandbox_limits limits)
     -> std::expected<workflow::evaluator, std::string> {
-  if (api != host_api::durable_v3 && api != host_api::durable_v4 && api != host_api::durable_v5 && api != host_api::durable_v6) {
-    return std::unexpected("a contract resolver is accepted only for the durable_v3 to durable_v6 host surfaces");
+  if (api != host_api::durable_v3 && api != host_api::durable_v4 && api != host_api::durable_v5 && api != host_api::durable_v6 &&
+      api != host_api::durable_v7) {
+    return std::unexpected("a contract resolver is accepted only for the durable_v3 to durable_v7 host surfaces");
   }
   if (!resolver) {
     return std::unexpected(std::format("the {} host surface requires a non-empty contract resolver", engine_version(api)));
