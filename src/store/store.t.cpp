@@ -90,10 +90,11 @@ values ('{1}', '{0}', '{1}', 'pending', '{{}}', '{{}}', '{{}}', 0, 1, 1);
 
 TEST_CASE("the engine schema applies once and is recorded in _engine_migrations", "[store][schema]") {
   auto connection = open_memory();
-  CHECK(store::migrate(connection).value() == 4U);
+  CHECK(store::migrate(connection).value() == 5U);
   CHECK(store::migrate(connection).value() == 0U);
   auto* raw = connection.native_handle();
-  CHECK(rows(raw, "select version from _engine_migrations order by version") == std::vector<std::string>{"1", "2", "3", "4"});
+  CHECK(rows(raw, "select version from _engine_migrations order by version") ==
+        std::vector<std::string>{"1", "2", "3", "4", "5"});
   CHECK(rows(raw, "select count(*) from sqlite_master where name = '_sqlx_migrations'") == std::vector<std::string>{"0"});
 
   auto const migrations = store::engine_migrations();
@@ -101,11 +102,12 @@ TEST_CASE("the engine schema applies once and is recorded in _engine_migrations"
   CHECK(migrations->table() == store::migrations_table);
   auto status = migrations->status(connection);
   REQUIRE(status.has_value());
-  REQUIRE(status->size() == 4U);
+  REQUIRE(status->size() == 5U);
   CHECK(status->front().description_ == "engine core");
   CHECK((*status)[1].description_ == "evaluation leases");
   CHECK((*status)[2].description_ == "child workflows");
-  CHECK(status->back().description_ == "activity timeouts");
+  CHECK((*status)[3].description_ == "activity timeouts");
+  CHECK(status->back().description_ == "durable timers");
   CHECK(std::ranges::all_of(*status, [](auto const& entry) { return entry.applied_; }));
 }
 
@@ -138,7 +140,15 @@ TEST_CASE("reverting the engine schema removes every engine table", "[store][sch
   auto connection = migrated();
   auto migrations = store::engine_migrations();
   REQUIRE(migrations.has_value());
-  // 0004 first (ADR-0020): the timeout index goes.
+  // 0005 first (ADR-0021): sleep timers and `waiting_timer` go, and a timer is again only an activity's retry.
+  CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{5});
+  CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where sql like '%waiting_timer%'") ==
+        std::vector<std::string>{"0"});
+  CHECK(rows(connection.native_handle(), "select count(*) from pragma_table_info('durable_timers') "
+                                         "where name in ('run_id', 'command_key')") == std::vector<std::string>{"0"});
+  CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where name like 'durable_timers_sleep_%'") ==
+        std::vector<std::string>{"0"});
+  // 0004 next (ADR-0020): the timeout index goes.
   CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{4});
   CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where name = 'activities_timeout_idx'") ==
         std::vector<std::string>{"0"});
@@ -269,9 +279,10 @@ insert into consumer_links (run_id) values ('{1}');
 
   auto migrations = store::engine_migrations();
   REQUIRE(migrations.has_value());
+  REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{5});
   REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{4});
   REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{3});
-  REQUIRE(store::migrate(connection).value() == 2U);
+  REQUIRE(store::migrate(connection).value() == 3U);
 
   CHECK(rows(raw, "select count(*) from workflow_runs") == std::vector<std::string>{"2"});
   CHECK(rows(raw, std::format("select parent_run_id from workflow_runs where id = '{}'", child_id)) ==
@@ -291,4 +302,27 @@ values ('01a2283b-86b0-7000-8000-000000000004', '{}', 1, 'workflow.started', '{}
         std::vector<std::string>{"1"});
   // And a run can now wait on children.
   CHECK(run(raw, std::format("update workflow_runs set status = 'waiting_children' where id = '{}'", run_id)).has_value());
+}
+
+TEST_CASE("reverting durable timers refuses a run still asleep, and keeps rows and references otherwise (ADR-0021)",
+          "[store][schema][timer]") {
+  auto  connection = migrated();
+  auto* raw        = connection.native_handle();
+  seed_run(raw);
+  auto migrations = store::engine_migrations();
+  REQUIRE(migrations.has_value());
+
+  REQUIRE(run(raw, std::format("update workflow_runs set status = 'waiting_timer' where id = '{}'", run_id)).has_value());
+  CHECK_FALSE(migrations->revert(connection).has_value());
+  // Refused as a whole: 0005 is still applied and the run still sleeps.
+  CHECK(rows(raw, "select max(version) from _engine_migrations") == std::vector<std::string>{"5"});
+  CHECK(rows(raw, std::format("select status from workflow_runs where id = '{}'", run_id)) ==
+        std::vector<std::string>{"waiting_timer"});
+
+  REQUIRE(run(raw, std::format("update workflow_runs set status = 'runnable' where id = '{}'", run_id)).has_value());
+  REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{5});
+  REQUIRE(store::migrate(connection).value() == 1U);
+  CHECK(rows(raw, "select count(*) from workflow_runs") == std::vector<std::string>{"1"});
+  CHECK(rows(raw, "select count(*) from pragma_foreign_key_check") == std::vector<std::string>{"0"});
+  CHECK(run(raw, std::format("update workflow_runs set status = 'waiting_timer' where id = '{}'", run_id)).has_value());
 }

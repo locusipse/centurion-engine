@@ -255,6 +255,8 @@ auto status_name(run_status status) noexcept -> std::string_view {
     return "nondeterministic";
   case run_status::waiting_children:
     return "waiting_children";
+  case run_status::waiting_timer:
+    return "waiting_timer";
   }
   std::unreachable();
 }
@@ -266,6 +268,7 @@ auto parse_status(std::string_view value) -> std::expected<run_status, error> {
       std::pair{std::string_view{"running"}, run_status::running},
       std::pair{std::string_view{"waiting_activity"}, run_status::waiting_activity},
       std::pair{std::string_view{"waiting_retry"}, run_status::waiting_retry},
+      std::pair{std::string_view{"waiting_timer"}, run_status::waiting_timer},
       std::pair{std::string_view{"waiting_user"}, run_status::waiting_user},
       std::pair{std::string_view{"paused"}, run_status::paused},
       std::pair{std::string_view{"suspended"}, run_status::suspended},
@@ -306,7 +309,8 @@ auto transition_allowed(run_status from, run_status to) noexcept -> bool {
     return to == run_status::running || to == run_status::paused || to == run_status::cancelled;
   case run_status::running:
     return to == run_status::waiting_activity || to == run_status::waiting_retry || to == run_status::waiting_user ||
-           to == run_status::waiting_children || to == run_status::paused || to == run_status::suspended || is_terminal(to);
+           to == run_status::waiting_children || to == run_status::waiting_timer || to == run_status::paused ||
+           to == run_status::suspended || is_terminal(to);
   case run_status::waiting_children:
     // Its group resolved (runnable), or, closing, its last owned child ended (completed or failed) (ADR-0015).
     return to == run_status::runnable || to == run_status::paused || to == run_status::completed || to == run_status::failed ||
@@ -316,10 +320,11 @@ auto transition_allowed(run_status from, run_status to) noexcept -> bool {
            to == run_status::cancelled;
   case run_status::waiting_retry:
   case run_status::waiting_user:
+  case run_status::waiting_timer:
     return to == run_status::runnable || to == run_status::paused || to == run_status::cancelled;
   case run_status::paused:
     return to == run_status::runnable || to == run_status::waiting_children || to == run_status::waiting_user ||
-           to == run_status::cancelled;
+           to == run_status::waiting_timer || to == run_status::cancelled;
   case run_status::suspended:
     return to == run_status::runnable || to == run_status::failed || to == run_status::cancelled;
   case run_status::completed:

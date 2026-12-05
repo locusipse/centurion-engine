@@ -22,7 +22,7 @@ auto store_error(std::string_view step, std::string_view message) -> error {
 auto pass_report::idle() const noexcept -> bool {
   return evaluations_started_ == 0U && activities_started_ == 0U && evaluations_in_flight_ == 0U && activities_in_flight_ == 0U &&
          children_started_ == 0U && child_groups_resolved_ == 0U && children_cancelled_ == 0U && runs_closed_ == 0U &&
-         activities_timed_out_ == 0U;
+         activities_timed_out_ == 0U && sleeps_fired_ == 0U;
 }
 
 namespace {
@@ -263,6 +263,13 @@ auto scheduler::pass(limits const& bounds) -> std::expected<pass_report, error> 
     return std::unexpected(store_error("fire retry timers", fired.error().message()));
   }
   report.timers_fired_ = *fired;
+
+  // 3a. Sleeps (ADR-0021): wake runs whose durable timer is due.
+  auto slept = p.workflows_->fire_due_sleeps(now, [&p] { return p.identifiers_(); });
+  if (!slept) {
+    return std::unexpected(store_error("fire sleep timers", slept.error().message()));
+  }
+  report.sleeps_fired_ = *slept;
 
   // 3b. Timeouts (ADR-0020): fail what waited past its call's deadline.
   auto timed_out = p.activities_->expire_timed_out(now, [&p] { return p.identifiers_(); });
