@@ -1,6 +1,6 @@
 # ADR 0024 — A proven outcome settles its actual size, marked as an overrun
 
-**Status** · Proposed
+**Status** · Accepted
 
 Amends [ADR-0012](0012-consumer-run-budgets.md).
 

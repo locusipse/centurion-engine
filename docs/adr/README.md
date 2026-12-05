@@ -43,7 +43,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0021](0021-durable-timers.md) | Durable timers | Accepted |
 | [0022](0022-signals.md) | Signals | Accepted |
 | [0023](0023-deduplicated-starts-and-exclusive-keys.md) | Deduplicated starts and exclusive keys | Accepted |
-| [0024](0024-proven-overruns-settle-in-full.md) | A proven outcome settles its actual size, marked as an overrun | Proposed |
+| [0024](0024-proven-overruns-settle-in-full.md) | A proven outcome settles its actual size, marked as an overrun | Accepted |
 
 The first consumer was called herdr-prompter until 2026-12-01 and is now
 [planar-impulsor](https://github.com/locumipsum/planar-impulsor) (binary
