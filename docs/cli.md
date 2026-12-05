@@ -118,6 +118,14 @@ a failed step as `nil, error`, and `workflow.fail(error_json)`
 served. A call's options are frozen with its command; a call without them
 keeps v6's behaviour, where the handler alone decides whether to retry.
 
+`lua-5.5-v8` is v7 plus `workflow.sleep(key, ms)` and
+`workflow.sleep_until(key, epoch_ms)` ([ADR-0021](adr/0021-durable-timers.md)),
+and is always served. A sleep records a durable timer and the run waits as
+`waiting_timer`, holding no worker or lease; a scheduler pass fires it when
+due, and the call returns the recorded fire time in epoch milliseconds.
+`sleep` takes 0 to 30 days. `run list` shows a sleeping run as
+`waiting_timer`, and `--wait` keeps passing until its timer fires.
+
 The engine's own binary registers no activities, so its runs can complete,
 interact, hold and release. A run that schedules an activity waits in
 `waiting_activity` until a process that serves that activity's type and

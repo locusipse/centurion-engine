@@ -408,6 +408,8 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   auto v6_resolver = v5_resolver;
   // `lua-5.5-v7` (ADR-0020) is v6 plus per-call options and failures as values, with the same resolver.
   auto v7_resolver = v5_resolver;
+  // `lua-5.5-v8` (ADR-0021) is v7 plus durable timers, with the same resolver.
+  auto v8_resolver = v5_resolver;
   if (auto registered =
           register_lua(lua::host_api::durable_v5, lua::make_evaluator(lua::host_api::durable_v5, std::move(v5_resolver)), false);
       !registered) {
@@ -420,6 +422,11 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   }
   if (auto registered =
           register_lua(lua::host_api::durable_v7, lua::make_evaluator(lua::host_api::durable_v7, std::move(v7_resolver)), false);
+      !registered) {
+    return std::unexpected(std::move(registered.error()));
+  }
+  if (auto registered =
+          register_lua(lua::host_api::durable_v8, lua::make_evaluator(lua::host_api::durable_v8, std::move(v8_resolver)), false);
       !registered) {
     return std::unexpected(std::move(registered.error()));
   }
