@@ -20,6 +20,7 @@ other code.
 | [shared-daemon](shared-daemon/README.md) | One daemon process serving a consumer's activities, and callers in other processes using `centurion-workflow` as different principals (H3) |
 | [fan-out](fan-out/README.md) | A parent waiting on owned child runs with a concurrency bound, reading their results, then starting a detached run (S6, S7) |
 | [retry-backoff](retry-backoff/README.md) | Per-call retries with backoff, a code that is never retried, and a deadline, on `lua-5.5-v7` (S15) |
+| [paced-steps](paced-steps/README.md) | Steps a durable sleep apart, and a publication time computed from the recorded start, on `lua-5.5-v8` (S10) |
 
 ## Building and running
 
