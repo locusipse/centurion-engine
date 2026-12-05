@@ -127,8 +127,8 @@ daemon Centurion needs, so both consumers drive one design.
 
 | Gap | Shapes | Consumers | Change |
 |---|---|---|---|
-| Per-call retry policy and timeout from Lua | S15 | both | New engine version; ADR |
-| Activity failures as values | S8 | both | New engine version: `workflow.try_activity` or an option, returning `nil, error`; ADR |
+| Per-call retry policy and timeout from Lua | S15 | both | `lua-5.5-v7` options on `workflow.activity`; [ADR-0020](adr/0020-call-options-and-failures-as-values.md) (accepted) |
+| Activity failures as values | S8 | both | `workflow.try_activity` returning `nil, error`, and `workflow.fail`, on `lua-5.5-v7`; [ADR-0020](adr/0020-call-options-and-failures-as-values.md) (accepted) |
 | Configurable child ceiling | S6 | media-vault | `child_ceiling` in the run budget and its profile, with ADR-0012's provenance; the default of 64 is fixed until then. Child workflows themselves (G3) are built: [ADR-0015](adr/0015-child-workflows-and-fan-out.md) |
 | Daemon transport, principals and push | H3, H5, S19 | both | A transport module and a `serve` that speaks it; [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |
 | Remote activity workers | H5 | media-vault | Claim, heartbeat and complete over the transport; [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |

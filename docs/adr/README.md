@@ -39,6 +39,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0017](0017-claim-only-what-a-lane-can-take.md) | A claim takes only what its type's limit has room for | Accepted |
 | [0018](0018-evaluation-leases.md) | Evaluation leases on runs | Accepted |
 | [0019](0019-intent-gates-dispatch.md) | An intent gates dispatch for handlers that declare one | Accepted |
+| [0020](0020-call-options-and-failures-as-values.md) | Retry policy and timeouts per call, and activity failures as values | Accepted |
 
 The first consumer was called herdr-prompter until 2026-12-01 and is now
 [planar-impulsor](https://github.com/rdrsss/planar-impulsor) (binary
