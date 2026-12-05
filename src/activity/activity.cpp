@@ -511,6 +511,25 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
     co_return;
   }
 
+  // ADR-0012 admits only bounded usage. A result, or the worker's one-byte "0" evidence, over the reservation
+  // this attempt was claimed with would be refused by the store, so it is this activity's classified
+  // failure, not a store error that stops the worker.
+  if (const auto& reservation = state->claim_.reservation_;
+      result.status_ == execution_status::succeeded && reservation &&
+      (result.result_json_->size() > reservation->result_bytes_reserved_ || reservation->evidence_bytes_reserved_ < 1U)) {
+    const auto message = std::format("the result is {} bytes; the attempt reserved {}", result.result_json_->size(),
+                                     reservation->result_bytes_reserved_);
+    result             = execution_result{
+        .status_        = execution_status::failed,
+        .result_json_   = std::nullopt,
+        .error_class_   = "result_exceeds_reservation",
+        .error_message_ = message,
+        .error_json_ =
+            std::format(R"json({{"code":"result_exceeds_reservation","message":"{}","retryable":false}})json", message),
+        .retry_after_ = std::nullopt,
+    };
+  }
+
   const auto finished_at = _clock();
   if (result.status_ == execution_status::succeeded) {
     auto completed = _repository->complete(store::complete_activity_request{
