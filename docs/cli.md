@@ -111,6 +111,13 @@ a `fail_fast` group or a closing run leaves live, and writes a closing
 run's outcome once its owned children have ended. `run list` shows a parent
 that waits on its children as `waiting_children`.
 
+`lua-5.5-v7` is v6 plus an options table on `workflow.activity` (`retry`,
+`attempt_timeout_ms`, `timeout_ms`), `workflow.try_activity`, which returns
+a failed step as `nil, error`, and `workflow.fail(error_json)`
+([ADR-0020](adr/0020-call-options-and-failures-as-values.md)). It is always
+served. A call's options are frozen with its command; a call without them
+keeps v6's behaviour, where the handler alone decides whether to retry.
+
 The engine's own binary registers no activities, so its runs can complete,
 interact, hold and release. A run that schedules an activity waits in
 `waiting_activity` until a process that serves that activity's type and
