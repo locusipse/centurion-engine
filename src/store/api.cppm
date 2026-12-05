@@ -858,6 +858,24 @@ export struct schedule_activity_request {
  */
 export [[nodiscard]] auto activity_effect_name(activity_effect effect) noexcept -> std::string_view;
 
+/// A call's retry policy and timeouts, as `lua-5.5-v7` freezes them in `activities.retry_policy_json` (ADR-0020).
+export struct call_policy {
+  std::uint32_t                            max_attempts_;    ///< Attempts in all, 1 to 100.
+  std::chrono::milliseconds                initial_;         ///< The first retry's delay.
+  double                                   backoff_;         ///< The delay's multiplier per attempt, 1 to 10.
+  std::chrono::milliseconds                max_;             ///< The delay's cap.
+  bool                                     jitter_;          ///< Draw each delay uniformly from [d/2, d].
+  std::vector<std::string>                 non_retryable_;   ///< Error codes never retried, sorted.
+  std::optional<std::chrono::milliseconds> attempt_timeout_; ///< One attempt's limit, if any.
+  std::optional<std::chrono::milliseconds> timeout_;         ///< The whole activity's limit, if any.
+};
+
+/// Reads a `schema_version: 2` retry policy document (ADR-0020).
+/// @param retry_policy_json An activity's `retry_policy_json`.
+/// @return The policy, or nothing for any other document: the legacy `{"max_attempts":1}`, under which the
+///         handler alone decides whether to retry, or a document this engine doesn't know.
+export [[nodiscard]] auto parse_call_policy(std::string_view retry_policy_json) -> std::optional<call_policy>;
+
 /** @brief One activity a worker can run: a registered type with the effect class its handler declares. */
 export struct served_activity {
   std::string     activity_type_; /**< Registered activity type. */
