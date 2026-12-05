@@ -1230,20 +1230,28 @@ TEST_CASE("a proven outcome larger than its reservation settles what it actually
   st::activity_repository activities(connection);
   const auto              run_id    = prepare_run(workflows, true);
   const auto              scheduled = schedule_effectful(activities, run_id, st::activity_effect::at_most_once);
-  // Four result bytes reserved against a 15-byte proof.
+  // Four result bytes reserved against a 15-byte proof, or plenty.
+  std::size_t reserved_bytes = 4U;
+  bool        over           = true;
+  SECTION("over the reservation") {
+  }
+  SECTION("within the reservation") {
+    reserved_bytes = 64U;
+    over           = false;
+  }
   auto claimed =
       activities.claim_next(st::claim_activity_request{.worker_id_                  = "spawner",
                                                        .attempt_id_                 = uuid(0x31),
                                                        .now_                        = at(10),
                                                        .lease_expires_at_           = at(100),
-                                                       .result_bytes_reservation_   = 4U,
+                                                       .result_bytes_reservation_   = reserved_bytes,
                                                        .evidence_bytes_reservation_ = 4U,
                                                        .served_ = centurion::engine::store::testing::every_effect("acme.spawn")});
   REQUIRE(claimed.has_value());
   REQUIRE(claimed->has_value());
   REQUIRE((**claimed).reservation_.has_value());
   const auto content = std::string(proven_result);
-  REQUIRE(content.size() > (**claimed).reservation_->result_bytes_reserved_);
+  REQUIRE((content.size() > (**claimed).reservation_->result_bytes_reserved_) == over);
 
   deterministic_ids       record_ids(0xa00);
   ext::evidence_publisher publisher(activities, act::activity_context{.claim_ = **claimed, .cancellation_ = std::stop_token{}},
@@ -1268,6 +1276,7 @@ TEST_CASE("a proven outcome larger than its reservation settles what it actually
   REQUIRE(reservation.has_value());
   REQUIRE(reservation->has_value());
   CHECK((**reservation).status_ == "settled");
+  CHECK((**reservation).overran_ == over);
   auto budget = activities.resource_budget(run_id);
   REQUIRE(budget.has_value());
   REQUIRE(budget->has_value());
