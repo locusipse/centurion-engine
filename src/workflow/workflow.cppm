@@ -39,6 +39,7 @@ export enum class evaluation_status {
   waiting_interaction, /**< Reproduce one pending durable interaction wait. */
   start_children,      /**< Atomically record one new child group and wait on it (ADR-0015). */
   start_detached,      /**< Atomically start one detached run and evaluate again (ADR-0015). */
+  sleep,               /**< Atomically record one durable timer and wait for it to fire (ADR-0021). */
 };
 
 /** @brief New durable activity command emitted by deterministic workflow evaluation. */
@@ -78,6 +79,21 @@ export struct detached_start_command {
   std::string workflow_ref_; /**< The workflow as named. */
   std::string input_json_;   /**< The new run's input JSON. */
   std::string input_sha256_; /**< Lowercase SHA-256 of the input. */
+};
+
+/** @brief A durable timer emitted by deterministic evaluation: new, or replayed against its record (ADR-0021). */
+export struct timer_command {
+  std::string       command_key_;  /**< Stable replay identity within the run. */
+  store::timer_kind kind_;         /**< A duration, or an absolute time. */
+  std::int64_t      requested_ms_; /**< The duration in milliseconds, or the absolute time in epoch milliseconds. */
+};
+
+/** @brief A durable timer already recorded for the run, from its `timer.scheduled` and `timer.fired` events (ADR-0021). */
+export struct recorded_timer {
+  std::string                 command_key_;  /**< The command's key. */
+  store::timer_kind           kind_;         /**< How its time was asked for. */
+  std::int64_t                requested_ms_; /**< The duration or absolute time asked for. */
+  std::optional<std::int64_t> fired_at_;     /**< When it fired, in epoch milliseconds; none while pending. */
 };
 
 /** @brief A child group already recorded for the run, with what its outcome includes (ADR-0015). */
@@ -205,6 +221,7 @@ export enum class command_kind {
   interaction, /**< Durable operator interaction command. */
   children,    /**< Child group (ADR-0015). */
   detached,    /**< Detached start (ADR-0015). */
+  timer,       /**< Durable timer (ADR-0021). */
 };
 
 /** @brief Replay-consumed durable command identity in source order. */
@@ -229,6 +246,8 @@ export struct evaluation_result {
   std::optional<child_group_command>    children_{};              /**< New child group when requested. */
   std::vector<detached_start_command>   replayed_starts_{};       /**< Detached starts consumed from history, in order. */
   std::optional<detached_start_command> detached_start_{};        /**< New detached start when requested. */
+  std::vector<timer_command>            replayed_timers_{};       /**< Timers consumed from history, in order (ADR-0021). */
+  std::optional<timer_command>          timer_{};                 /**< New timer when requested. */
 };
 
 /** @brief Frozen durable input supplied to a workflow evaluator. */
@@ -242,6 +261,7 @@ export struct evaluation_context {
   std::vector<liveness_decision>       liveness_journal_{}; /**< Hold decisions already committed to history, in order. */
   std::vector<recorded_child_group>    child_groups_{};     /**< Child groups recorded in history, in order. */
   std::vector<recorded_detached_start> detached_starts_{};  /**< Detached starts recorded in history, in order. */
+  std::vector<recorded_timer>          timers_{};           /**< Durable timers recorded in history, in order (ADR-0021). */
 };
 
 /** @brief Coroutine handler for one compatible workflow engine version. */
