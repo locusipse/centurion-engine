@@ -281,7 +281,7 @@ erDiagram
 | `activity_contracts` | The frozen contract an extension activity was registered with | Immutable; an activity pinned to a contract must agree with its effect class |
 | `activity_effect_records` | Evidence of external effects: the intent before an effect, checkpoints while it runs, and evidence of what happened (Centurion ADR-0045/0046) | One record per `(attempt_id, operation_key)`; repeating identical content is idempotent; changed content is refused |
 | `durable_timers` | Timers that survive restarts: an activity's retry, or a run's `workflow.sleep` ([ADR-0021](adr/0021-durable-timers.md)) | A retry timer names its activity, at most one pending per activity; a sleep names its run and command key, unique in the run |
-| `activity_attempt_resource_reservations` | The bytes an attempt reserved against its root's budget, and how they settled | Settled exactly once; an attempt whose usage is unknown stays `uncertain` until reconciled |
+| `activity_attempt_resource_reservations` | The bytes an attempt reserved against its root's budget, and how they settled | Settled exactly once; a completion whose result or evidence exceeds the reservation is refused, and the worker fails the activity with `result_exceeds_reservation`; an attempt whose usage is unknown stays `uncertain` until reconciled |
 
 ## Requests, ownership, control and interactions
 

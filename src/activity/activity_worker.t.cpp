@@ -54,6 +54,49 @@ TEST_CASE("worker default completion evidence fits a one-byte frozen budget", "[
   CHECK((**budget).evidence_bytes_used_ == 1U);
 }
 
+TEST_CASE("a handler result larger than its reservation fails the activity instead of the worker", "[activity][worker][budget]") {
+  // The store refuses a completion over its bounded reservation (ADR-0012). The worker turns that into a
+  // classified failure of this activity, settled like any failure, rather than a store error that stops it.
+  worker_workspace                              workspace;
+  auto                                          connection = open_database(workspace.database_path());
+  centurion::engine::store::workflow_repository workflows(connection);
+  centurion::engine::store::activity_repository activities(connection);
+  auto                                          run = prepare_running_workflow(
+      workflows, "019b0000-0000-7000-8000-0000000000e0", 0xe1U, true,
+      R"json({"activity_concurrency":1,"attempt_ceiling":16,"evidence_bytes":1,"input_bytes":1048576,"result_bytes":1,"run_deadline_ms":1800000})json",
+      R"json({"fingerprint":"06affa5ba27d0fcc2a7b6380d2b952b7105dd5d503c1062da989a0ca49981b8d","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{"activity_concurrency":"defaults","attempt_ceiling":"defaults","evidence_bytes":"defaults","force_stop_grace":"defaults","graceful_shutdown":"defaults","idle_grace":"defaults","input_bytes":"defaults","result_bytes":"defaults","run_deadline":"defaults","startup_timeout":"defaults","token_limit":"defaults"},"startup_timeout_ms":30000,"version":1})json");
+  auto scheduled = schedule_activity(activities, run, "019b0000-0000-7000-8000-0000000000e1", "oversized-result",
+                                     centurion::engine::store::activity_effect::pure, "019b0000-0000-7000-8000-0000000000e6");
+  centurion::engine::activity::activity_registry registry;
+  register_fake(registry, "oversized-result", centurion::engine::store::activity_effect::pure, std::chrono::milliseconds(0),
+                centurion::engine::activity::execution_result{
+                    .status_        = centurion::engine::activity::execution_status::succeeded,
+                    .result_json_   = "12345",
+                    .error_class_   = {},
+                    .error_message_ = {},
+                    .error_json_    = std::nullopt,
+                    .retry_after_   = std::nullopt,
+                });
+  centurion::engine::async::manual_executor executor;
+  deterministic_ids                         ids(0xe7U);
+  auto                                      worker = make_worker(activities, registry, executor, ids);
+  centurion::engine::async::task_scope      scope(executor);
+
+  REQUIRE(worker.dispatch_one(scope).value());
+  REQUIRE(executor.run_until_idle() > 0U);
+  CHECK(scope.join().failures_.empty());
+  auto failed = activities.find(scheduled.id_);
+  REQUIRE(failed.has_value());
+  REQUIRE(failed->has_value());
+  CHECK((**failed).status_ == centurion::engine::store::activity_status::failed);
+  CHECK((**failed).error_json_.value_or("").contains("result_exceeds_reservation"));
+  auto budget = activities.resource_budget(run.root_run_id_);
+  REQUIRE(budget.has_value());
+  REQUIRE(budget->has_value());
+  CHECK((**budget).result_bytes_used_ == 0U);
+  CHECK((**budget).settled_attempts_ == 1U);
+}
+
 } // namespace
 
 TEST_CASE("worker heartbeats a delayed fake activity and commits success", "[activity][worker][heartbeat][success]") {
