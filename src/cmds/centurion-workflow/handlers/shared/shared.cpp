@@ -38,6 +38,8 @@ auto status_name(store::run_status status) -> std::string_view {
     return "waiting_children";
   case store::run_status::waiting_timer:
     return "waiting_timer";
+  case store::run_status::waiting_signal:
+    return "waiting_signal";
   }
   return "unknown";
 }

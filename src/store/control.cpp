@@ -107,7 +107,7 @@ ORDER BY sequence DESC LIMIT 1
   if (request.operation_ == run_control_operation::resume &&
       (root.status_ == run_status::runnable || root.status_ == run_status::waiting_activity ||
        root.status_ == run_status::waiting_children || root.status_ == run_status::waiting_user ||
-       root.status_ == run_status::waiting_timer) &&
+       root.status_ == run_status::waiting_timer || root.status_ == run_status::waiting_signal) &&
       !root.control_intent_) {
     statement latest;
     if (auto prepared = latest.prepare(connection, R"sql(
@@ -160,7 +160,8 @@ FROM workflow_events WHERE run_id = ?1 ORDER BY sequence DESC LIMIT 1
   if (!achieved_state && request.operation_ == run_control_operation::pause) {
     constexpr std::array allowed{run_status::pending,          run_status::runnable,         run_status::running,
                                  run_status::waiting_activity, run_status::waiting_retry,    run_status::waiting_user,
-                                 run_status::suspended,        run_status::waiting_children, run_status::waiting_timer};
+                                 run_status::suspended,        run_status::waiting_children, run_status::waiting_timer,
+                                 run_status::waiting_signal};
     if (!std::ranges::contains(allowed, root.status_) || root.control_intent_)
       return finish_failure(error_code::invalid_state, "workflow run cannot accept pause intent");
     std::set<std::string> blocked;
@@ -243,6 +244,9 @@ EXISTS (
 ),
 EXISTS (
   SELECT 1 FROM durable_timers WHERE run_id = ?1 AND timer_type = 'workflow_sleep' AND status = 'pending'
+),
+EXISTS (
+  SELECT 1 FROM workflow_signal_waits WHERE run_id = ?1 AND status = 'open'
 )
 )sql");
           !prepared)
@@ -255,6 +259,7 @@ EXISTS (
                                   : sqlite3_column_int(outstanding.get(), 0) != 0 ? run_status::waiting_activity
                                   : sqlite3_column_int(outstanding.get(), 2) != 0 ? run_status::waiting_user
                                   : sqlite3_column_int(outstanding.get(), 3) != 0 ? run_status::waiting_timer
+                                  : sqlite3_column_int(outstanding.get(), 4) != 0 ? run_status::waiting_signal
                                                                                   : run_status::runnable;
       statement  update;
       if (auto prepared = update.prepare(connection, R"sql(
@@ -390,6 +395,19 @@ WHERE id = ?3 AND status NOT IN ('completed', 'failed', 'cancelled', 'abandoned'
         if (auto inserted = append(run, "activity.cancelled", activity_id, activity_id); !inserted)
           return std::unexpected(std::move(inserted.error()));
       }
+
+      // ADR-0022: a cancelled run's receive is closed; its inbox stays as a record.
+      statement waits;
+      if (auto prepared = waits.prepare(connection, R"sql(
+UPDATE workflow_signal_waits SET status = 'cancelled', settled_at = ?2 WHERE run_id = ?1 AND status = 'open'
+)sql");
+          !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      if (auto bound = bind_text(connection, waits.get(), 1, run.id_, "bind cancelled wait run"); !bound)
+        return std::unexpected(std::move(bound.error()));
+      if (sqlite3_bind_int64(waits.get(), 2, to_milliseconds(request.requested_at_)) != SQLITE_OK ||
+          sqlite3_step(waits.get()) != SQLITE_DONE)
+        return std::unexpected(sqlite_error(connection, "close a cancelled run's receive"));
 
       // ADR-0021: a cancelled run's sleeps never fire.
       statement sleeps;
