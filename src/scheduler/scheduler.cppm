@@ -67,6 +67,7 @@ export struct pass_report {
   std::size_t                     leases_recovered_{};      ///< Expired leases returned to pending or parked.
   std::size_t                     evaluations_recovered_{}; ///< Runs handed back because their evaluation lease expired.
   std::size_t                     timers_fired_{};          ///< Retry timers fired.
+  std::size_t                     activities_timed_out_{};  ///< Pending or retrying activities past their timeout (ADR-0020).
   std::size_t                     admitted_{};              ///< Pending runs admitted as runnable.
   std::size_t                     children_started_{};      ///< Owned child runs started or refused (ADR-0015).
   std::size_t                     child_groups_resolved_{}; ///< Child groups resolved, their parents woken.

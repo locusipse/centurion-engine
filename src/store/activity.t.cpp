@@ -1075,8 +1075,8 @@ TEST_CASE("the next deadline follows leases and live retry timers", "[store][act
               .schedule(schedule_request(run, "019a0000-0000-7000-8000-000000000120", "019a0000-0000-7000-8000-000000000121",
                                          "deadline", centurion::engine::store::activity_effect::idempotent, '9', 10))
               .has_value());
-  // A pending activity is claimable now; it is work, not a deadline.
-  CHECK(activities.next_deadline().value() == std::nullopt);
+  // A pending activity is claimable now, which is work, not a deadline; its timeout is one (ADR-0020).
+  CHECK(activities.next_deadline().value() == std::optional{activity_time(1'010)});
 
   auto claimed = activities.claim_next(claim_request("019a0000-0000-7000-8000-000000000122", "worker-deadline", 20, 60));
   REQUIRE(claimed.has_value());
@@ -1243,4 +1243,42 @@ TEST_CASE("a claim waits for a free slot of a type with a limit, per worker (ADR
   REQUIRE(third.has_value());
   CHECK(third->activity_.id_ == scheduled[2]);
   CHECK(third->attempt_.ordinal_ == 1U);
+}
+
+TEST_CASE("a pending activity past its timeout fails, and its run becomes runnable (ADR-0020)", "[store][activity][timeout]") {
+  centurion::engine::store::testing::memory_database workspace("timeout");
+  auto                                               connection = open_activity_database(workspace.database_path());
+  migrate_activity_database(connection);
+  centurion::engine::store::workflow_repository workflows(connection);
+  centurion::engine::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  auto run = create_running_run(workflows, "019a0000-0000-7000-8000-000000000310", "019a0000-0000-7000-8000-000000000311",
+                                "019a0000-0000-7000-8000-000000000312", "019a0000-0000-7000-8000-000000000313",
+                                "019a0000-0000-7000-8000-000000000390");
+  REQUIRE(activities
+              .schedule(schedule_request(run, "019a0000-0000-7000-8000-000000000320", "019a0000-0000-7000-8000-000000000321",
+                                         "late", centurion::engine::store::activity_effect::idempotent, '7', 10))
+              .has_value());
+  auto       next_id = 0;
+  auto const ids     = [&next_id] { return std::format("019a0000-0000-7000-8000-0000000003{:02x}", 0x40 + next_id++); };
+
+  // Its timeout is 1,010: nothing before it.
+  REQUIRE(activities.expire_timed_out(activity_time(1'009), ids).value() == 0U);
+  REQUIRE(activities.expire_timed_out(activity_time(1'010), ids).value() == 1U);
+  auto const expired = activities.find("019a0000-0000-7000-8000-000000000320");
+  REQUIRE(expired.has_value());
+  REQUIRE(expired->has_value());
+  CHECK((**expired).status_ == centurion::engine::store::activity_status::failed);
+  CHECK((**expired).error_json_.value_or("").contains(R"("code":"activity_timed_out")"));
+  auto const latest = workflows.run(run.id_);
+  REQUIRE(latest.has_value());
+  REQUIRE(latest->has_value());
+  CHECK((**latest).status_ == centurion::engine::store::run_status::runnable);
+  auto const history = workflows.events(run.id_);
+  REQUIRE(history.has_value());
+  CHECK(history->back().event_type_ == "activity.failed");
+  CHECK(history->back().activity_id_ == std::optional<std::string>{"019a0000-0000-7000-8000-000000000320"});
+  // Nothing is left to expire, and no deadline is left behind.
+  CHECK(activities.expire_timed_out(activity_time(5'000), ids).value() == 0U);
+  CHECK(activities.next_deadline().value() == std::nullopt);
 }

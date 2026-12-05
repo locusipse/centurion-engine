@@ -33,6 +33,20 @@ public:
     auto        fail     = 0;
     if (at != std::string_view::npos)
       std::from_chars(input.data() + at + 7, input.data() + input.size(), fail);
+    // `{"slow":N}`: the first N attempts wait, until stopped, longer than any test's timeout; what they return is late.
+    auto const slow_at = input.find("\"slow\":");
+    auto       slow    = 0;
+    if (slow_at != std::string_view::npos)
+      std::from_chars(input.data() + slow_at + 7, input.data() + input.size(), slow);
+    if (std::cmp_less_equal(activity.attempt_count_, slow)) {
+      co_await centurion::engine::async::sleep_for(std::chrono::seconds{30}, context.cancellation_);
+      co_return act::execution_result{.status_        = act::execution_status::succeeded,
+                                      .result_json_   = R"({"late":true})",
+                                      .error_class_   = {},
+                                      .error_message_ = {},
+                                      .error_json_    = std::nullopt,
+                                      .retry_after_   = std::nullopt};
+    }
     if (std::cmp_less_equal(activity.attempt_count_, fail)) {
       auto const code = input.contains("gone") ? "gone" : "busy";
       co_return act::execution_result{.status_        = act::execution_status::failed,
@@ -126,4 +140,25 @@ return workflow.complete(json.encode({ code = json.decode(err).code })))lua");
   auto const legacy = run(R"lua(return workflow.complete(workflow.activity("fetch", "test.flaky@1", '{"fail":1}')))lua");
   CHECK(legacy.run_.status_ == st::run_status::failed);
   CHECK(legacy.calls_ == 1);
+}
+
+TEST_CASE("an attempt that outlives its attempt timeout is stopped, and the call retries it (ADR-0020)",
+          "[runtime][retry][timeout]") {
+  auto const done = run(R"lua(
+return workflow.complete(workflow.activity("fetch", "test.flaky@1", '{"slow":1}',
+  { attempt_timeout_ms = 1000, retry = { max_attempts = 2, initial_ms = 10 } })))lua");
+  CHECK(done.run_.status_ == st::run_status::completed);
+  CHECK(done.run_.result_json_ == R"({"attempt":2})");
+  CHECK(done.calls_ == 2);
+}
+
+TEST_CASE("a running activity past its call's timeout fails for good, whatever attempts are left (ADR-0020)",
+          "[runtime][retry][timeout]") {
+  auto const timed_out = run(R"lua(
+local body, err = workflow.try_activity("fetch", "test.flaky@1", '{"slow":9}',
+  { timeout_ms = 1000, retry = { max_attempts = 5, initial_ms = 10 } })
+return workflow.complete(json.encode({ code = json.decode(err).code })))lua");
+  CHECK(timed_out.run_.status_ == st::run_status::completed);
+  CHECK(timed_out.run_.result_json_ == R"({"code":"activity_timed_out"})");
+  CHECK(timed_out.calls_ == 1);
 }

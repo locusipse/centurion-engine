@@ -245,6 +245,12 @@ struct activity_worker::execution_state {
   std::stop_source                     heartbeat_stop_;
   std::stop_source                     control_stop_;
   std::shared_ptr<std::atomic_size_t>  active_;
+  // ADR-0020: when this attempt times out, whether that ends the activity (its `timeout_at`) rather than only the
+  // attempt (`attempt_timeout_ms`), the handler's own stop, and which of the handler and the timeout settled it.
+  std::optional<store::timestamp>   deadline_{};
+  bool                              deadline_ends_activity_{};
+  std::stop_source                  attempt_stop_{};
+  std::shared_ptr<std::atomic_bool> settled_{std::make_shared<std::atomic_bool>(false)};
 };
 /// @endcond
 
@@ -371,15 +377,28 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
                                     policy->max_attempts_, refusal_message);
     }
   }
+  // ADR-0020: the attempt's deadline, the earlier of its call's attempt timeout and the activity's own.
+  std::optional<store::timestamp> deadline;
+  bool                            ends_activity = false;
+  if (registration) {
+    if (auto policy = store::parse_call_policy((**claimed).activity_.retry_policy_json_); policy && policy->attempt_timeout_)
+      deadline = _clock() + *policy->attempt_timeout_;
+    if (auto const& until = (**claimed).activity_.timeout_at_; until && (!deadline || *until <= *deadline)) {
+      deadline      = *until;
+      ends_activity = true;
+    }
+  }
   auto state = std::make_shared<execution_state>(execution_state{
-      .claim_           = std::move(**claimed),
-      .registration_    = std::move(registration),
-      .refusal_class_   = std::move(refusal_class),
-      .refusal_message_ = std::move(refusal_message),
-      .refusal_json_    = std::move(refusal_json),
-      .heartbeat_stop_  = {},
-      .control_stop_    = {},
-      .active_          = _runtime->active_,
+      .claim_                  = std::move(**claimed),
+      .registration_           = std::move(registration),
+      .refusal_class_          = std::move(refusal_class),
+      .refusal_message_        = std::move(refusal_message),
+      .refusal_json_           = std::move(refusal_json),
+      .heartbeat_stop_         = {},
+      .control_stop_           = {},
+      .active_                 = _runtime->active_,
+      .deadline_               = deadline,
+      .deadline_ends_activity_ = ends_activity,
   });
   {
     std::scoped_lock lock(_runtime->mutex_);
@@ -418,6 +437,7 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
   });
   const auto           cancellation = co_await async::current_stop_token();
   std::stop_callback   linked_stop(cancellation, [state] { state->control_stop_.request_stop(); });
+  std::stop_callback   attempt_stop(state->control_stop_.get_token(), [state] { state->attempt_stop_.request_stop(); });
   execution_result     result;
   if (!state->registration_) {
     result = state->refusal_class_.empty()
@@ -449,7 +469,7 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
     }
     try {
       result = co_await state->registration_->handler_(
-          activity_context{.claim_ = state->claim_, .cancellation_ = state->control_stop_.get_token()});
+          activity_context{.claim_ = state->claim_, .cancellation_ = state->attempt_stop_.get_token()});
       result = validate_result(std::move(result));
     } catch (const std::exception& failure) {
       result = internal_failure("handler_exception", failure.what());
@@ -458,6 +478,12 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
     }
   }
 
+  // ADR-0020: the attempt timed out while the handler ran, and the timeout recorded it. Keep what the handler knew.
+  if (state->settled_->exchange(true)) {
+    if (state->registration_)
+      document_late_outcome(*_repository, state->claim_, result, _identifiers(), _clock());
+    co_return;
+  }
   if (cancellation.stop_requested() || state->control_stop_.stop_requested()) {
     // The worker is losing the right to commit this result, but it may hold the only knowledge of
     // an effect that really ran. Record that before unwinding so an uncertain surviving effect
@@ -512,7 +538,12 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
   // hide a surviving effect, so the classified failure is kept and the activity is parked instead.
   const auto knowledge =
       state->registration_ ? read_attempt_effects(*_repository, state->claim_.attempt_.id_) : attempt_effect_knowledge{};
-  const auto unresolved = knowledge.admitted_effect_ && !knowledge.proven_outcome_;
+  record_failure(*state, result, knowledge.admitted_effect_ && !knowledge.proven_outcome_, finished_at);
+}
+
+auto activity_worker::record_failure(execution_state& execution, const execution_result& result, bool unresolved,
+                                     store::timestamp finished_at) -> void {
+  auto* const state = std::addressof(execution);
   // ADR-0046: an unadmitted outcome parks the activity only where repeating the effect is unsafe.
   // `pure` and `idempotent` carry a frozen contract that repetition is safe, and `recover_expired`
   // already hands an expired attempt of those classes straight back to a worker on this same durable
@@ -542,9 +573,32 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
   });
   if (!failed) {
     if (expected_control_fence(*_repository, state->claim_, failed.error()))
-      co_return;
+      return;
     throw store_failure("fail activity", failed.error());
   }
+}
+
+auto activity_worker::time_out(const std::shared_ptr<execution_state>& state) -> void {
+  if (state->settled_->exchange(true))
+    return; // the handler finished first
+  state->attempt_stop_.request_stop();
+  const auto whole  = state->deadline_ends_activity_;
+  const auto code   = whole ? std::string_view{"activity_timed_out"} : std::string_view{"attempt_timed_out"};
+  auto       result = execution_result{
+      .status_        = execution_status::failed,
+      .result_json_   = std::nullopt,
+      .error_class_   = std::string{code},
+      .error_message_ = whole ? "the activity's timeout passed" : "the attempt's timeout passed",
+      .error_json_ =
+          std::format(R"json({{"code":"{}","message":"{}","retryable":{}}})json", code,
+                      whole ? "the activity's timeout passed" : "the attempt's timeout passed", whole ? "false" : "true"),
+      .retry_after_ = std::nullopt,
+  };
+  // The handler was interrupted, so what it did is unknown: an effect that isn't safe to repeat is left for
+  // reconciliation, as the store decides for any unresolved failure.
+  const auto effect = state->claim_.activity_.effect_;
+  record_failure(*state, result, effect != store::activity_effect::pure && effect != store::activity_effect::idempotent,
+                 _clock());
 }
 
 auto retry_delay(const store::activity& activity, const execution_result& result) -> std::optional<std::chrono::milliseconds> {
@@ -602,8 +656,21 @@ auto activity_worker::heartbeat(std::shared_ptr<execution_state> state) -> async
   const auto         parent_token = co_await async::current_stop_token();
   std::stop_callback linked_stop(parent_token, [&state] { state->heartbeat_stop_.request_stop(); });
   while (true) {
-    const auto wait = co_await async::sleep_for(_configuration.heartbeat_interval_, state->heartbeat_stop_.get_token());
+    auto interval = _configuration.heartbeat_interval_;
+    if (state->deadline_) {
+      const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(*state->deadline_ - _clock());
+      if (left <= std::chrono::milliseconds::zero()) {
+        time_out(state);
+        co_return;
+      }
+      interval = std::min(interval, left);
+    }
+    const auto wait = co_await async::sleep_for(interval, state->heartbeat_stop_.get_token());
     if (wait == async::wait_status::cancelled) {
+      co_return;
+    }
+    if (state->deadline_ && _clock() >= *state->deadline_) {
+      time_out(state);
       co_return;
     }
     const auto now     = _clock();

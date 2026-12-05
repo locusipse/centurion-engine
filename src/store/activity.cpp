@@ -185,7 +185,7 @@ WHERE run_id = ?1 AND command_key = ?2
         existing->reconciliation_policy_json_ != request.reconciliation_policy_json_ ||
         existing->late_result_policy_json_ != request.late_result_policy_json_ ||
         existing->input_sha256_ != request.input_sha256_ || existing->retry_policy_json_ != request.retry_policy_json_ ||
-        existing->timeout_at_ != request.timeout_at_) {
+        (request.timeout_at_ && existing->timeout_at_ != request.timeout_at_)) {
       return std::unexpected(error(error_code::conflict, "activity command replay does not match durable intent"));
     }
     return std::move(*existing);
@@ -254,7 +254,13 @@ INSERT INTO activities (
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
   }
-  if (auto bound = bind_optional_timestamp(connection, value, 12, request.timeout_at_, "bind activity timeout"); !bound) {
+  // ADR-0020: a call's `timeout_ms` becomes the activity's deadline, counted from when it is scheduled.
+  auto timeout_at = request.timeout_at_;
+  if (!timeout_at) {
+    if (auto policy = parse_call_policy(request.retry_policy_json_); policy && policy->timeout_)
+      timeout_at = request.created_at_ + *policy->timeout_;
+  }
+  if (auto bound = bind_optional_timestamp(connection, value, 12, timeout_at, "bind activity timeout"); !bound) {
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
   }
@@ -2189,6 +2195,135 @@ WHERE id = ?1 AND status = 'waiting_retry' AND next_attempt_at = ?2
   return due.size();
 }
 
+auto activity_repository::expire_timed_out(timestamp now, const std::function<std::string()>& new_event_id)
+    -> std::expected<std::size_t, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot expire activities in a closed database"));
+  auto* connection = _database->native_handle();
+  if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin activity timeout scan"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  // The run filter is fire_due_timers' own: a paused or cancelling run's activities wait for its control to settle.
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT activities.id, activities.run_id, activities.command_key, workflow_runs.last_event_sequence
+FROM activities
+INNER JOIN workflow_runs ON workflow_runs.id = activities.run_id
+WHERE activities.status IN ('pending', 'waiting_retry') AND activities.timeout_at IS NOT NULL
+  AND activities.timeout_at <= ?1
+  AND workflow_runs.status = 'waiting_activity'
+  AND workflow_runs.control_intent IS NULL
+  AND workflow_runs.cancellation_generation = activities.cancellation_generation
+ORDER BY activities.timeout_at, activities.id
+)sql");
+      !prepared) {
+    rollback(connection);
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (sqlite3_bind_int64(query.get(), 1, to_milliseconds(now)) != SQLITE_OK) {
+    rollback(connection);
+    return std::unexpected(sqlite_error(connection, "bind activity timeout scan time"));
+  }
+  struct expired {
+    std::string  id_;
+    std::string  run_id_;
+    std::string  command_key_;
+    std::int64_t sequence_;
+  };
+  std::vector<expired> due;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE)
+      break;
+    if (step != SQLITE_ROW) {
+      auto failure = sqlite_error(connection, "read timed-out activities");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+    auto id      = required_text(query.get(), 0, "activities.id");
+    auto run_id  = required_text(query.get(), 1, "activities.run_id");
+    auto command = required_text(query.get(), 2, "activities.command_key");
+    if (!id || !run_id || !command) {
+      rollback(connection);
+      return std::unexpected(error(error_code::sqlite, "timed-out activity row is malformed"));
+    }
+    due.push_back({std::move(*id), std::move(*run_id), std::move(*command), sqlite3_column_int64(query.get(), 3)});
+  }
+
+  constexpr std::string_view error_json =
+      R"json({"code":"activity_timed_out","message":"the activity's timeout passed","retryable":false})json";
+  std::vector<std::pair<std::string, std::uint64_t>> notified;
+  for (auto const& activity : due) {
+    for (auto const* sql :
+         {R"sql(UPDATE durable_timers SET status = 'cancelled' WHERE activity_id = ?1 AND status = 'pending')sql",
+          R"sql(UPDATE activities SET status = 'failed', error_json = ?2, next_attempt_at = NULL, completed_at = ?3
+WHERE id = ?1 AND status IN ('pending', 'waiting_retry'))sql",
+          R"sql(UPDATE workflow_runs SET status = 'runnable', updated_at = ?3
+WHERE id = (SELECT run_id FROM activities WHERE id = ?1) AND status = 'waiting_activity' AND control_intent IS NULL)sql"}) {
+      statement update;
+      if (auto prepared = update.prepare(connection, sql); !prepared) {
+        rollback(connection);
+        return std::unexpected(std::move(prepared.error()));
+      }
+      const auto parameters = sqlite3_bind_parameter_count(update.get());
+      if (auto bound = bind_text(connection, update.get(), 1, activity.id_, "bind timed-out activity"); !bound) {
+        rollback(connection);
+        return std::unexpected(std::move(bound.error()));
+      }
+      if (parameters >= 2) {
+        if (auto bound = bind_text(connection, update.get(), 2, error_json, "bind timeout error"); !bound) {
+          rollback(connection);
+          return std::unexpected(std::move(bound.error()));
+        }
+      }
+      if (parameters >= 3 && sqlite3_bind_int64(update.get(), 3, to_milliseconds(now)) != SQLITE_OK) {
+        rollback(connection);
+        return std::unexpected(sqlite_error(connection, "bind timeout time"));
+      }
+      if (sqlite3_step(update.get()) != SQLITE_DONE) {
+        auto failure = sqlite_error(connection, "expire a timed-out activity");
+        rollback(connection);
+        return std::unexpected(std::move(failure));
+      }
+      if (parameters >= 2 && sqlite3_changes(connection) != 1) {
+        rollback(connection);
+        return std::unexpected(error(error_code::conflict, "activity changed while it timed out"));
+      }
+    }
+    auto event = workflow_event{
+        .id_                 = new_event_id(),
+        .run_id_             = activity.run_id_,
+        .sequence_           = static_cast<std::uint64_t>(activity.sequence_) + 1U,
+        .event_type_         = "activity.failed",
+        .command_key_        = activity.command_key_,
+        .activity_id_        = activity.id_,
+        .interaction_id_     = std::nullopt,
+        .causation_event_id_ = std::nullopt,
+        .correlation_id_     = activity.run_id_,
+        .payload_json_ = std::format(R"json({{"schema_version":1,"activity_id":"{}","error":{}}})json", activity.id_, error_json),
+        .created_at_   = now,
+    };
+    if (auto inserted = insert_event(connection, event); !inserted) {
+      auto failure = std::move(inserted.error());
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+    notified.emplace_back(activity.run_id_, event.sequence_);
+  }
+  if (auto committed = execute_sql(connection, "COMMIT", "commit activity timeouts"); !committed) {
+    rollback(connection);
+    return std::unexpected(std::move(committed.error()));
+  }
+  event_hook snap;
+  {
+    std::scoped_lock lock(_hook_mutex);
+    snap = _hook;
+  }
+  if (snap)
+    for (auto const& [run_id, sequence] : notified)
+      snap(run_id, sequence);
+  return due.size();
+}
+
 auto activity_repository::resource_budget(std::string_view root_run_id) const
     -> std::expected<std::optional<run_resource_budget>, error> {
   if (!_database->is_open())
@@ -2752,6 +2887,14 @@ SELECT min(deadline) FROM (
   SELECT min(lease_expires_at) AS deadline
   FROM activities
   WHERE status = 'running'
+  UNION ALL
+  SELECT min(activities.timeout_at) AS deadline
+  FROM activities
+  INNER JOIN workflow_runs ON workflow_runs.id = activities.run_id
+  WHERE activities.status IN ('pending', 'waiting_retry') AND activities.timeout_at IS NOT NULL
+    AND workflow_runs.status = 'waiting_activity'
+    AND workflow_runs.control_intent IS NULL
+    AND workflow_runs.cancellation_generation = activities.cancellation_generation
 )
 )sql");
       !prepared) {
