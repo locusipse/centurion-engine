@@ -2,6 +2,8 @@
 /// @brief Implements the pass, run-control reconciliation and the continuous loop.
 module centurion.engine.scheduler;
 
+import centurion.engine.crypto;
+import centurion.engine.log;
 import std;
 
 namespace centurion::engine::scheduler {
@@ -18,8 +20,105 @@ auto store_error(std::string_view step, std::string_view message) -> error {
 } // namespace
 
 auto pass_report::idle() const noexcept -> bool {
-  return evaluations_started_ == 0U && activities_started_ == 0U && evaluations_in_flight_ == 0U && activities_in_flight_ == 0U;
+  return evaluations_started_ == 0U && activities_started_ == 0U && evaluations_in_flight_ == 0U && activities_in_flight_ == 0U &&
+         children_started_ == 0U && child_groups_resolved_ == 0U && children_cancelled_ == 0U && runs_closed_ == 0U;
 }
+
+namespace {
+
+// ADR-0015's step between admission and dispatch. Every part is driven by durable state, so a crash between parts
+// is picked up by the next pass: groups still open, children left live by a resolution, runs still closing.
+auto advance_children(parts const& p, pass_report& report) -> std::expected<void, std::string> {
+  auto groups = p.workflows_->open_child_groups();
+  if (!groups)
+    return std::unexpected(std::string(groups.error().message()));
+  // Resolves a group whose condition holds. A conflict means the parent moved (a control): the next pass looks again.
+  auto const resolve = [&](store::child_group const& group) -> std::expected<bool, std::string> {
+    auto resolved = p.workflows_->resolve_child_group(group.parent_run_id_, group.command_key_, p.identifiers_(), p.clock_());
+    if (!resolved)
+      return resolved.error().code() == store::error_code::conflict ? std::expected<bool, std::string>{true}
+                                                                    : std::unexpected(std::string(resolved.error().message()));
+    if (*resolved)
+      ++report.child_groups_resolved_;
+    return resolved->has_value();
+  };
+  for (auto const& group : *groups) {
+    // Resolve first: a slot a failure freed must not start another child of a `fail_fast` group that is done.
+    auto done = resolve(group);
+    if (!done)
+      return std::unexpected(std::move(done.error()));
+    if (*done)
+      continue;
+    // Start until the group's concurrency is full or no item waits. A refusal settles an item, so it counts too.
+    for (std::uint32_t started = 0; started < group.item_count_; ++started) {
+      auto next = p.workflows_->start_next_child(group.parent_run_id_, group.command_key_, p.identifiers_(), p.identifiers_(),
+                                                 p.clock_());
+      if (!next)
+        return std::unexpected(std::string(next.error().message()));
+      if (!*next)
+        break;
+      ++report.children_started_;
+    }
+    // Refusals settle items at once, so the condition may hold now.
+    if (auto again = resolve(group); !again)
+      return std::unexpected(std::move(again.error()));
+  }
+
+  auto doomed = p.workflows_->children_to_cancel();
+  if (!doomed)
+    return std::unexpected(std::string(doomed.error().message()));
+  for (auto const& child : *doomed) {
+    if (!child.principal_) {
+      log::warn("owned child run {} has no owner to cancel it as; it is left to end on its own", child.run_id_);
+      continue;
+    }
+    auto cancelled = p.controls_->control(store::run_control_request{
+        .operation_               = store::run_control_operation::cancel,
+        .lineage_ref_             = child.lineage_ref_,
+        .run_id_                  = child.run_id_,
+        .expected_event_sequence_ = child.last_event_sequence_,
+        .correlation_id_          = child.run_id_,
+        .reason_                  = "its parent no longer waits on it",
+        .requested_at_            = p.clock_(),
+        .request_       = store::request_identity{.scope_ = *child.principal_,
+                                                  .key_   = p.identifiers_(),
+                                                  .operation_digest_ =
+                                                      crypto::sha256_hex(std::format("cancel\n{}\nowned-child", child.run_id_))},
+        .event_factory_ = [&p, run = child.run_id_](std::string_view, std::string_view             event_type,
+                                                    std::optional<std::string_view>, std::uint64_t generation, std::uint64_t)
+            -> std::expected<store::run_control_event_values, store::error> {
+          return store::run_control_event_values{
+              .id_           = p.identifiers_(),
+              .payload_json_ = std::format(
+                  R"json({{"schema_version":1,"control_generation":{},"control_origin_run_id":"{}","event_type":"{}"}})json",
+                  generation, run, event_type)};
+        },
+    });
+    if (cancelled) {
+      ++report.children_cancelled_;
+    } else if (cancelled.error().code() != store::error_code::conflict &&
+               cancelled.error().code() != store::error_code::invalid_state) {
+      return std::unexpected(std::string(cancelled.error().message()));
+    }
+  }
+
+  auto closing = p.workflows_->closing_runs();
+  if (!closing)
+    return std::unexpected(std::string(closing.error().message()));
+  for (auto const& run_id : *closing) {
+    auto finished = p.workflows_->finish_closing(run_id, p.identifiers_(), p.clock_());
+    if (!finished) {
+      if (finished.error().code() == store::error_code::conflict)
+        continue;
+      return std::unexpected(std::string(finished.error().message()));
+    }
+    if (*finished)
+      ++report.runs_closed_;
+  }
+  return {};
+}
+
+} // namespace
 
 auto reconcile_run_controls(store::run_control_repository& controls, workflow::workflow_worker& workflows,
                             activity::activity_worker& activities, const std::function<std::string()>& identifiers,
@@ -170,6 +269,11 @@ auto scheduler::pass(limits const& bounds) -> std::expected<pass_report, error> 
     return std::unexpected(store_error("admit pending runs", admitted.error().message()));
   }
   report.admitted_ = *admitted;
+
+  // 4b. Children (ADR-0015): start them, resolve groups, cancel what no parent waits on, and finish closing runs.
+  if (auto advanced = advance_children(p, report); !advanced) {
+    return std::unexpected(store_error("advance child workflows", advanced.error()));
+  }
 
   // 5 and 6. Dispatch, each up to its limit.
   while (p.workflow_worker_->active() < bounds.workflows_) {

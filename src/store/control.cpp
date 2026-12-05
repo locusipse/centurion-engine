@@ -105,7 +105,9 @@ ORDER BY sequence DESC LIMIT 1
   }
   bool resume_achieved = false;
   if (request.operation_ == run_control_operation::resume &&
-      (root.status_ == run_status::runnable || root.status_ == run_status::waiting_activity) && !root.control_intent_) {
+      (root.status_ == run_status::runnable || root.status_ == run_status::waiting_activity ||
+       root.status_ == run_status::waiting_children || root.status_ == run_status::waiting_user) &&
+      !root.control_intent_) {
     statement latest;
     if (auto prepared = latest.prepare(connection, R"sql(
 SELECT event_type,
@@ -155,9 +157,9 @@ FROM workflow_events WHERE run_id = ?1 ORDER BY sequence DESC LIMIT 1
     return finish_failure(error_code::invalid_state, "workflow run state is incompatible with control");
 
   if (!achieved_state && request.operation_ == run_control_operation::pause) {
-    constexpr std::array allowed{run_status::pending,          run_status::runnable,      run_status::running,
-                                 run_status::waiting_activity, run_status::waiting_retry, run_status::waiting_user,
-                                 run_status::suspended};
+    constexpr std::array allowed{run_status::pending,          run_status::runnable,        run_status::running,
+                                 run_status::waiting_activity, run_status::waiting_retry,   run_status::waiting_user,
+                                 run_status::suspended,        run_status::waiting_children};
     if (!std::ranges::contains(allowed, root.status_) || root.control_intent_)
       return finish_failure(error_code::invalid_state, "workflow run cannot accept pause intent");
     std::set<std::string> blocked;
@@ -221,12 +223,22 @@ LIMIT 1
         return finish_failure(error_code::invalid_state, "workflow pause lineage is not safely quiesced");
       // A pause can settle while an activity is scheduled but not yet claimed (nothing runs, so it is safe).
       // Such a run goes back to waiting on that activity; made runnable, its next evaluation would find the
-      // activity unfinished and fail the run.
+      // activity unfinished and fail the run. Likewise a run with an open child group, or one closing while its
+      // owned children end, goes back to waiting on them (ADR-0015), and one with a pending interaction goes back
+      // to waiting on its answer: a runnable run with a pending interaction is an inconsistent pair.
       statement outstanding;
       if (auto prepared = outstanding.prepare(connection, R"sql(
 SELECT EXISTS (
   SELECT 1 FROM activities
   WHERE run_id = ?1 AND status IN ('pending', 'running', 'waiting_retry', 'waiting_user')
+),
+EXISTS (
+  SELECT 1 FROM workflow_child_groups WHERE parent_run_id = ?1 AND status = 'open'
+) OR EXISTS (
+  SELECT 1 FROM workflow_events WHERE run_id = ?1 AND event_type = 'workflow.closing'
+),
+EXISTS (
+  SELECT 1 FROM interactions WHERE run_id = ?1 AND status = 'pending'
 )
 )sql");
           !prepared)
@@ -235,9 +247,11 @@ SELECT EXISTS (
         return std::unexpected(std::move(bound.error()));
       if (sqlite3_step(outstanding.get()) != SQLITE_ROW)
         return std::unexpected(sqlite_error(connection, "read resumed run activities"));
-      const auto resumed_status =
-          sqlite3_column_int(outstanding.get(), 0) != 0 ? run_status::waiting_activity : run_status::runnable;
-      statement update;
+      const auto resumed_status = sqlite3_column_int(outstanding.get(), 1) != 0   ? run_status::waiting_children
+                                  : sqlite3_column_int(outstanding.get(), 0) != 0 ? run_status::waiting_activity
+                                  : sqlite3_column_int(outstanding.get(), 2) != 0 ? run_status::waiting_user
+                                                                                  : run_status::runnable;
+      statement  update;
       if (auto prepared = update.prepare(connection, R"sql(
 UPDATE workflow_runs
 SET status = ?5, control_intent = NULL,

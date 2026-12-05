@@ -303,6 +303,14 @@ export struct bundle_start {
 /// @return The created (or replayed) run, a `refused` error, or another error.
 export auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expected<store::workflow_run, error>;
 
+/// Resolves child workflow references against the installed bundles, for the runtime's own worker (ADR-0015). `name`
+/// is the published version and `name@N` one version; one of the parent's root owners must be authorized for it, it
+/// must not be retired, and the input must meet its contract. Anything else is a refusal, never an error.
+/// @param bundles The installed bundles; must outlive the resolver.
+/// @param workflows The runs, for the parent's owners; must outlive the resolver.
+/// @return The resolver.
+auto make_child_resolver(store::bundle_repository& bundles, store::workflow_repository& workflows) -> workflow::child_resolver;
+
 /// A request to run a Lua script directly, as a generated definition.
 export struct script_start {
   std::string source_{};          ///< The script.

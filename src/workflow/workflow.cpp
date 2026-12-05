@@ -930,8 +930,30 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
     co_return;
   }
 
-  const auto completed    = result.status_ == evaluation_status::completed;
-  auto       transitioned = _repository->transition_run(store::run_transition{
+  const auto completed = result.status_ == evaluation_status::completed;
+  // A run finishes only after its owned children (ADR-0015): with any still live, the outcome is recorded as
+  // `workflow.closing` and the run waits; the scheduler cancels those children and writes the outcome once they end.
+  auto live = _repository->live_children(state->run_.id_);
+  if (!live)
+    throw store_failure("count a finishing run's live children", live.error());
+  if (*live != 0U) {
+    auto closed = _repository->close_run(store::close_run_request{
+        .run_id_            = state->run_.id_,
+        .expected_sequence_ = state->run_.last_event_sequence_,
+        .completed_         = completed,
+        .result_json_       = completed ? result.result_json_ : std::nullopt,
+        .error_json_        = completed ? std::nullopt : result.error_json_,
+        .event_id_          = _identifiers(),
+        .created_at_        = _clock(),
+    });
+    if (!closed) {
+      if (expected_control_race(closed.error()))
+        co_return;
+      throw store_failure("close a run with live children", closed.error());
+    }
+    co_return;
+  }
+  auto transitioned = _repository->transition_run(store::run_transition{
       .run_id_             = state->run_.id_,
       .expected_status_    = store::run_status::running,
       .expected_sequence_  = state->run_.last_event_sequence_,

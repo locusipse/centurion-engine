@@ -68,6 +68,10 @@ export struct pass_report {
   std::size_t                     evaluations_recovered_{}; ///< Runs handed back because their evaluation lease expired.
   std::size_t                     timers_fired_{};          ///< Retry timers fired.
   std::size_t                     admitted_{};              ///< Pending runs admitted as runnable.
+  std::size_t                     children_started_{};      ///< Owned child runs started or refused (ADR-0015).
+  std::size_t                     child_groups_resolved_{}; ///< Child groups resolved, their parents woken.
+  std::size_t                     children_cancelled_{};    ///< Owned children cancelled for `fail_fast` or a closing parent.
+  std::size_t                     runs_closed_{};           ///< Closing runs whose outcome was written.
   std::size_t                     evaluations_started_{};   ///< Evaluations dispatched by this pass.
   std::size_t                     activities_started_{};    ///< Activities dispatched by this pass.
   std::size_t                     evaluations_in_flight_{}; ///< Evaluations running when the pass ended.

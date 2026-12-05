@@ -672,3 +672,58 @@ TEST_CASE("recovery leaves a run another runtime is evaluating to that runtime (
   CHECK(settled.resume_count_ == 0U);
   CHECK(evaluations->load() == 1);
 }
+
+TEST_CASE("a run paused while it waits on an answer resumes to waiting on it", "[runtime][control][interaction]") {
+  // Resume made the run runnable while its interaction stayed pending, and the next pass refused the pair as
+  // inconsistent, ending the scheduler. A resumed run goes back to waiting on its pending interaction.
+  workspace space;
+  auto      host = open(space);
+  auto      run  = rt::start_script_run(
+      host,
+      rt::script_start{
+          .source_ =
+              R"lua(return workflow.complete(workflow.interact("go", [[{"version":1,"prompt":"Go?","type":"approval"}]])))lua",
+          .name_      = "ask",
+          .principal_ = "local"});
+  REQUIRE(run.has_value());
+  REQUIRE(host.drain().has_value());
+  auto const read = [&] {
+    auto found = host.workflows().run(run->id_);
+    REQUIRE(found.has_value());
+    REQUIRE(found->has_value());
+    return **found;
+  };
+  REQUIRE(read().status_ == st::run_status::waiting_user);
+  auto const control = [&](st::run_control_operation operation) {
+    auto result = host.controls().control(st::run_control_request{
+        .operation_               = operation,
+        .lineage_ref_             = std::nullopt,
+        .run_id_                  = run->id_,
+        .expected_event_sequence_ = read().last_event_sequence_,
+        .correlation_id_          = run->id_,
+        .reason_                  = "test",
+        .requested_at_            = rt::utc_now(),
+        .request_ =
+            st::request_identity{.scope_ = "local", .key_ = host.new_identifier(), .operation_digest_ = std::string(64, 'd')},
+        .event_factory_ = [&](std::string_view, std::string_view event_type, std::optional<std::string_view>,
+                              std::uint64_t generation, std::uint64_t) -> std::expected<st::run_control_event_values, st::error> {
+          return st::run_control_event_values{
+              .id_           = host.new_identifier(),
+              .payload_json_ = std::format(R"json({{"schema_version":1,"control_generation":{},"event_type":"{}"}})json",
+                                           generation, event_type)};
+        },
+    });
+    INFO((result.has_value() ? std::string_view{} : result.error().message()));
+    REQUIRE(result.has_value());
+  };
+
+  control(st::run_control_operation::pause);
+  REQUIRE(host.drain().has_value());
+  REQUIRE(read().status_ == st::run_status::paused);
+  control(st::run_control_operation::resume);
+  CHECK(read().status_ == st::run_status::waiting_user);
+  auto drained = host.drain();
+  INFO((drained.has_value() ? std::string_view{} : drained.error().message()));
+  CHECK(drained.has_value());
+  CHECK(read().status_ == st::run_status::waiting_user);
+}
