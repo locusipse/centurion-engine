@@ -243,3 +243,35 @@ TEST_CASE("run signal delivers to a run waiting on a receive, and refuses bad na
   CHECK(invoke(space, {"run", "show", run_id}).out_.find("runnable") != std::string::npos);
   CHECK(invoke(space, {"run", "history", run_id}).out_.find("signal.received") != std::string::npos);
 }
+
+TEST_CASE("interaction list and answer release a run waiting on an approval (S9)", "[cli][e2e][interaction]") {
+  workspace space;
+  space.write(
+      "ask.lua",
+      R"lua(return workflow.complete(workflow.interact("approve", [[{"version":1,"prompt":"Ship it?","type":"approval"}]])))lua");
+  auto waiting = invoke(space, {"script", "run", space.path("ask.lua"), "--wait", "--timeout", "20"});
+  REQUIRE(waiting.code_ == static_cast<int>(cw::exit_code::run_waiting));
+  auto const run_id = first_run_id(space);
+
+  auto listed = invoke(space, {"interaction", "list"});
+  REQUIRE(listed.code_ == 0);
+  CHECK(listed.out_.find("approval") != std::string::npos);
+  CHECK(listed.out_.find("Ship it?") != std::string::npos);
+  CHECK(listed.out_.find("answers: approve | reject") != std::string::npos);
+  auto const interaction_id = listed.out_.substr(0, listed.out_.find(' '));
+
+  // An answer the interaction doesn't take is a usage error, and leaves it pending.
+  CHECK(invoke(space, {"interaction", "answer", interaction_id, "maybe"}).code_ == static_cast<int>(cw::exit_code::usage));
+  auto answered = invoke(space, {"interaction", "answer", interaction_id, "approve", "--key", "a-1"});
+  INFO(answered.err_);
+  REQUIRE(answered.code_ == 0);
+  CHECK(answered.out_.find(std::format("answered  run {} is runnable", run_id)) != std::string::npos);
+  CHECK(invoke(space, {"interaction", "answer", interaction_id, "approve", "--key", "a-1"}).out_.find("replayed") !=
+        std::string::npos);
+  CHECK(invoke(space, {"run", "show", run_id}).out_.find("runnable") != std::string::npos);
+
+  CHECK(invoke(space, {"interaction", "list"}).out_.empty());
+  auto history = invoke(space, {"interaction", "list", "--status", "answered", "--json"});
+  CHECK(history.out_.find(R"("response":"approve")") != std::string::npos);
+  CHECK(invoke(space, {"interaction", "list", "--status", "done"}).code_ == static_cast<int>(cw::exit_code::usage));
+}
