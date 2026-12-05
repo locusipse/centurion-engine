@@ -14,6 +14,7 @@ centurion_engine_add_executable(centurion_workflow
     handlers/bundle/bundle.cppm
     handlers/script/script.cppm
     handlers/run/run.cppm
+    handlers/interaction/interaction.cppm
     handlers/serve/serve.cppm
   SOURCES
     context.cpp
@@ -23,6 +24,7 @@ centurion_engine_add_executable(centurion_workflow
     handlers/bundle/bundle.cpp
     handlers/script/script.cpp
     handlers/run/run.cpp
+    handlers/interaction/interaction.cpp
     handlers/serve/serve.cpp
   DEPS
     centurion_engine::cli
