@@ -44,6 +44,17 @@ export struct execution_result {
   std::optional<std::chrono::milliseconds> retry_after_;   /**< Relative durable retry delay. */
 };
 
+/// The delay before an activity's failed attempt is retried, or nothing if it isn't (ADR-0020). Under the legacy
+/// policy document it is the handler's `retry_after_`. Under a `schema_version: 2` policy the failure must be
+/// retryable (the handler set `retry_after_`, or its `error_json` says `"retryable": true`), its code must not be
+/// one the call names `non_retryable`, and an attempt must be left; the delay is then the call's backoff for this
+/// attempt, drawn with jitter if the call asks, and never shorter than the handler's `retry_after_`.
+/// @param activity The activity, as claimed for the failed attempt: `attempt_count_` counts that attempt.
+/// @param result The failed attempt's result.
+/// @return The delay, or nothing to fail the activity.
+export [[nodiscard]] auto retry_delay(const store::activity& activity, const execution_result& result)
+    -> std::optional<std::chrono::milliseconds>;
+
 /** @brief Immutable execution context passed to a registered activity handler. */
 export struct activity_context {
   store::activity_claim claim_;        /**< Claimed activity and fenced attempt. */

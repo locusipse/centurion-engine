@@ -11,6 +11,7 @@ module centurion.engine.activity;
 
 import centurion.engine.async;
 import centurion.engine.crypto;
+import centurion.engine.json;
 import centurion.engine.log;
 import centurion.engine.store;
 import std;
@@ -358,6 +359,18 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
     refusal_json    = std::format(R"json({{"ceiling":"{}","code":"{}","limit":{},"message":"{}","retryable":false}})json",
                                   budget->ceiling_, budget->code_, budget->limit_, refusal_message);
   }
+  // ADR-0020: an attempt past its call's `max_attempts` isn't run. Only a lost attempt gets here, since the worker
+  // never schedules a retry past it: its lease expired, and recovery handed the activity back.
+  if (registration && refusal_json.empty()) {
+    if (auto policy = store::parse_call_policy((**claimed).activity_.retry_policy_json_);
+        policy && (**claimed).activity_.attempt_count_ > policy->max_attempts_) {
+      registration.reset();
+      refusal_class   = "attempts_exhausted";
+      refusal_message = std::format("the call's {} attempts are used up", policy->max_attempts_);
+      refusal_json    = std::format(R"json({{"code":"attempts_exhausted","limit":{},"message":"{}","retryable":false}})json",
+                                    policy->max_attempts_, refusal_message);
+    }
+  }
   auto state = std::make_shared<execution_state>(execution_state{
       .claim_           = std::move(**claimed),
       .registration_    = std::move(registration),
@@ -509,9 +522,9 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
   const auto repetition_is_safe = state->claim_.activity_.effect_ == store::activity_effect::pure ||
                                   state->claim_.activity_.effect_ == store::activity_effect::idempotent;
   const auto parked             = unresolved && !repetition_is_safe;
-  const auto retry_at =
-      !parked && result.retry_after_ ? std::optional<store::timestamp>(finished_at + *result.retry_after_) : std::nullopt;
-  auto failed = _repository->fail(store::fail_activity_request{
+  const auto delay              = parked ? std::nullopt : retry_delay(state->claim_.activity_, result);
+  const auto retry_at           = delay ? std::optional<store::timestamp>(finished_at + *delay) : std::nullopt;
+  auto       failed             = _repository->fail(store::fail_activity_request{
       .activity_id_        = state->claim_.activity_.id_,
       .attempt_id_         = state->claim_.attempt_.id_,
       .worker_id_          = state->claim_.attempt_.worker_id_,
@@ -532,6 +545,35 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
       co_return;
     throw store_failure("fail activity", failed.error());
   }
+}
+
+auto retry_delay(const store::activity& activity, const execution_result& result) -> std::optional<std::chrono::milliseconds> {
+  auto const policy = store::parse_call_policy(activity.retry_policy_json_);
+  if (!policy)
+    return result.retry_after_; // the legacy document: the handler decides
+  // The handler says whether a failure is transient; the call says how often and how fast to try again.
+  auto retryable = result.retry_after_.has_value();
+  if (result.error_json_) {
+    if (auto parsed = json::document::parse(*result.error_json_)) {
+      if (auto flag = parsed->root().at_key("retryable"))
+        retryable = retryable || flag->get<bool>().value_or(false);
+      if (auto code = parsed->root().at_key("code")) {
+        if (auto text = code->get<std::string_view>(); text && std::ranges::binary_search(policy->non_retryable_, *text))
+          return std::nullopt;
+      }
+    }
+  }
+  if (!retryable || activity.attempt_count_ >= policy->max_attempts_)
+    return std::nullopt;
+  auto const exponent = static_cast<double>(std::max<std::uint64_t>(activity.attempt_count_, 1U) - 1U);
+  auto const cap      = static_cast<double>(policy->max_.count());
+  auto       delay    = std::min(cap, static_cast<double>(policy->initial_.count()) * std::pow(policy->backoff_, exponent));
+  if (policy->jitter_ && delay > 0.0) {
+    thread_local std::mt19937_64 random{std::random_device{}()};
+    delay = std::uniform_real_distribution<double>(delay / 2.0, delay)(random);
+  }
+  auto const drawn = std::chrono::milliseconds{static_cast<std::int64_t>(delay)};
+  return result.retry_after_ ? std::max(drawn, *result.retry_after_) : drawn;
 }
 
 auto activity_worker::active() const noexcept -> std::size_t {
