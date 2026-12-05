@@ -13,6 +13,7 @@ table, in the same database file
 |---|---|---|
 | 0001 | `0001_engine_core` | Every engine table in its final shape, consolidated from Centurion's core migrations at `b98cb4aa`, with the couplings to Centurion tables removed |
 | 0002 | `0002_evaluation_leases` | `workflow_runs.evaluation_owner` and `evaluation_lease_expires_at`, a trigger that clears both when a run leaves `running`, and an index on the expiry of `running` runs ([ADR-0018](adr/0018-evaluation-leases.md)). Its down migration drops the trigger, the index and the columns |
+| 0003 | `0003_child_workflows` | Owned child workflow groups and detached starts ([ADR-0015](adr/0015-child-workflows-and-fan-out.md)): `workflow_child_groups` and `workflow_child_items`; the `waiting_children` run status (`workflow_runs` and `run_control_outcomes` are rebuilt, because SQLite can't change a check constraint); `workflow_runs.started_by_run_id` and `started_by_command_key`; `run_resource_budgets.child_ceiling` and `children_started`; a trigger that settles a child's item in its terminal transition, and one that skips a parent's unstarted items when it ends. Its down migration refuses a run still `waiting_children` |
 
 Rules for a new migration:
 

@@ -233,6 +233,17 @@ LIMIT ?1
   }
 }
 
+auto workflow_repository::_notify(std::string_view run_id, std::uint64_t sequence) const -> void {
+  event_hook snap;
+  {
+    std::scoped_lock lock(_hook_mutex);
+    snap = _hook;
+  }
+  if (snap) {
+    snap(run_id, sequence);
+  }
+}
+
 auto workflow_repository::create_run(const new_workflow_run& request, std::optional<request_identity> idempotency,
                                      started_payload_factory             payload_factory,
                                      std::optional<request_failure>      deterministic_failure,

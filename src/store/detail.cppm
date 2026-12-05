@@ -173,13 +173,15 @@ auto insert_run_resource_budget(sqlite3* connection, std::string_view root_run_i
 INSERT INTO run_resource_budgets (
     run_id, policy_fingerprint, legacy_unbounded, input_bytes_ceiling,
     result_bytes_ceiling, evidence_bytes_ceiling, activity_concurrency_ceiling,
-    attempt_ceiling, run_deadline_at
+    attempt_ceiling, run_deadline_at, child_ceiling
 )
 SELECT ?1, json_extract(?2, '$.fingerprint'), 0,
        json_extract(?3, '$.input_bytes'), json_extract(?3, '$.result_bytes'),
        json_extract(?3, '$.evidence_bytes'), json_extract(?3, '$.activity_concurrency'),
        json_extract(?3, '$.attempt_ceiling'),
-       (SELECT created_at FROM workflow_runs WHERE id = ?1) + json_extract(?3, '$.run_deadline_ms')
+       (SELECT created_at FROM workflow_runs WHERE id = ?1) + json_extract(?3, '$.run_deadline_ms'),
+       -- ADR-0015's default; a configurable ceiling follows the budget's provenance rules.
+       64
 )sql");
       !prepared) {
     return std::unexpected(std::move(prepared.error()));
@@ -251,6 +253,8 @@ auto status_name(run_status status) noexcept -> std::string_view {
     return "cancelled";
   case run_status::nondeterministic:
     return "nondeterministic";
+  case run_status::waiting_children:
+    return "waiting_children";
   }
   std::unreachable();
 }
@@ -269,6 +273,7 @@ auto parse_status(std::string_view value) -> std::expected<run_status, error> {
       std::pair{std::string_view{"failed"}, run_status::failed},
       std::pair{std::string_view{"cancelled"}, run_status::cancelled},
       std::pair{std::string_view{"nondeterministic"}, run_status::nondeterministic},
+      std::pair{std::string_view{"waiting_children"}, run_status::waiting_children},
   };
   const auto found = std::ranges::find(values, value, &decltype(values)::value_type::first);
   if (found == values.end()) {
@@ -301,7 +306,11 @@ auto transition_allowed(run_status from, run_status to) noexcept -> bool {
     return to == run_status::running || to == run_status::paused || to == run_status::cancelled;
   case run_status::running:
     return to == run_status::waiting_activity || to == run_status::waiting_retry || to == run_status::waiting_user ||
-           to == run_status::paused || to == run_status::suspended || is_terminal(to);
+           to == run_status::waiting_children || to == run_status::paused || to == run_status::suspended || is_terminal(to);
+  case run_status::waiting_children:
+    // Its group resolved (runnable), or, closing, its last owned child ended (completed or failed) (ADR-0015).
+    return to == run_status::runnable || to == run_status::paused || to == run_status::completed || to == run_status::failed ||
+           to == run_status::cancelled;
   case run_status::waiting_activity:
     return to == run_status::runnable || to == run_status::paused || to == run_status::suspended || to == run_status::failed ||
            to == run_status::cancelled;
@@ -309,7 +318,7 @@ auto transition_allowed(run_status from, run_status to) noexcept -> bool {
   case run_status::waiting_user:
     return to == run_status::runnable || to == run_status::paused || to == run_status::cancelled;
   case run_status::paused:
-    return to == run_status::runnable || to == run_status::cancelled;
+    return to == run_status::runnable || to == run_status::waiting_children || to == run_status::cancelled;
   case run_status::suspended:
     return to == run_status::runnable || to == run_status::failed || to == run_status::cancelled;
   case run_status::completed:

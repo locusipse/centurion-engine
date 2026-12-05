@@ -48,6 +48,7 @@ export enum class run_status {
   failed,           /**< Failed terminal state. */
   cancelled,        /**< Cancelled terminal state. */
   nondeterministic, /**< Replay disagreed with committed history. */
+  waiting_children, /**< Waiting for a group of owned child runs, or for them to end before closing (ADR-0015). */
 };
 
 /** @brief Durable operator intent held independently from run execution status. */
@@ -212,6 +213,88 @@ export struct run_transition {
   std::optional<evaluation_lease> evaluation_lease_{};
 };
 
+/** @brief When a group of owned child runs resolves (ADR-0015). */
+export enum class child_failure_mode {
+  collect_all, /**< When every item has settled. */
+  fail_fast,   /**< At the first item that doesn't complete, or when every item has settled. */
+};
+
+/** @brief Where one item of a child group is (ADR-0015). */
+export enum class child_item_status {
+  waiting, /**< Not started yet. */
+  started, /**< Its child run exists and hasn't ended. */
+  settled, /**< Its child run ended, or the item was refused. */
+  skipped, /**< Never started: its group or its parent ended first. */
+};
+
+/** @brief One item of a child group as the evaluation issued it (ADR-0015). */
+export struct child_item_request {
+  std::string                item_key_;      /**< Unique within the group; also its place in the outcome. */
+  std::string                workflow_ref_;  /**< The workflow as the script named it (`name` or `name@version`). */
+  std::optional<std::string> definition_id_; /**< What it resolved to when first recorded; empty when refused. */
+  std::string                input_json_;    /**< The child's input. */
+  std::optional<std::string> refusal_json_;  /**< Why it can't start, when resolution refused it. */
+};
+
+/** @brief Request to make a running run wait on a group of owned children (ADR-0015). */
+export struct request_children_request {
+  std::string                     run_id_;            /**< The parent, `running`. */
+  std::uint64_t                   expected_sequence_; /**< The parent's latest sequence, as its evaluation read it. */
+  std::string                     command_key_;       /**< The group's command key. */
+  child_failure_mode              on_failure_;        /**< When the group resolves. */
+  std::uint32_t                   concurrency_;       /**< Most items live at once, 1 to 256. */
+  std::vector<child_item_request> items_;             /**< 1 to 10,000 items, in start and result order. */
+  std::string                     event_id_;          /**< The `children.requested` event's identifier. */
+  std::string                     correlation_id_;    /**< Cross-run correlation identifier. */
+  timestamp                       created_at_;        /**< Commit time. */
+};
+
+/** @brief A group of owned children, as stored (ADR-0015). */
+export struct child_group {
+  std::string                  parent_run_id_;   /**< The parent run. */
+  std::string                  command_key_;     /**< The group's command key. */
+  child_failure_mode           on_failure_;      /**< When it resolves. */
+  std::uint32_t                concurrency_;     /**< Most items live at once. */
+  std::uint32_t                item_count_;      /**< Its items. */
+  std::string                  group_digest_;    /**< SHA-256 over the ordered (item key, workflow, input hash) list. */
+  bool                         open_{};          /**< Whether it is still unresolved. */
+  std::optional<std::uint64_t> settled_through_; /**< The last settlement its outcome includes, once resolved. */
+  std::optional<std::string>   triggered_by_;    /**< The item that resolved a `fail_fast` group early. */
+  timestamp                    created_at_;      /**< When it was requested. */
+  std::optional<timestamp>     resolved_at_;     /**< When it resolved. */
+};
+
+/** @brief One item of a child group, as stored (ADR-0015). */
+export struct child_item {
+  std::string                  parent_run_id_;   /**< The parent run. */
+  std::string                  command_key_;     /**< Its group's command key. */
+  std::string                  item_key_;        /**< Its key within the group. */
+  std::uint32_t                ordinal_{};       /**< Its place in start and result order. */
+  std::string                  workflow_ref_;    /**< The workflow as the script named it. */
+  std::optional<std::string>   definition_id_;   /**< What that resolved to; empty when refused. */
+  std::string                  input_json_;      /**< The child's input. */
+  std::string                  input_sha256_;    /**< Lowercase hexadecimal digest of the input. */
+  std::optional<std::string>   child_run_id_;    /**< Its child run, once started. */
+  child_item_status            status_;          /**< Where it is. */
+  std::optional<std::uint64_t> settle_ordinal_;  /**< Its place in its group's settlement order. */
+  std::optional<std::string>   terminal_status_; /**< `completed`, `failed`, `cancelled`, `nondeterministic` or `refused`. */
+  std::optional<std::string>   refusal_json_;    /**< Why it was refused. */
+};
+
+/** @brief What resolving a group did (ADR-0015). */
+export struct child_group_resolution {
+  child_group              group_;              /**< The group, now resolved. */
+  workflow_run             parent_;             /**< The parent after resolution: `runnable`, unless a pause holds it. */
+  std::vector<std::string> unsettled_children_; /**< Started children a `fail_fast` resolution leaves live, to cancel. */
+};
+
+/**
+ * @brief The group digest of an ordered item list (ADR-0015).
+ * @param items The items, in order.
+ * @return Lowercase hexadecimal SHA-256 over each item's key, workflow reference and input digest.
+ */
+export [[nodiscard]] auto child_group_digest(std::span<const child_item_request> items) -> std::string;
+
 /**
  * @brief Request to append one immutable history event without changing a run's status.
  *
@@ -258,6 +341,9 @@ export class workflow_repository {
   mutable std::mutex     _hook_mutex;
   event_hook             _hook;
   definition_lookup_hook _definition_lookup_hook;
+
+  // Tells the event hook, if any, that @p run_id committed @p sequence.
+  auto _notify(std::string_view run_id, std::uint64_t sequence) const -> void;
 
 public:
   /**
@@ -371,6 +457,72 @@ public:
    * @return Runnable runs ordered by creation time and identifier, or a store error.
    */
   [[nodiscard]] auto runnable_runs() const -> std::expected<std::vector<workflow_run>, error>;
+
+  /**
+   * @brief Make a running run wait on a group of owned children (ADR-0015).
+   *
+   * In one transaction: the group and its items, items refused at resolution settled at once, the run moved to
+   * `waiting_children`, and a `children.requested` event. Fenced on the run being `running` at the expected
+   * sequence.
+   * @param request The group.
+   * @return The run, now `waiting_children`, or a store error (`conflict` when the run moved).
+   */
+  auto request_children(const request_children_request& request) -> std::expected<workflow_run, error>;
+
+  /**
+   * @brief Read one child group.
+   * @param parent_run_id The parent run.
+   * @param command_key The group's command key.
+   * @return The group, none when it doesn't exist, or a store error.
+   */
+  [[nodiscard]] auto child_group(std::string_view parent_run_id, std::string_view command_key) const
+      -> std::expected<std::optional<store::child_group>, error>;
+
+  /**
+   * @brief Read a group's items in ordinal order.
+   * @param parent_run_id The parent run.
+   * @param command_key The group's command key.
+   * @return The items, or a store error.
+   */
+  [[nodiscard]] auto child_items(std::string_view parent_run_id, std::string_view command_key) const
+      -> std::expected<std::vector<child_item>, error>;
+
+  /**
+   * @brief List the open groups of parents that are waiting on them, oldest first.
+   * @return Those groups, or a store error.
+   */
+  [[nodiscard]] auto open_child_groups() const -> std::expected<std::vector<store::child_group>, error>;
+
+  /**
+   * @brief Start a group's next waiting item, if its concurrency has room (ADR-0015).
+   *
+   * In one transaction: the child run (its parent, root and command key set, sharing its root's policy and
+   * budget), its owners copied from its root, the item `started`, and the root's started-children count. An item
+   * deeper than 8 levels below its root, or past its root's child ceiling, is settled `refused` instead. Nothing
+   * starts while the parent isn't `waiting_children` or carries a control intent.
+   * @param parent_run_id The parent run.
+   * @param command_key The group's command key.
+   * @param child_run_id The new run's identifier.
+   * @param event_id The child's `workflow.started` event identifier.
+   * @param now The start time.
+   * @return The item started or refused, none when nothing could start, or a store error.
+   */
+  auto start_next_child(std::string_view parent_run_id, std::string_view command_key, std::string_view child_run_id,
+                        std::string_view event_id, timestamp now) -> std::expected<std::optional<child_item>, error>;
+
+  /**
+   * @brief Resolve a group whose condition holds (ADR-0015).
+   *
+   * In one transaction: the group resolved through its latest settlement, a `fail_fast` group's waiting items
+   * skipped, the parent made `runnable` (a pause keeps it waiting), and a `children.resolved` event.
+   * @param parent_run_id The parent run.
+   * @param command_key The group's command key.
+   * @param event_id The `children.resolved` event identifier.
+   * @param now The resolution time.
+   * @return What it did, none when the condition doesn't hold yet, or a store error.
+   */
+  auto resolve_child_group(std::string_view parent_run_id, std::string_view command_key, std::string_view event_id, timestamp now)
+      -> std::expected<std::optional<child_group_resolution>, error>;
 
   /**
    * @brief Extend a live evaluation lease, fenced on its owner (ADR-0018).

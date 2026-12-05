@@ -34,6 +34,8 @@ auto status_name(store::run_status status) -> std::string_view {
     return "cancelled";
   case store::run_status::nondeterministic:
     return "nondeterministic";
+  case store::run_status::waiting_children:
+    return "waiting_children";
   }
   return "unknown";
 }

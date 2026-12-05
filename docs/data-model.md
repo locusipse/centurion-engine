@@ -80,6 +80,9 @@ erDiagram
   workflow_runs ||--|{ workflow_events : "records"
   workflow_events ||--o{ workflow_events : "causes"
   workflow_runs ||--o| run_resource_budgets : "root run is bounded by"
+  workflow_runs ||--o{ workflow_child_groups : "waits on (ADR-0015)"
+  workflow_child_groups ||--|{ workflow_child_items : "holds, in order"
+  workflow_child_items |o--o| workflow_runs : "started as child run"
 
   workflow_definitions {
     text id PK "UUIDv7"
@@ -104,6 +107,32 @@ erDiagram
     integer last_event_sequence
     text evaluation_owner "worker evaluating it, while running"
     integer evaluation_lease_expires_at "ADR-0018"
+    text started_by_run_id FK "detached start (ADR-0015)"
+    text started_by_command_key
+  }
+  workflow_child_groups {
+    text parent_run_id PK, FK
+    text command_key PK
+    text on_failure "collect_all or fail_fast"
+    integer concurrency "1 to 256"
+    integer item_count "1 to 10,000"
+    text group_digest "SHA-256 over ordered items"
+    text status "open or resolved"
+    integer settled_through "the outcome's last settlement"
+    text triggered_by "item that resolved fail_fast"
+  }
+  workflow_child_items {
+    text parent_run_id PK, FK
+    text command_key PK, FK
+    text item_key PK
+    integer ordinal "start and result order"
+    text workflow_ref "as the script named it"
+    text definition_id FK "resolved; null when refused"
+    text input_sha256
+    text child_run_id FK "once started"
+    text status "waiting, started, settled, skipped"
+    integer settle_ordinal "settlement order in the group"
+    text terminal_status "or refused"
   }
   workflow_events {
     text id PK
@@ -123,6 +152,8 @@ erDiagram
     integer activity_concurrency_ceiling
     integer attempt_ceiling
     integer run_deadline_at
+    integer child_ceiling "owned children over the tree's life"
+    integer children_started
   }
   workflow_bundles {
     text id PK
@@ -330,6 +361,13 @@ stateDiagram-v2
   running --> failed
   running --> cancelled
   running --> nondeterministic: replay diverged
+  running --> waiting_children: child group requested
+  waiting_children --> runnable: group resolved
+  waiting_children --> paused
+  waiting_children --> completed: closed, owned children ended
+  waiting_children --> failed: closed, owned children ended
+  waiting_children --> cancelled
+  paused --> waiting_children: resume, a group open
   waiting_activity --> runnable: activity result
   waiting_activity --> paused
   waiting_activity --> suspended
@@ -363,6 +401,21 @@ lease has expired or it has none. Every scheduler pass also hands back a run
 whose lease expired, with reason `evaluation_lease_expired`, so a crashed
 process's runs move again within one lease. A pass doesn't take a `running`
 run that has no lease: no worker claimed it, so it is left to recovery.
+
+A run that starts owned children waits on them as one command
+([ADR-0015](adr/0015-child-workflows-and-fan-out.md)). Its evaluation
+records a group, `workflow_child_groups`, and the group's items,
+`workflow_child_items`, and the run becomes `waiting_children`. A scheduler
+pass starts children for waiting items, in ordinal order and within the
+group's concurrency, as runs in the parent's tree that share its root's
+owners, policy and budget. A child's terminal transition settles its item
+with the group's next settlement ordinal, in the same transaction, through a
+trigger. Once the group's condition holds (every item settled, or for
+`fail_fast` the first that didn't complete), a pass resolves it: it records
+`settled_through` and `children.resolved` and makes the parent runnable. A
+replay sees only the items settled through that ordinal, so children that end
+afterwards never change it. An item a run can't start (too deep, past the
+tree's child ceiling, or unresolvable) settles `refused`.
 
 Durable operator intent (`control_intent`: pause or cancel) is held apart
 from the status, with its own generations, so a pause can be requested while

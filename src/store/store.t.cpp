@@ -60,6 +60,8 @@ std::set<std::string> const engine_tables{
     "run_control_outcomes",
     "run_owners",
     "run_resource_budgets",
+    "workflow_child_groups",
+    "workflow_child_items",
     "workflow_bundle_lifecycle",
     "workflow_bundles",
     "workflow_definitions",
@@ -88,10 +90,10 @@ values ('{1}', '{0}', '{1}', 'pending', '{{}}', '{{}}', '{{}}', 0, 1, 1);
 
 TEST_CASE("the engine schema applies once and is recorded in _engine_migrations", "[store][schema]") {
   auto connection = open_memory();
-  CHECK(store::migrate(connection).value() == 2U);
+  CHECK(store::migrate(connection).value() == 3U);
   CHECK(store::migrate(connection).value() == 0U);
   auto* raw = connection.native_handle();
-  CHECK(rows(raw, "select version from _engine_migrations order by version") == std::vector<std::string>{"1", "2"});
+  CHECK(rows(raw, "select version from _engine_migrations order by version") == std::vector<std::string>{"1", "2", "3"});
   CHECK(rows(raw, "select count(*) from sqlite_master where name = '_sqlx_migrations'") == std::vector<std::string>{"0"});
 
   auto const migrations = store::engine_migrations();
@@ -99,9 +101,10 @@ TEST_CASE("the engine schema applies once and is recorded in _engine_migrations"
   CHECK(migrations->table() == store::migrations_table);
   auto status = migrations->status(connection);
   REQUIRE(status.has_value());
-  REQUIRE(status->size() == 2U);
+  REQUIRE(status->size() == 3U);
   CHECK(status->front().description_ == "engine core");
-  CHECK(status->back().description_ == "evaluation leases");
+  CHECK((*status)[1].description_ == "evaluation leases");
+  CHECK(status->back().description_ == "child workflows");
   CHECK(std::ranges::all_of(*status, [](auto const& entry) { return entry.applied_; }));
 }
 
@@ -134,7 +137,15 @@ TEST_CASE("reverting the engine schema removes every engine table", "[store][sch
   auto connection = migrated();
   auto migrations = store::engine_migrations();
   REQUIRE(migrations.has_value());
-  // 0002 first (ADR-0018): its columns, trigger and index go, and the core tables stay.
+  // 0003 first (ADR-0015): the child tables, the detached-start columns and `waiting_children` go.
+  CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{3});
+  CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where name like 'workflow_child%'") ==
+        std::vector<std::string>{"0"});
+  CHECK(rows(connection.native_handle(), "select count(*) from pragma_table_info('workflow_runs') "
+                                         "where name like 'started_by_%'") == std::vector<std::string>{"0"});
+  CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where sql like '%waiting_children%'") ==
+        std::vector<std::string>{"0"});
+  // 0002 next (ADR-0018): its columns, trigger and index go, and the core tables stay.
   CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{2});
   CHECK(rows(connection.native_handle(), "select count(*) from pragma_table_info('workflow_runs') "
                                          "where name like 'evaluation_%'") == std::vector<std::string>{"0"});
@@ -223,4 +234,55 @@ TEST_CASE("the engine schema carries evaluation lease columns and their clearing
                        "and name = 'workflow_runs_clear_evaluation_lease'") == std::vector<std::string>{"1"});
   REQUIRE(rows(handle, "select count(*) from pragma_table_info('workflow_runs') where name in "
                        "('evaluation_owner', 'evaluation_lease_expires_at')") == std::vector<std::string>{"2"});
+}
+
+TEST_CASE("rebuilding workflow_runs for child workflows keeps every row, reference and trigger (ADR-0015)",
+          "[store][schema][children]") {
+  auto  connection = migrated();
+  auto* raw        = connection.native_handle();
+  seed_run(raw);
+  std::array const consumer_files{
+      sqlite::migration_file{.name_ = "0001_consumer_links.up.sql",
+                             .sql_  = "create table consumer_links (id integer primary key, "
+                                      "run_id text references workflow_runs (id) on delete restrict);"},
+      sqlite::migration_file{.name_ = "0001_consumer_links.down.sql", .sql_ = "drop table consumer_links;"},
+  };
+  auto consumer = store::migrator::from_files(consumer_files, "consumer", "_consumer_migrations");
+  REQUIRE(consumer.has_value());
+  REQUIRE(consumer->run(connection).value() == 1U);
+  constexpr std::string_view child_id = "01a2283b-86b0-7000-8000-000000000003";
+  auto                       seeded   = run(raw, std::format(R"sql(
+insert into workflow_runs (id, definition_id, parent_run_id, root_run_id, parent_command_key, status, input_json,
+  policy_snapshot_json, budget_snapshot_json, auto_resume, created_at, updated_at)
+values ('{1}', '{0}', '{2}', '{2}', 'scan', 'pending', '{{}}', '{{}}', '{{}}', 0, 2, 2);
+insert into run_owners (run_id, principal, lineage_kind, created_at) values ('{2}', 'local', 'bundle', 1);
+insert into consumer_links (run_id) values ('{1}');
+)sql",
+                                                             definition_id, child_id, run_id));
+  INFO((seeded.has_value() ? std::string_view{} : seeded.error().message()));
+  REQUIRE(seeded.has_value());
+
+  auto migrations = store::engine_migrations();
+  REQUIRE(migrations.has_value());
+  REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{3});
+  REQUIRE(store::migrate(connection).value() == 1U);
+
+  CHECK(rows(raw, "select count(*) from workflow_runs") == std::vector<std::string>{"2"});
+  CHECK(rows(raw, std::format("select parent_run_id from workflow_runs where id = '{}'", child_id)) ==
+        std::vector<std::string>{std::string(run_id)});
+  CHECK(rows(raw, "select count(*) from run_owners") == std::vector<std::string>{"1"});
+  CHECK(rows(raw, "select count(*) from consumer_links") == std::vector<std::string>{"1"});
+  CHECK(rows(raw, "select count(*) from pragma_foreign_key_check") == std::vector<std::string>{"0"});
+  // The event triggers name `workflow_runs` in their bodies: an event still advances its run's sequence.
+  auto appended = run(raw, std::format(R"sql(
+insert into workflow_events (id, run_id, sequence, event_type, correlation_id, payload_json, created_at)
+values ('01a2283b-86b0-7000-8000-000000000004', '{}', 1, 'workflow.started', '{}', '{{}}', 3);
+)sql",
+                                       run_id, run_id));
+  INFO((appended.has_value() ? std::string_view{} : appended.error().message()));
+  REQUIRE(appended.has_value());
+  CHECK(rows(raw, std::format("select last_event_sequence from workflow_runs where id = '{}'", run_id)) ==
+        std::vector<std::string>{"1"});
+  // And a run can now wait on children.
+  CHECK(run(raw, std::format("update workflow_runs set status = 'waiting_children' where id = '{}'", run_id)).has_value());
 }
