@@ -91,7 +91,7 @@ auto run(std::string source) -> outcome {
                   [calls] { return std::make_unique<flaky>(calls); }, executor)
               .has_value());
   REQUIRE(registry->authorize("test.flaky@1", {}).has_value());
-  auto host = rt::runtime::open(rt::runtime_options{.extensions_ = registry});
+  auto host = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = ":memory:"}, .extensions_ = registry});
   REQUIRE(host.has_value());
   auto const started = rt::start_script_run(*host, rt::script_start{.source_         = std::move(source),
                                                                     .name_           = "retry",

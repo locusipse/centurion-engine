@@ -19,7 +19,7 @@ struct slept {
 };
 
 auto run(std::string source) -> slept {
-  auto host = rt::runtime::open(rt::runtime_options{});
+  auto host = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = ":memory:"}});
   REQUIRE(host.has_value());
   auto const started = rt::start_script_run(*host, rt::script_start{.source_         = std::move(source),
                                                                     .name_           = "sleeper",

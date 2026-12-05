@@ -2888,6 +2888,12 @@ SELECT min(deadline) FROM (
   FROM activities
   WHERE status = 'running'
   UNION ALL
+  SELECT min(workflow_signal_waits.timeout_at) AS deadline
+  FROM workflow_signal_waits
+  INNER JOIN workflow_runs ON workflow_runs.id = workflow_signal_waits.run_id
+  WHERE workflow_signal_waits.status = 'open' AND workflow_signal_waits.timeout_at IS NOT NULL
+    AND workflow_runs.status = 'waiting_signal' AND workflow_runs.control_intent IS NULL
+  UNION ALL
   SELECT min(durable_timers.fire_at) AS deadline
   FROM durable_timers
   INNER JOIN workflow_runs ON workflow_runs.id = durable_timers.run_id

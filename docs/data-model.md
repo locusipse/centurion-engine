@@ -28,6 +28,8 @@ flowchart LR
     workflow_runs
     workflow_events
     run_resource_budgets
+    workflow_signals
+    workflow_signal_waits
   end
   subgraph activities [Activities]
     activities_t[activities]
@@ -51,6 +53,9 @@ flowchart LR
   workflow_events --> workflow_runs
   workflow_events --> interactions
   run_resource_budgets --> workflow_runs
+  workflow_signals --> workflow_runs
+  workflow_signal_waits --> workflow_runs
+  workflow_signal_waits --> workflow_signals
   activities_t --> workflow_runs
   activities_t --> activity_contracts
   activity_attempts --> activities_t
@@ -84,6 +89,9 @@ erDiagram
   workflow_runs ||--o{ workflow_child_groups : "waits on (ADR-0015)"
   workflow_child_groups ||--|{ workflow_child_items : "holds, in order"
   workflow_child_items |o--o| workflow_runs : "started as child run"
+  workflow_runs ||--o{ workflow_signals : "inbox (ADR-0022)"
+  workflow_runs ||--o{ workflow_signal_waits : "receives"
+  workflow_signals |o--o| workflow_signal_waits : "consumed by"
 
   workflow_definitions {
     text id PK "UUIDv7"
@@ -135,6 +143,25 @@ erDiagram
     integer settle_ordinal "settlement order in the group"
     text terminal_status "or refused"
   }
+  workflow_signals {
+    text id PK "UUIDv7"
+    text run_id FK "unique with ordinal"
+    integer ordinal "delivery order in the run, from 1"
+    text name "1 to 128 bytes of A-Za-z0-9 . : _ -"
+    text payload_json "valid JSON, at most 64 KiB"
+    text payload_sha256
+    text status "pending, consumed"
+    text consumed_by_command_key
+  }
+  workflow_signal_waits {
+    text run_id PK, FK
+    text command_key PK "the receive's key"
+    text name
+    integer timeout_ms "0 to 30 days, or null"
+    integer timeout_at
+    text status "open, received, timed_out, cancelled"
+    text signal_id FK "when received"
+  }
   workflow_events {
     text id PK
     text run_id FK "unique with sequence"
@@ -176,6 +203,8 @@ erDiagram
 | `workflow_runs` | The current projection of each run: status, lineage, control intent and fences, counters | Status moves only along the [run state machine](#runs); a child or continuation shares its root's policy and budget |
 | `workflow_events` | The append-only history replay reads | `(run_id, sequence)` unique; each insert must take the next sequence, and events are never updated or deleted (schema triggers); the projection's `last_event_sequence` is the latest one |
 | `run_resource_budgets` | The frozen resource ceilings of a root run and what has been used | One row per root run, written at creation |
+| `workflow_signals` | A run's inbox: signals sent to it, outside its history ([ADR-0022](adr/0022-signals.md)) | `(run_id, ordinal)` unique; a send never changes the run's event sequence; at most 1,000 pending per run; a receive consumes the oldest pending of its name, once |
+| `workflow_signal_waits` | Each `workflow.receive` a run made, and how it settled | `(run_id, command_key)` unique; at most one `open` per run; `received` exactly when it names the signal it consumed |
 | `workflow_bundles` | A host-installed bundle: its frozen definition, input contract and authorized principals | Immutable once installed; reinstalling identical content is idempotent |
 | `workflow_bundle_lifecycle` | Whether new starts may use a bundle version | At most one `published` version per name; `retired` is terminal |
 
@@ -271,11 +300,11 @@ erDiagram
     integer id PK
     text scope "unique with request_key; the acting principal"
     text request_key
-    text operation "run.start, bundle.start, run.control, interaction.answer"
+    text operation "run.start, bundle.start, run.control, interaction.answer, signal.send"
     text operation_digest "SHA-256 of the canonical request"
     text status "running, completed, failed"
     text outcome_ref "e.g. the run id"
-    text outcome_kind "answered or achieved, for interaction.answer"
+    text outcome_kind "answered or achieved; delivered or queued, for signal.send"
     text error_code
     text error_message
   }
@@ -321,7 +350,7 @@ erDiagram
 
 ### Who may act on a run
 
-Run control, interaction answers and interaction paging all authorize with
+Run control, interaction answers, interaction paging and signal sends all authorize with
 one predicate over `run_owners`. The request's scope is the principal, and
 its optional `lineage_ref` selects the arm:
 
@@ -377,6 +406,12 @@ stateDiagram-v2
   waiting_timer --> paused
   waiting_timer --> cancelled
   paused --> waiting_timer: resume, a sleep pending
+  running --> waiting_signal: workflow.receive, inbox empty
+  running --> runnable: workflow.receive, a signal waiting or a zero timeout
+  waiting_signal --> runnable: signal delivered, or receive timed out
+  waiting_signal --> paused
+  waiting_signal --> cancelled
+  paused --> waiting_signal: resume, a receive open
   waiting_activity --> runnable: activity result
   waiting_activity --> paused
   waiting_activity --> suspended
@@ -442,6 +477,21 @@ still waits on it and has no control intent: it records `timer.fired` with the
 fire time, which the sleep returns to the script, and makes the run
 runnable. A paused run's timer waits, a resume returns the run to
 `waiting_timer` while its timer is pending, and a cancel cancels it.
+
+A run receives signals through its inbox ([ADR-0022](adr/0022-signals.md)).
+A send, authorized by the run's owners and idempotent through
+`engine_requests`, adds a `pending` row to `workflow_signals` and never
+touches the run's history, so it can't conflict with an evaluation in flight.
+`workflow.receive` records a wait and `signal.requested`, then settles in the
+same transaction when it can: with the oldest pending signal of its name
+(`signal.received`, which carries the payload replay reads) or, with a zero
+timeout and none, `signal.timed_out`. Otherwise the run waits in
+`waiting_signal`. A send to a run waiting on its name with no control intent
+delivers in the send's own transaction; a scheduler pass settles the rest,
+preferring a waiting signal to a due timeout. Signals sent while a run is
+paused stay in its inbox, a resume returns it to `waiting_signal`, and the
+next pass delivers them. A cancel closes the open wait; the inbox stays as a
+record.
 
 Durable operator intent (`control_intent`: pause or cancel) is held apart
 from the status, with its own generations, so a pause can be requested while

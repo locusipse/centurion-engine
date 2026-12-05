@@ -50,6 +50,7 @@ export enum class run_status {
   nondeterministic, /**< Replay disagreed with committed history. */
   waiting_children, /**< Waiting for a group of owned child runs, or for them to end before closing (ADR-0015). */
   waiting_timer,    /**< Waiting for a durable timer from `workflow.sleep` (ADR-0021). */
+  waiting_signal,   /**< Waiting for a signal from `workflow.receive`, or its timeout (ADR-0022). */
 };
 
 /** @brief Durable operator intent held independently from run execution status. */
@@ -248,6 +249,53 @@ export struct request_children_request {
   std::string                     event_id_;          /**< The `children.requested` event's identifier. */
   std::string                     correlation_id_;    /**< Cross-run correlation identifier. */
   timestamp                       created_at_;        /**< Commit time. */
+};
+
+/** @brief Values for sending a signal to a run's inbox (ADR-0022). */
+export struct signal_request {
+  std::optional<std::string> lineage_ref_;    /**< Lineage the caller acts through, or empty (ADR-0003). */
+  std::string                run_id_;         /**< The run; the caller must own it. */
+  std::string                name_;           /**< 1 to 128 bytes of letters, digits, `.`, `:`, `_` and `-`. */
+  std::string                payload_json_;   /**< Valid JSON, at most 64 KiB. */
+  std::string                signal_id_;      /**< The new signal's identifier. */
+  std::string                event_id_;       /**< The `signal.received` event's identifier, if it is delivered at once. */
+  std::string                correlation_id_; /**< Cross-run correlation identifier. */
+  timestamp                  sent_at_;        /**< Commit time. */
+  request_identity           request_;        /**< Idempotency identity; its scope is the acting principal (ADR-0002). */
+};
+
+/** @brief What a send did: queued in the inbox, or delivered to a run waiting on its name. */
+export struct signal_send_result {
+  std::string   signal_id_;   /**< The signal, or the first send's when replayed. */
+  std::uint64_t ordinal_{};   /**< Its delivery ordinal in the run. */
+  bool          delivered_{}; /**< Whether a waiting receive consumed it in the same transaction. */
+  bool          replayed_{};  /**< Whether the request ledger supplied the outcome. */
+};
+
+/** @brief One signal in a run's inbox (ADR-0022). */
+export struct workflow_signal {
+  std::string                id_;                      /**< The signal. */
+  std::string                run_id_;                  /**< Its run. */
+  std::uint64_t              ordinal_{};               /**< Its delivery ordinal in the run, from 1. */
+  std::string                name_;                    /**< Its name. */
+  std::string                payload_json_;            /**< Its payload. */
+  bool                       consumed_{};              /**< Whether a receive consumed it. */
+  std::optional<std::string> consumed_by_command_key_; /**< The receive that consumed it. */
+  timestamp                  sent_at_;                 /**< When it was sent. */
+  std::optional<timestamp>   consumed_at_;             /**< When it was consumed. */
+};
+
+/** @brief Values for recording a run's `workflow.receive` (ADR-0022). */
+export struct request_signal_request {
+  std::string                 run_id_;             /**< The run, `running`. */
+  std::uint64_t               expected_sequence_;  /**< The run's latest sequence, as its evaluation read it. */
+  std::string                 command_key_;        /**< The receive's command key, unique in the run. */
+  std::string                 name_;               /**< The signal name it waits for. */
+  std::optional<std::int64_t> timeout_ms_;         /**< 0 to 30 days, or none to wait without a deadline. */
+  std::string                 requested_event_id_; /**< The `signal.requested` event's identifier. */
+  std::string                 outcome_event_id_;   /**< The outcome event's identifier, if it settles at once. */
+  std::string                 correlation_id_;     /**< Cross-run correlation identifier. */
+  timestamp                   created_at_;         /**< Commit time. */
 };
 
 /** @brief How a durable timer's time was asked for (ADR-0021). */
@@ -554,6 +602,47 @@ public:
    * @return Number of timers fired.
    */
   auto fire_due_sleeps(timestamp now, const std::function<std::string()>& new_event_id) -> std::expected<std::size_t, error>;
+
+  /**
+   * @brief Send a signal to a run's inbox (ADR-0022).
+   *
+   * Authorized by the run's owners and idempotent by its request key. The signal never touches the run's history;
+   * when the run waits on its name with no control intent, the same transaction consumes the oldest signal of that
+   * name, records `signal.received` and makes the run runnable.
+   * @param request The signal.
+   * @return What the send did; `not_found` for a run the caller doesn't own, `invalid_data` for a bad name or
+   *         payload, `invalid_state` for an ended run or a full inbox.
+   */
+  auto send_signal(const signal_request& request) -> std::expected<signal_send_result, error>;
+
+  /**
+   * @brief Record a run's `workflow.receive` and settle it if it can (ADR-0022).
+   *
+   * One transaction, fenced on the run's sequence: the wait and `signal.requested`; then, with a matching signal in
+   * the inbox, `signal.received` and `runnable`; with a zero timeout and none, `signal.timed_out` and `runnable`;
+   * otherwise `waiting_signal`.
+   * @param request The receive.
+   * @return The run after it, or a `conflict` when it changed.
+   */
+  auto request_signal(const request_signal_request& request) -> std::expected<workflow_run, error>;
+
+  /**
+   * @brief Settle open receives: deliver a waiting signal, or time out a due wait (ADR-0022).
+   *
+   * Only waits whose run is `waiting_signal` with no control intent. A matching signal wins over a due timeout.
+   * Each settles in its own transaction and makes its run runnable.
+   * @param now Scan time.
+   * @param new_event_id Returns a new event identifier, once per wait.
+   * @return Number of waits settled.
+   */
+  auto settle_signal_waits(timestamp now, const std::function<std::string()>& new_event_id) -> std::expected<std::size_t, error>;
+
+  /**
+   * @brief Read a run's inbox, consumed signals included, in delivery order (ADR-0022).
+   * @param run_id The run.
+   * @return Its signals.
+   */
+  [[nodiscard]] auto signals(std::string_view run_id) const -> std::expected<std::vector<workflow_signal>, error>;
 
   /**
    * @brief Read one child group.

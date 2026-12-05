@@ -276,6 +276,8 @@ struct internals {
       return "it waits for a retry timer that falls after the wait ends";
     case store::run_status::waiting_timer:
       return "it sleeps on a durable timer that fires after the wait ends";
+    case store::run_status::waiting_signal:
+      return "it waits for a signal (run signal) that hasn't been sent";
     case store::run_status::waiting_children: {
       // ADR-0015: the run waits on its owned children, and each of those is blocked for a reason of its own.
       auto live = s.workflows->live_children(run.id_);

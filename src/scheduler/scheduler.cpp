@@ -22,7 +22,7 @@ auto store_error(std::string_view step, std::string_view message) -> error {
 auto pass_report::idle() const noexcept -> bool {
   return evaluations_started_ == 0U && activities_started_ == 0U && evaluations_in_flight_ == 0U && activities_in_flight_ == 0U &&
          children_started_ == 0U && child_groups_resolved_ == 0U && children_cancelled_ == 0U && runs_closed_ == 0U &&
-         activities_timed_out_ == 0U && sleeps_fired_ == 0U;
+         activities_timed_out_ == 0U && sleeps_fired_ == 0U && signal_waits_settled_ == 0U;
 }
 
 namespace {
@@ -270,6 +270,13 @@ auto scheduler::pass(limits const& bounds) -> std::expected<pass_report, error> 
     return std::unexpected(store_error("fire sleep timers", slept.error().message()));
   }
   report.sleeps_fired_ = *slept;
+
+  // 3c. Signals (ADR-0022): deliver a waiting signal, or time out a due receive.
+  auto received = p.workflows_->settle_signal_waits(now, [&p] { return p.identifiers_(); });
+  if (!received) {
+    return std::unexpected(store_error("settle signal waits", received.error().message()));
+  }
+  report.signal_waits_settled_ = *received;
 
   // 3b. Timeouts (ADR-0020): fail what waited past its call's deadline.
   auto timed_out = p.activities_->expire_timed_out(now, [&p] { return p.identifiers_(); });
