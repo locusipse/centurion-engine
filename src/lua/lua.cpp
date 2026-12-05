@@ -76,6 +76,11 @@ struct evaluation_state {
   std::vector<workflow::timer_command>      replayed_timers_{};
   std::optional<workflow::timer_command>    timer_{};
   std::size_t                               timer_ordinal_{};
+  // ADR-0022: recorded receives, consumed in order like timers.
+  std::span<const workflow::recorded_signal> signals_{};
+  std::vector<workflow::signal_command>      replayed_signals_{};
+  std::optional<workflow::signal_command>    signal_{};
+  std::size_t                                signal_ordinal_{};
 };
 
 int activity_boundary_sentinel;
@@ -91,6 +96,7 @@ int child_failure_sentinel;
 int invalid_argument_sentinel;
 int workflow_failed_sentinel;
 int timer_boundary_sentinel;
+int signal_boundary_sentinel;
 
 auto valid_utf8(std::string_view value) noexcept -> bool {
   std::size_t index{};
@@ -1023,6 +1029,78 @@ auto sleep_until(lua_State* state) -> int {
   return run_timer(state, store::timer_kind::until, "workflow.sleep_until");
 }
 
+// A signal name: 1 to 128 bytes of letters, digits, `.`, `:`, `_` and `-` (ADR-0022).
+auto valid_signal_name(std::string_view name) -> bool {
+  return !name.empty() && name.size() <= 128U && std::ranges::all_of(name, [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == ':' || c == '_' ||
+           c == '-';
+  });
+}
+
+// workflow.receive(key, name [, {timeout_ms = ms}]) -> the received payload's JSON, or nil when it timed out
+auto receive_signal(lua_State* state) -> int {
+  sandbox::refuse_while_unwinding(state, "workflow.receive");
+  auto& evaluation = evaluation_of(state);
+  if (evaluation.result_json_)
+    return luaL_error(state, "workflow.receive cannot be called after workflow.complete");
+  std::size_t                 key_length{};
+  const auto*                 key = luaL_checklstring(state, 1, &key_length);
+  std::size_t                 name_length{};
+  const auto*                 name = lua_type(state, 2) == LUA_TSTRING ? lua_tolstring(state, 2, &name_length) : nullptr;
+  std::optional<std::int64_t> timeout_ms;
+  std::string                 message;
+  if (key_length == 0U || key_length > 256U || name == nullptr || !valid_signal_name(std::string_view(name, name_length))) {
+    message = "workflow.receive takes a command key of 1 to 256 bytes and a signal name of 1 to 128 bytes of letters, "
+              "digits, '.', ':', '_' and '-'";
+  } else if (!lua_isnoneornil(state, 3)) {
+    if (!lua_istable(state, 3)) {
+      message = "workflow.receive's options must be a table";
+    } else if (auto unknown = unknown_keys(state, 3, {"timeout_ms"}); !unknown.empty()) {
+      message = std::format("workflow.receive has no option {}", unknown.front());
+    } else {
+      integer_option(state, 3, "timeout_ms", 0, maximum_sleep_ms, timeout_ms, message);
+    }
+  }
+  if (!message.empty()) {
+    centurion::engine::json::writer err_out;
+    err_out.begin_object();
+    err_out.key("code").value("invalid_argument");
+    err_out.key("message").value(message);
+    err_out.key("retryable").value(false);
+    err_out.end_object();
+    evaluation.error_json_ = err_out.finish().value_or(std::string{});
+    return stop_evaluation(state, invalid_argument_sentinel);
+  }
+  workflow::signal_command command{
+      .command_key_ = std::string(key, key_length), .name_ = std::string(name, name_length), .timeout_ms_ = timeout_ms};
+  if (!evaluation.command_keys_.insert(command.command_key_).second) {
+    evaluation.command_order_.push_back({.kind_ = workflow::command_kind::signal, .command_key_ = command.command_key_});
+    return invalid_history(
+        state, evaluation,
+        R"json({"code":"invalid_command_history","message":"Durable command key was emitted more than once","retryable":false})json");
+  }
+  const auto ordinal = evaluation.signal_ordinal_++;
+  if (ordinal >= evaluation.signals_.size()) {
+    evaluation.signal_ = std::move(command);
+    return stop_evaluation(state, signal_boundary_sentinel);
+  }
+  auto const& recorded = evaluation.signals_[ordinal];
+  evaluation.command_order_.push_back({.kind_ = workflow::command_kind::signal, .command_key_ = command.command_key_});
+  evaluation.replayed_signals_.push_back(std::move(command));
+  if (!recorded.settled_) {
+    // A receive settles in the transaction that makes its run runnable, and a resume waits while one is open, so
+    // an evaluation never meets an open receive it recorded; if one does, history is not what it should be.
+    return invalid_history(
+        state, evaluation,
+        R"json({"code":"invalid_command_history","message":"A signal receive was replayed before it settled","retryable":false})json");
+  }
+  if (recorded.payload_json_)
+    lua_pushlstring(state, recorded.payload_json_->data(), recorded.payload_json_->size());
+  else
+    lua_pushnil(state);
+  return 1;
+}
+
 // workflow.start(key, workflow, input) -> run id, or nil and the refusal JSON
 auto start_detached_run(lua_State* state) -> int {
   sandbox::refuse_while_unwinding(state, "workflow.start");
@@ -1153,7 +1231,8 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
 
   // `lua-5.5-v5` opens its standard-library subset and `json` (ADR-0007) before the `workflow` table is set, so
   // nothing the libraries do can touch it. Opening allocates, so it runs protected against the memory limit.
-  if (api == host_api::durable_v5 || api == host_api::durable_v6 || api == host_api::durable_v7 || api == host_api::durable_v8) {
+  if (api == host_api::durable_v5 || api == host_api::durable_v6 || api == host_api::durable_v7 || api == host_api::durable_v8 ||
+      api == host_api::durable_v9) {
     lua_pushcfunction(state, sandbox::open_v5);
     if (lua_pcall(state, 0, 0, 0) != LUA_OK) {
       return failure_result("lua_memory_limit");
@@ -1163,6 +1242,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
   lua_createtable(state, 0,
                   api == host_api::completion_v0                               ? 1
                   : api == host_api::durable_v1                                ? 3
+                  : api == host_api::durable_v9                                ? 15
                   : api == host_api::durable_v8                                ? 14
                   : api == host_api::durable_v7                                ? 12
                   : api == host_api::durable_v6                                ? 10
@@ -1180,7 +1260,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
     lua_setfield(state, -2, "activity");
     if (api == host_api::durable_v2 || api == host_api::durable_v3 || api == host_api::durable_v4 ||
         api == host_api::durable_v5 || api == host_api::durable_v6 || api == host_api::durable_v7 ||
-        api == host_api::durable_v8) {
+        api == host_api::durable_v8 || api == host_api::durable_v9) {
       lua_pushlightuserdata(state, std::addressof(execution));
       lua_pushcclosure(state, run_interaction, 1);
       lua_setfield(state, -2, "interact");
@@ -1189,7 +1269,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
     // calling it is an ordinary "attempt to call a nil value" runtime error -- the surface it was
     // admitted with, rather than a capability it silently gained because a newer one exists.
     if (api == host_api::durable_v4 || api == host_api::durable_v5 || api == host_api::durable_v6 ||
-        api == host_api::durable_v7 || api == host_api::durable_v8) {
+        api == host_api::durable_v7 || api == host_api::durable_v8 || api == host_api::durable_v9) {
       lua_pushlightuserdata(state, std::addressof(execution));
       lua_pushcclosure(state, hold_liveness, 1);
       lua_setfield(state, -2, "hold");
@@ -1198,7 +1278,8 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
       lua_setfield(state, -2, "release");
     }
     // ADR-0015: registered only for `durable_v6`, so an older definition keeps the surface it was admitted with.
-    if (api == host_api::durable_v6 || api == host_api::durable_v7 || api == host_api::durable_v8) {
+    if (api == host_api::durable_v6 || api == host_api::durable_v7 || api == host_api::durable_v8 ||
+        api == host_api::durable_v9) {
       for (auto const& [name, function] : std::initializer_list<std::pair<const char*, lua_CFunction>>{
                {"children", run_children}, {"child", run_child}, {"child_result", child_result}, {"start", start_detached_run}}) {
         lua_pushlightuserdata(state, std::addressof(execution));
@@ -1207,7 +1288,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
       }
     }
     // ADR-0020: registered from `durable_v7`.
-    if (api == host_api::durable_v7 || api == host_api::durable_v8) {
+    if (api == host_api::durable_v7 || api == host_api::durable_v8 || api == host_api::durable_v9) {
       execution.call_options_ = true;
       for (auto const& [name, function] : std::initializer_list<std::pair<const char*, lua_CFunction>>{
                {"try_activity", try_activity}, {"fail", fail_workflow}}) {
@@ -1216,14 +1297,20 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
         lua_setfield(state, -2, name);
       }
     }
-    // ADR-0021: registered only for `durable_v8`.
-    if (api == host_api::durable_v8) {
+    // ADR-0021: registered from `durable_v8`.
+    if (api == host_api::durable_v8 || api == host_api::durable_v9) {
       for (auto const& [name, function] :
            std::initializer_list<std::pair<const char*, lua_CFunction>>{{"sleep", sleep_for}, {"sleep_until", sleep_until}}) {
         lua_pushlightuserdata(state, std::addressof(execution));
         lua_pushcclosure(state, function, 1);
         lua_setfield(state, -2, name);
       }
+    }
+    // ADR-0022: registered from `durable_v9`.
+    if (api == host_api::durable_v9) {
+      lua_pushlightuserdata(state, std::addressof(execution));
+      lua_pushcclosure(state, receive_signal, 1);
+      lua_setfield(state, -2, "receive");
     }
   }
   lua_setglobal(state, "workflow");
@@ -1315,6 +1402,21 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
             .timer_                 = std::move(execution.timer_),
         };
       }
+      if (sentinel == std::addressof(signal_boundary_sentinel)) {
+        return workflow::evaluation_result{
+            .status_                = workflow::evaluation_status::receive_signal,
+            .result_json_           = std::nullopt,
+            .error_json_            = std::nullopt,
+            .replayed_commands_     = std::move(execution.replayed_commands_),
+            .activity_              = std::nullopt,
+            .replayed_interactions_ = std::move(execution.replayed_interactions_),
+            .interaction_           = std::nullopt,
+            .command_order_         = std::move(execution.command_order_),
+            .replayed_liveness_     = std::move(execution.replayed_liveness_),
+            .liveness_decisions_    = std::move(execution.liveness_decisions_),
+            .signal_                = std::move(execution.signal_),
+        };
+      }
       if (sentinel == std::addressof(child_failure_sentinel)) {
         return failure_result("child_failed", std::move(execution.replayed_commands_), std::move(execution.error_json_),
                               std::move(execution.replayed_interactions_), std::move(execution.command_order_),
@@ -1394,12 +1496,14 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
       .child_groups_          = context.child_groups_,
       .detached_starts_       = context.detached_starts_,
       .timers_                = context.timers_,
+      .signals_               = context.signals_,
   };
   auto result = evaluate_with(context, execution, api, limits);
   // Every disposition carries the groups and starts it replayed, failures included, so the worker can check them.
   result.replayed_children_ = std::move(execution.replayed_children_);
   result.replayed_starts_   = std::move(execution.replayed_starts_);
   result.replayed_timers_   = std::move(execution.replayed_timers_);
+  result.replayed_signals_  = std::move(execution.replayed_signals_);
   return result;
 }
 
@@ -1429,6 +1533,8 @@ auto engine_version(host_api api) noexcept -> std::string_view {
     return "lua-5.5-v7";
   case host_api::durable_v8:
     return "lua-5.5-v8";
+  case host_api::durable_v9:
+    return "lua-5.5-v9";
   }
   std::unreachable();
 }
@@ -1439,7 +1545,7 @@ auto make_evaluator(sandbox_limits limits) -> std::expected<workflow::evaluator,
 
 auto make_evaluator(host_api api, sandbox_limits limits) -> std::expected<workflow::evaluator, std::string> {
   if (api == host_api::durable_v3 || api == host_api::durable_v4 || api == host_api::durable_v5 || api == host_api::durable_v6 ||
-      api == host_api::durable_v7 || api == host_api::durable_v8) {
+      api == host_api::durable_v7 || api == host_api::durable_v8 || api == host_api::durable_v9) {
     return std::unexpected(std::format("the {} host surface requires a contract resolver", engine_version(api)));
   }
   if (limits.memory_bytes_ < 64U * 1024U || limits.instructions_ < hook_granularity) {
@@ -1454,8 +1560,8 @@ auto make_evaluator(host_api api, sandbox_limits limits) -> std::expected<workfl
 auto make_evaluator(host_api api, contract_resolver resolver, sandbox_limits limits)
     -> std::expected<workflow::evaluator, std::string> {
   if (api != host_api::durable_v3 && api != host_api::durable_v4 && api != host_api::durable_v5 && api != host_api::durable_v6 &&
-      api != host_api::durable_v7 && api != host_api::durable_v8) {
-    return std::unexpected("a contract resolver is accepted only for the durable_v3 to durable_v8 host surfaces");
+      api != host_api::durable_v7 && api != host_api::durable_v8 && api != host_api::durable_v9) {
+    return std::unexpected("a contract resolver is accepted only for the durable_v3 to durable_v9 host surfaces");
   }
   if (!resolver) {
     return std::unexpected(std::format("the {} host surface requires a non-empty contract resolver", engine_version(api)));

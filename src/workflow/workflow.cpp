@@ -108,6 +108,18 @@ auto validate_result(evaluation_result result) -> evaluation_result {
   if (!liveness_labels_valid(result.liveness_decisions_) || !liveness_labels_valid(result.replayed_liveness_)) {
     return internal_failure();
   }
+  if (result.signal_) {
+    auto const& command = *result.signal_;
+    if (result.status_ == evaluation_status::receive_signal && !result.timer_ && !result.result_json_ && !result.error_json_ &&
+        !result.activity_ && !result.interaction_ && !result.children_ && !result.detached_start_ &&
+        !command.command_key_.empty() && command.command_key_.size() <= 256U && !command.name_.empty() &&
+        command.name_.size() <= 128U &&
+        (!command.timeout_ms_ || (*command.timeout_ms_ >= 0 && *command.timeout_ms_ <= 2'592'000'000)))
+      return result;
+    return internal_failure();
+  }
+  if (result.status_ == evaluation_status::receive_signal)
+    return internal_failure();
   if (result.timer_) {
     if (result.status_ == evaluation_status::sleep && !result.result_json_ && !result.error_json_ && !result.activity_ &&
         !result.interaction_ && !result.children_ && !result.detached_start_ && !result.timer_->command_key_.empty() &&
@@ -214,7 +226,8 @@ auto load_interactions(std::span<const store::workflow_event> history, store::in
 struct recorded_children {
   std::vector<recorded_child_group>    groups_;
   std::vector<recorded_detached_start> starts_;
-  std::vector<recorded_timer>          timers_; // ADR-0021
+  std::vector<recorded_timer>          timers_;  // ADR-0021
+  std::vector<recorded_signal>         signals_; // ADR-0022
 };
 
 // One integer member of a timer event's payload.
@@ -299,6 +312,43 @@ auto load_children(std::span<const store::workflow_event> history, const store::
       if (!fired_at || timer == recorded.timers_.end())
         return std::unexpected(store::error(store::error_code::invalid_data, "timer.fired names no scheduled timer"));
       timer->fired_at_ = *fired_at;
+    } else if (event.event_type_ == "signal.requested") {
+      auto payload = json::document::parse(event.payload_json_);
+      if (!payload || !event.command_key_)
+        return std::unexpected(store::error(store::error_code::invalid_data, "signal.requested payload is malformed"));
+      auto name = optional_string(*payload, "name");
+      if (!name || !*name)
+        return std::unexpected(store::error(store::error_code::invalid_data, "signal.requested name is malformed"));
+      std::optional<std::int64_t> timeout;
+      if (auto field = payload->at_key("timeout_ms"); field && field->type() != json::value_type::null) {
+        timeout = timer_integer(*payload, "timeout_ms");
+        if (!timeout)
+          return std::unexpected(store::error(store::error_code::invalid_data, "signal.requested timeout is malformed"));
+      }
+      recorded.signals_.push_back(recorded_signal{.command_key_  = *event.command_key_,
+                                                  .name_         = std::move(**name),
+                                                  .timeout_ms_   = timeout,
+                                                  .payload_json_ = std::nullopt});
+    } else if (event.event_type_ == "signal.received" || event.event_type_ == "signal.timed_out") {
+      auto receive = event.command_key_
+                         ? std::ranges::find(recorded.signals_, *event.command_key_, &recorded_signal::command_key_)
+                         : recorded.signals_.end();
+      if (receive == recorded.signals_.end() || receive->settled_)
+        return std::unexpected(
+            store::error(store::error_code::invalid_data, std::format("{} names no open receive", event.event_type_)));
+      if (event.event_type_ == "signal.received") {
+        auto payload = json::document::parse(event.payload_json_);
+        if (!payload)
+          return std::unexpected(store::error(store::error_code::invalid_data, "signal.received payload is malformed"));
+        auto field = payload->at_key("payload");
+        if (!field)
+          return std::unexpected(store::error(store::error_code::invalid_data, "signal.received has no payload"));
+        auto text = json::minify(*field);
+        if (!text)
+          return std::unexpected(store::error(store::error_code::invalid_data, "signal.received payload is malformed"));
+        receive->payload_json_ = std::move(*text);
+      }
+      receive->settled_ = true;
     }
   }
   return recorded;
@@ -321,6 +371,15 @@ auto children_match(const evaluation_result& result, const recorded_children& re
     auto const& timer   = recorded.timers_[index];
     if (command.command_key_ != timer.command_key_ || command.kind_ != timer.kind_ ||
         command.requested_ms_ != timer.requested_ms_)
+      return false;
+  }
+  if (result.replayed_signals_.size() != recorded.signals_.size())
+    return false;
+  for (std::size_t index = 0; index < recorded.signals_.size(); ++index) {
+    auto const& command = result.replayed_signals_[index];
+    auto const& receive = recorded.signals_[index];
+    if (command.command_key_ != receive.command_key_ || command.name_ != receive.name_ ||
+        command.timeout_ms_ != receive.timeout_ms_)
       return false;
   }
   for (std::size_t index = 0; index < recorded.starts_.size(); ++index) {
@@ -349,6 +408,7 @@ auto expected_command_order(std::span<const store::workflow_event> history)
                       : event.event_type_ == "children.requested"    ? std::optional{command_kind::children}
                       : event.event_type_ == "child.started"         ? std::optional{command_kind::detached}
                       : event.event_type_ == "timer.scheduled"       ? std::optional{command_kind::timer}
+                      : event.event_type_ == "signal.requested"      ? std::optional{command_kind::signal}
                                                                      : std::nullopt;
     if (!kind)
       continue;
@@ -777,6 +837,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
         .child_groups_     = state->children_.groups_,
         .detached_starts_  = state->children_.starts_,
         .timers_           = state->children_.timers_,
+        .signals_          = state->children_.signals_,
     });
     result = validate_result(std::move(result));
   } catch (const std::exception&) {
@@ -985,6 +1046,28 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
       if (expected_control_race(slept.error()))
         co_return;
       throw store_failure("record a workflow timer", slept.error());
+    }
+    co_return;
+  }
+
+  if (result.status_ == evaluation_status::receive_signal) {
+    // ADR-0022: one transaction records the receive and takes a waiting signal, times out a poll, or waits.
+    auto const& command  = *result.signal_;
+    auto        received = _repository->request_signal(store::request_signal_request{
+        .run_id_             = state->run_.id_,
+        .expected_sequence_  = state->run_.last_event_sequence_,
+        .command_key_        = command.command_key_,
+        .name_               = command.name_,
+        .timeout_ms_         = command.timeout_ms_,
+        .requested_event_id_ = _identifiers(),
+        .outcome_event_id_   = _identifiers(),
+        .correlation_id_     = state->run_.root_run_id_,
+        .created_at_         = _clock(),
+    });
+    if (!received) {
+      if (expected_control_race(received.error()))
+        co_return;
+      throw store_failure("record a workflow receive", received.error());
     }
     co_return;
   }
@@ -1248,13 +1331,15 @@ auto replay(store::workflow_repository& workflows, store::activity_repository& a
         .child_groups_     = recorded_children->groups_,
         .detached_starts_  = recorded_children->starts_,
         .timers_           = recorded_children->timers_,
+        .signals_          = recorded_children->signals_,
     });
     result = validate_result(std::move(result));
   } catch (...) {
     result = internal_failure();
   }
   auto const commands = result.replayed_commands_.size() + result.replayed_interactions_.size() +
-                        result.replayed_children_.size() + result.replayed_starts_.size() + result.replayed_timers_.size();
+                        result.replayed_children_.size() + result.replayed_starts_.size() + result.replayed_timers_.size() +
+                        result.replayed_signals_.size();
   auto const report   = [&](replay_verdict verdict, std::string detail) {
     return replay_report{.verdict_ = verdict, .status_ = result.status_, .detail_ = std::move(detail), .commands_ = commands};
   };

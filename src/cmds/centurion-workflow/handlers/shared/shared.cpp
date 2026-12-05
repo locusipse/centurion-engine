@@ -62,6 +62,8 @@ auto evaluation_name(workflow::evaluation_status status) -> std::string_view {
     return "start_detached";
   case workflow::evaluation_status::sleep:
     return "sleep";
+  case workflow::evaluation_status::receive_signal:
+    return "receive_signal";
   }
   return "unknown";
 }

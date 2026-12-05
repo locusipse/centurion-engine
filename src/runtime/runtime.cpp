@@ -412,6 +412,8 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   auto v7_resolver = v5_resolver;
   // `lua-5.5-v8` (ADR-0021) is v7 plus durable timers, with the same resolver.
   auto v8_resolver = v5_resolver;
+  // `lua-5.5-v9` (ADR-0022) is v8 plus signals, with the same resolver.
+  auto v9_resolver = v5_resolver;
   if (auto registered =
           register_lua(lua::host_api::durable_v5, lua::make_evaluator(lua::host_api::durable_v5, std::move(v5_resolver)), false);
       !registered) {
@@ -429,6 +431,11 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   }
   if (auto registered =
           register_lua(lua::host_api::durable_v8, lua::make_evaluator(lua::host_api::durable_v8, std::move(v8_resolver)), false);
+      !registered) {
+    return std::unexpected(std::move(registered.error()));
+  }
+  if (auto registered =
+          register_lua(lua::host_api::durable_v9, lua::make_evaluator(lua::host_api::durable_v9, std::move(v9_resolver)), false);
       !registered) {
     return std::unexpected(std::move(registered.error()));
   }
@@ -784,6 +791,34 @@ auto runtime::evaluators() noexcept -> workflow::evaluator_registry& {
 
 auto runtime::new_identifier() -> std::string {
   return _state->uuids();
+}
+
+auto runtime::signal(signal_send const& request) -> std::expected<store::signal_send_result, error> {
+  auto const key = request.request_key_.empty() ? new_identifier() : request.request_key_;
+  // The digest covers what the send is, so a key reused for another signal is a conflict.
+  auto const digest = crypto::sha256_hex(std::format("signal\n{}\n{}\n{}\n{}", request.run_id_, request.lineage_ref_.value_or(""),
+                                                     request.name_, request.payload_json_));
+  auto       sent   = workflows().send_signal(store::signal_request{
+      .lineage_ref_    = request.lineage_ref_,
+      .run_id_         = request.run_id_,
+      .name_           = request.name_,
+      .payload_json_   = request.payload_json_,
+      .signal_id_      = new_identifier(),
+      .event_id_       = new_identifier(),
+      .correlation_id_ = request.run_id_,
+      .sent_at_        = utc_now(),
+      .request_        = store::request_identity{.scope_ = request.principal_, .key_ = key, .operation_digest_ = digest},
+  });
+  if (!sent) {
+    auto const& failure = sent.error();
+    auto const  code    = failure.code() == store::error_code::invalid_state  ? error_code::refused
+                          : failure.code() == store::error_code::conflict     ? error_code::conflict
+                          : failure.code() == store::error_code::not_found    ? error_code::not_found
+                          : failure.code() == store::error_code::invalid_data ? error_code::invalid
+                                                                              : error_code::store;
+    return std::unexpected(error(code, std::string(failure.message())));
+  }
+  return *sent;
 }
 
 auto runtime::default_engine_version() const -> std::string {
