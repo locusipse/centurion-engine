@@ -1,6 +1,6 @@
 # ADR 0001 — Conventions, naming and public dependencies
 
-**Status** · Proposed
+**Status** · Accepted
 
 ## Context
 

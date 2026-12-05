@@ -1,6 +1,7 @@
 # Extraction plan: centurion-engine
 
-Status: proposed. Survey baseline: `rdrsss/centurion` at `b98cb4aa`
+Status: P0 to P4 and P6 done; P5 (Centurion consumes the engine) not
+started. Survey baseline: `rdrsss/centurion` at `b98cb4aa`
 (November 2026). Every module size, dependency and migration fact below was
 read from that checkout. Where this plan goes beyond the code, it says so.
 
@@ -25,6 +26,9 @@ read from that checkout. Where this plan goes beyond the code, it says so.
   and their own CLI commands, ship their own Lua bundles, and build their own
   binary. planar-impulsor is the first consumer.
 - **Centurion becomes a consumer** of the engine, so nothing lives in two places.
+  Centurion is being re-scoped as a harness substrate
+  ([direction](https://github.com/locumipsum/centurion/blob/main/docs/direction.md)); its needs from agent loops are
+  [candidates in use cases](use-cases.md#candidates-from-agent-loops).
 - **Later, not now:** Python bindings (nanobind) over the same public API.
 - **Licence:** MIT with DCO sign-off, matching the decision made for Centurion.
 
@@ -220,8 +224,8 @@ needs an engine ADR.
 |---|---|---|---|
 | G1 | **No standard library in the sandbox, and JSON only as strings** | Scenarios read activity results (turn kind, timestamps, reply text) and branch on them. Without `string`/`table` and JSON there is no practical way to do that. | A new engine version (`lua-5.5-v5`) that opens a safe subset (`string`, `table`, `utf8`, `math` without `random`) and adds host `json.decode`/`json.encode` with canonical output. Deterministic by construction. Accepted as [ADR-0007](adr/0007-lua-v5-standard-library-and-json.md) and implemented: the runtime always serves `lua-5.5-v5`, by name. |
 | G2 | **One file per bundle**, and no `require` | planar-impulsor ships a Lua helper library (`continue_while_running` and so on) next to scenarios. | Either (a) a consumer build step concatenates the library and the scenario into the bundle's frozen entry, with no engine change, or (b) bundles become multi-file, frozen as a set, with a sandboxed `require` restricted to them (ADR). Start with (a). |
-| G3 | **One new durable command per evaluation**, so one outstanding activity per run | T-071's chat groups run concurrently, but each group is sequential inside. | Run each group as its own run (enough for T-071). Fan-out (child workflows or several outstanding commands) is already `Planned` in Centurion; take it up only when a scenario needs parallel steps inside one run. |
-| G4 | **No timers in Lua** (`timer.sleep` is `Planned`) | Windows such as "within 15 s of a turn end" and "5 min after a send". | Not needed: deadlines are absolute times computed in Lua from recorded timestamps, and passed to activities (`not_before`, `deadline`). The activity handler waits. History stays deterministic. |
+| G3 | **One new durable command per evaluation**, so one outstanding activity per run | T-071's chat groups run concurrently, but each group is sequential inside. | Built: `workflow.children` and `workflow.child` on `lua-5.5-v6` ([ADR-0015](adr/0015-child-workflows-and-fan-out.md)). |
+| G4 | **No timers in Lua** (`timer.sleep` is `Planned`) | Windows such as "within 15 s of a turn end" and "5 min after a send". | Built: `workflow.sleep` and `workflow.sleep_until` on `lua-5.5-v8` ([ADR-0021](adr/0021-durable-timers.md)). Before v8, deadlines were absolute times computed in Lua from recorded timestamps and passed to activities. |
 | G5 | **One attempt and no timeout for every activity** | Sends must not be retried. Waits are long (up to an hour). | Fine as it is: one attempt is what a send needs, and the handler enforces its own deadline and heartbeats its lease. Check lease and heartbeat behaviour for hour-long activities. |
 | G6 | **No consumer-owned schema** | planar-impulsor keeps chat bindings, operator notes and fixture locks. | Either the consumer gets its own migration series in the same file (the engine's separate version table makes this possible), or it keeps a sidecar file. Decide with 3.3. |
 | G7 | **A failure reason doesn't reach every client surface** (a known Centurion defect in library-consumption.md) | planar-impulsor's stop outcomes (`blocked`, `needs_session` and so on) must be visible to the CLI and the viewer. | The embedded CLI reads the store directly, so it can show the reason. Make the failure payload structured (`{"outcome":..., "reason":...}`). |
@@ -241,7 +245,7 @@ Each phase ends with a green build and green tests on the `debug` and
 | P2 Split `store` (per ADR-0002 to ADR-0006) | in three stages: P2a the SQLite layer, migrator and engine schema; P2b workflow and activity; P2c run control, interactions and bundles. The engine repositories and their tests (`workflow_repository_tests`, `activity_repository_tests`, `run_control_repository_tests`, `interaction_repository_tests`, `workflow_bundle_tests`, `activity_contract_tests`, `activity_effect_record_tests`, `store_tests` where they apply); the engine migration series (3.3) | store tests pass against the engine schema |
 | P3 Move the engine modules | `workflow`, `lua`, `activity`, `extension` and their tests (`tests/workflow`, `tests/lua`, `tests/activity`, `tests/extension`) | the replay, nondeterminism, recovery and extension tests pass |
 | P4 Runtime and CLI | the minimal composition (3.4), `centurion_engine::cli`, the `centurion-workflow` binary, an end-to-end test: install a bundle, run it, replay it, export it | `script run` completes a sample workflow; `run replay` reports no divergence; a forced edit reports `nondeterministic` |
-| P5 Centurion consumes the engine | a Centurion ADR (next number: **0058**) for depending on the engine and moving Centurion to C++26 (ADR-0001); Centurion's store keeps only its non-core repositories; the schema baseline migration (3.3 step 3) with backfills of `engine_requests` and `run_owners`; built-ins and `identity` move to Centurion (ADR-0006); the duplicated modules are deleted | Centurion's full test suite passes against the engine; the existing source-consumer tests still pass |
+| P5 Centurion consumes the engine | a Centurion ADR (next number: **0058**) for depending on the engine and moving Centurion to C++26 (ADR-0001); Centurion's store keeps only its non-core repositories; the schema baseline migration (3.3 step 3) with backfills of `engine_requests` and `run_owners`; built-ins and `identity` move to Centurion (ADR-0006); the duplicated modules are deleted. Centurion is being re-scoped as a harness substrate, so the console and daemon backfills may shrink | Centurion's full test suite passes against the engine; the existing source-consumer tests still pass |
 | P6 Gaps for planar-impulsor | engine ADRs and implementations for G1 and G8 (and G2/G6 as decided) | planar-impulsor's T-071 scenario runs against fake activities |
 | P7 Public release | resolve the `etc` blocker, add the licence and DCO, documentation | the repository can be made public |
 

@@ -6,18 +6,20 @@ partial or missing, and gets an example under [src/examples/](../src/examples/RE
 This page decides which ADR to write next. It is a plan, not a contract:
 each gap still needs its own ADR before it lands (see [CLAUDE.md](../CLAUDE.md)).
 
-Surveyed on 2026-12-03, against engine master `d6565ae`.
+Surveyed on 2026-12-03 against engine master `d6565ae`; updated on
+2026-12-05 against `a2639bc`.
 
 ## The consumers
 
 | Consumer | Language | What it runs today | What moving to the engine means |
 |---|---|---|---|
-| [planar-impulsor](https://github.com/rdrsss/planar-impulsor) | C++ | Lua scenarios on the engine: live chats with coding agents, long waits, an at-most-once `send` | Already a consumer |
-| Centurion (`centuriond`) | C++ | The original engine, in its own tree: one- and two-activity built-ins (`interactive.chat.turn`, `agent.run`) and host-installed bundles, served to the CLI, TUI and library clients over loopback TCP, Unix-socket gRPC and mutual-TLS gRPC | Replace its in-tree engine with this one; its planned coder/reviewer pipeline, multi-lane waves and triggers need shapes the engine doesn't have yet |
-| media-vault | Swift (macOS app + CLIs) | Its own durable workflow engine over GRDB/SQLite: `LibraryScan`, `SourceScan`, `GalleryIngestion`, `ThumbnailWarmup`, `FaceScan`, `MetadataImport`, `MetadataExport`, `HistoryRetention`, with leases, checkpoints, dedup keys, capacity lanes, and several equal executor processes per workspace | Replace that engine with Lua workflows whose activities call its existing capability clients (scanning, ingestion, thumbnail rendering, face analysis, metadata transfer) |
+| [planar-impulsor](https://github.com/locumipsum/planar-impulsor) | C++ | Lua scenarios on the engine: live chats with coding agents, long waits, an at-most-once `send` | Already a consumer |
+| Centurion | C++ | Harness substrate: agent loops as Lua workflows, with model calls and tools as native activities. Today it still runs the original engine in its own tree | Consumes the engine; agent loops press on replay cost, run length, progress, fork, rate limits and attachments ([candidates](#candidates-from-agent-loops)) |
+| media-vault | Swift (macOS app + CLIs) | Its own durable workflow engine over GRDB/SQLite: `LibraryScan`, `SourceScan`, `GalleryIngestion`, `ThumbnailWarmup`, `FaceScan`, `MetadataImport`, `MetadataExport`, `HistoryRetention`, with leases, checkpoints, dedup keys, capacity lanes, and several equal executor processes per workspace | Replace that engine with Lua workflows whose activities call its existing capability clients (scanning, ingestion, thumbnail rendering, face analysis, metadata transfer). It has no AI in it, so it tests the engine boundary |
 
-Centurion's planned workflows come from its `tech-spec.md`, `roadmap.md`
-(phases 6, 7 and 10) and `docs/workflow-engine.md` at `b98cb4aa`.
+Centurion's direction is in its [direction notes](https://github.com/locumipsum/centurion/blob/main/docs/direction.md); rows
+below that name Centurion's older pipeline (`tech-spec.md`, `roadmap.md` at
+`b98cb4aa`) predate it.
 media-vault's come from `src/MediaVaultWorkflows/` and its
 `docs/tech_spec.md` "Durable Workflows".
 
@@ -32,8 +34,8 @@ pattern or a limit (stated); **no**, needs an engine change.
 | S2 | **Sequential pipeline**: each step's result feeds the next | Centurion `interactive.chat.turn`; media-vault `SourceScan`, `GalleryIngestion` | yes | |
 | S3 | **Branching** on a step's result | media-vault `SourceScan` (reachable? authoritative? any galleries?); Centurion reviewer verdict routing | yes | Plain Lua over decoded results. [branch-and-loop](../src/examples/branch-and-loop/README.md) |
 | S4 | **Bounded loop**: repeat until a condition or a cap | Centurion request-changes loop (capped); media-vault `HistoryRetention` (delete pages until none left) | yes | Within the run's attempt budget. [branch-and-loop](../src/examples/branch-and-loop/README.md) |
-| S5 | **Long per-item loop** over thousands of items, resumable from where it stopped | media-vault `FaceScan`, `ThumbnailWarmup`; planned `ai_transcription` (hours to days) | partial | One activity per item doesn't scale: a run admits at most 65,536 attempts, and every evaluation replays the whole history, so cost grows with the square of the items. Pattern: one long activity per phase, or per chunk, that checkpoints through `evidence_publisher::publish_checkpoint` and resumes from its last checkpoint. Proven by [chunked-checkpoint](../src/examples/chunked-checkpoint/README.md): with an `idempotent` (or `pure`) effect, a process killed mid-phase leaves the attempt to expire, recovery returns the activity to pending, and the next attempt resumes after the last checkpoint. A `reconcilable` or `at_most_once` phase would park instead (see S16). Missing for unbounded work: history rollover (`continue_as_new`) |
-| S6 | **Fan-out / fan-in** to child workflows: wait for all, bounded concurrency, `fail_fast` or `collect_all` | media-vault `LibraryScan` (one child per source), `SourceScan` (one per gallery, thousands); Centurion coder waves | yes | `workflow.children` and `workflow.child` on `lua-5.5-v6` ([ADR-0015](adr/0015-child-workflows-and-fan-out.md)): a group of owned child runs, bounded concurrency, `collect_all` failures as values, `fail_fast` cancelling the rest. At most 10,000 children a group and a child ceiling of 64 a tree (not yet configurable). [fan-out](../src/examples/fan-out/README.md) |
+| S5 | **Long per-item loop** over thousands of items, resumable from where it stopped | media-vault `FaceScan`, `ThumbnailWarmup`; planned `ai_transcription` (hours to days) | partial | One activity per item doesn't scale: a run tree admits at most 1,048,576 attempts (16 by default), and every evaluation replays the whole history, so cost grows with the square of the items. Pattern: one long activity per phase, or per chunk, that checkpoints through `evidence_publisher::publish_checkpoint` and resumes from its last checkpoint. Proven by [chunked-checkpoint](../src/examples/chunked-checkpoint/README.md): with an `idempotent` (or `pure`) effect, a process killed mid-phase leaves the attempt to expire, recovery returns the activity to pending, and the next attempt resumes after the last checkpoint. A `reconcilable` or `at_most_once` phase would park instead (see S16). Missing for unbounded work: history rollover (`continue_as_new`) |
+| S6 | **Fan-out / fan-in** to child workflows: wait for all, bounded concurrency, `fail_fast` or `collect_all` | media-vault `LibraryScan` (one child per source), `SourceScan` (one per gallery, thousands); Centurion coder waves | yes | `workflow.children` and `workflow.child` on `lua-5.5-v6` ([ADR-0015](adr/0015-child-workflows-and-fan-out.md)): a group of owned child runs, bounded concurrency, `collect_all` failures as values, `fail_fast` cancelling the rest. At most 10,000 children a group and a child ceiling of 64 a tree (not yet configurable). [fan-out](../src/examples/fan-out/README.md). Fan-out in agent loops (parallel tool calls, subagents) maps to child runs; the open item is the fixed tree child ceiling of 64 (see the gaps) |
 | S7 | **Start and forget**: a workflow starts another and doesn't wait | media-vault `GalleryIngestion` → `ThumbnailWarmup`; source added → first scan → `FaceScan` | yes | `workflow.start` on `lua-5.5-v6` starts a detached root, recorded in the parent's history ([fan-out](../src/examples/fan-out/README.md)). Before v6, the pattern is a consumer activity that calls `start_bundle_run` with a request key derived from the run and step ([start-and-forget](../src/examples/start-and-forget/README.md)) |
 | S8 | **Compensation**: clean up when a step fails | media-vault `GalleryIngestion` (`recordRefreshFailure`, then rethrow); Centurion abort keeps evidence | yes | `workflow.try_activity` returns a failed step as `nil, error`, and `workflow.fail` ends the run with a structured reason, on `lua-5.5-v7` ([ADR-0020](adr/0020-call-options-and-failures-as-values.md)). Before v7, the pattern is an activity that reports an expected failure as a result. [compensation](../src/examples/compensation/README.md) |
 | S9 | **Human in the loop**: ask, wait, continue with the answer | Centurion open-question escalation | yes | `workflow.interact` (question, approval, choice, expiry) is built. Answering is through `interaction_repository`, from any connection to the database, or `centurion-workflow interaction list` and `interaction answer` ([CLI](cli.md)); [human-approval](../src/examples/human-approval/README.md) answers from a second runtime while the host's scheduler runs, and only the run's owner can list or answer its questions. Answering over the daemon transport waits for [ADR-0014](adr/0014-shared-engine-daemon.md) |
@@ -130,12 +132,27 @@ daemon Centurion needs, so both consumers drive one design.
 | Configurable child ceiling | S6 | media-vault | `child_ceiling` in the run budget and its profile, with ADR-0012's provenance; the default of 64 is fixed until then. Child workflows themselves (G3) are built: [ADR-0015](adr/0015-child-workflows-and-fan-out.md) |
 | Daemon transport, principals and push | H3, H5, S19 | both | A transport module and a `serve` that speaks it; [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |
 | Remote activity workers | H5 | media-vault | Claim, heartbeat and complete over the transport; [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |
-| Dedup and per-resource exclusion | S13 | media-vault | A start that joins the active run for its dedup key, and an exclusive key that holds a run in `pending` until the run holding it ends; [ADR-0023](adr/0023-deduplicated-starts-and-exclusive-keys.md) (accepted) |
+| Dedup and per-resource exclusion | S13 | media-vault | A start that joins the active run for its dedup key, and an exclusive key that holds a run in `pending` until the run holding it ends; [ADR-0023](adr/0023-deduplicated-starts-and-exclusive-keys.md) (accepted, not built) |
 | History rollover (`continue_as_new`) and a longer run deadline | S5, S17 | media-vault, Centurion | ADR |
 | Schedules and triggers | S11 | Centurion, media-vault | In the daemon; ADR |
 | Activity progress and priorities | S14, S18, S19 | media-vault | ADR |
 | Answering interactions over the transport | S9 | Centurion | Part of the daemon transport, [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted); the CLI answers today |
 | Settling ambiguous effects from outside evidence (G9) | S16 | planar-impulsor | ADR (already recorded in the [extraction plan](extraction-plan.md)) |
+
+## Candidates from agent loops
+
+What Centurion's agent loops will press on ([direction](https://github.com/locumipsum/centurion/blob/main/docs/direction.md)).
+These are candidates, not decisions: each needs an ADR, and each must pass
+the boundary test, so an application with no AI in it could use it.
+
+| Candidate | Today | Shapes |
+|---|---|---|
+| Cheaper evaluation of long runs | Every evaluation replays the whole history in a fresh Lua state, within 4 MiB and about 1M instructions (fixed defaults in `src/lua/lua.cppm`, not set through `runtime_options`). Options: history rollover, a snapshot, or a configurable evaluation budget | S4, S5 |
+| Runs longer than 24 hours | The run deadline is capped at 24 hours | S17 |
+| Live activity progress | `evidence_publisher::publish_checkpoint` records progress durably and callers can poll it; there is no push. [ADR-0014](adr/0014-shared-engine-daemon.md) defers progress on the follow stream to a later ADR | S19 |
+| Fork a run from history | A new run that replays another run's history up to sequence N, then diverges. Replay fails closed on divergence today | S21 |
+| A generic keyed rate limiter | Capacity lanes limit concurrency, not rate ([ADR-0017](adr/0017-claim-only-what-a-lane-can-take.md)) | S14 |
+| A content-addressed blob store for attachments (proposed) | Large data travels by reference only | S20 |
 
 ## Addendum: examples for every use case
 
@@ -163,4 +180,4 @@ tested with everything else. An example lands with the feature it shows, so
 | `scheduled` | S11 | schedules |
 | `swift-caller` | H5: a Swift package calling the daemon, with a Swift activity worker | daemon transport and remote workers |
 | `media-scan` | media-vault's `LibraryScan` → `SourceScan` → `GalleryIngestion` → `ThumbnailWarmup` chain, with fake capabilities | G3, dedup |
-| `coder-review` | Centurion's coder/reviewer pipeline with fake agents: waves, gates, verdict routing, an open question | buildable: G3 and failures as values are built |
+| `review-loop` | A generate-then-review pipeline with fake activities: waves, gates, verdict routing, an open question | buildable: G3 and failures as values are built |
