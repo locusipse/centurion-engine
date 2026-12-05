@@ -1219,3 +1219,58 @@ TEST_CASE("a drained handler's late outcome is accepted as the same result a liv
   CHECK(shared.invocations_ == 1U);
   CHECK(shared.effects_performed_ == 1U);
 }
+
+TEST_CASE("a proven outcome larger than its reservation settles what it actually consumed", "[extension][recovery][budget]") {
+  // The effect already happened, so reconciliation must neither refuse its proof nor hide its size.
+  // Acceptance used to commit while the reservation's settlement matched no row, which left the
+  // reservation `uncertain` for good, holding capacity, and the run never charged for the result.
+  recovery_workspace      workspace("proven-overrun");
+  auto                    connection = open_migrated(workspace.database_path());
+  st::workflow_repository workflows(connection);
+  st::activity_repository activities(connection);
+  const auto              run_id    = prepare_run(workflows, true);
+  const auto              scheduled = schedule_effectful(activities, run_id, st::activity_effect::at_most_once);
+  // Four result bytes reserved against a 15-byte proof.
+  auto claimed =
+      activities.claim_next(st::claim_activity_request{.worker_id_                  = "spawner",
+                                                       .attempt_id_                 = uuid(0x31),
+                                                       .now_                        = at(10),
+                                                       .lease_expires_at_           = at(100),
+                                                       .result_bytes_reservation_   = 4U,
+                                                       .evidence_bytes_reservation_ = 4U,
+                                                       .served_ = centurion::engine::store::testing::every_effect("acme.spawn")});
+  REQUIRE(claimed.has_value());
+  REQUIRE(claimed->has_value());
+  REQUIRE((**claimed).reservation_.has_value());
+  const auto content = std::string(proven_result);
+  REQUIRE(content.size() > (**claimed).reservation_->result_bytes_reserved_);
+
+  deterministic_ids       record_ids(0xa00);
+  ext::evidence_publisher publisher(activities, act::activity_context{.claim_ = **claimed, .cancellation_ = std::stop_token{}},
+                                    [&record_ids] { return record_ids(); });
+  REQUIRE(publisher.publish_intent("spawn:build", R"json({"argv":["build"]})json", at(20)).has_value());
+  REQUIRE(publisher.publish_evidence("spawn:build/exit", content, true, std::nullopt, at(30)).has_value());
+  auto recovered = activities.recover_expired(at(10'000));
+  REQUIRE(recovered.has_value());
+  REQUIRE(recovered->reconciliation_required_ == 1U);
+
+  deterministic_ids reconciler_ids(0xa20);
+  auto settled = ext::reconcile_recovered_activities(activities, [&reconciler_ids] { return reconciler_ids(); }, at(11'000), 16U);
+  INFO((settled.has_value() ? std::string_view{} : settled.error().message()));
+  REQUIRE(settled.has_value());
+  CHECK(settled->accepted_ == 1U);
+  auto accepted = activities.find(scheduled.id_);
+  REQUIRE(accepted.has_value());
+  REQUIRE(accepted->has_value());
+  CHECK((**accepted).status_ == st::activity_status::completed);
+
+  auto reservation = activities.resource_reservation(uuid(0x31));
+  REQUIRE(reservation.has_value());
+  REQUIRE(reservation->has_value());
+  CHECK((**reservation).status_ == "settled");
+  auto budget = activities.resource_budget(run_id);
+  REQUIRE(budget.has_value());
+  REQUIRE(budget->has_value());
+  CHECK((**budget).result_bytes_used_ == content.size());
+  CHECK((**budget).settled_attempts_ == 1U);
+}
