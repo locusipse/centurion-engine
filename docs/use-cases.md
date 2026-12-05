@@ -130,7 +130,7 @@ daemon Centurion needs, so both consumers drive one design.
 | Configurable child ceiling | S6 | media-vault | `child_ceiling` in the run budget and its profile, with ADR-0012's provenance; the default of 64 is fixed until then. Child workflows themselves (G3) are built: [ADR-0015](adr/0015-child-workflows-and-fan-out.md) |
 | Daemon transport, principals and push | H3, H5, S19 | both | A transport module and a `serve` that speaks it; [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |
 | Remote activity workers | H5 | media-vault | Claim, heartbeat and complete over the transport; [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |
-| Durable timers | S10 | both | `workflow.sleep` and `workflow.sleep_until` on `lua-5.5-v8`, a `waiting_timer` run status; [ADR-0021](adr/0021-durable-timers.md) (proposed) |
+| Durable timers | S10 | both | `workflow.sleep` and `workflow.sleep_until` on `lua-5.5-v8`, a `waiting_timer` run status; [ADR-0021](adr/0021-durable-timers.md) (accepted) |
 | Dedup and per-resource exclusion | S13 | media-vault | A start that joins the active run for a key, and named locks across runs; ADR |
 | History rollover (`continue_as_new`) and a longer run deadline | S5, S17 | media-vault, Centurion | ADR |
 | Signals | S12 | Centurion, media-vault | ADR |

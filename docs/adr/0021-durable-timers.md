@@ -1,6 +1,6 @@
 # ADR 0021 — Durable timers
 
-**Status** · Proposed
+**Status** · Accepted
 
 ## Context
 
