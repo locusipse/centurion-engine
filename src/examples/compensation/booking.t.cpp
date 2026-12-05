@@ -1,5 +1,6 @@
-// Runs the compensation example: a declined card releases the hold, a good card keeps it, and a failing
-// activity fails the run before the script can compensate (the gap S8 in docs/use-cases.md).
+// Runs the compensation example: a declined card releases the hold, a good card keeps it, and on lua-5.5-v5 a
+// failing activity fails the run before the script can compensate. On lua-5.5-v7 the failure is a value, so the
+// script releases the hold and fails the run with its own reason (ADR-0020).
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.engine.async;
@@ -32,10 +33,11 @@ struct fixture {
     return std::move(*opened);
   }
 
-  auto book(std::string_view card) -> st::workflow_run {
+  auto book(std::string_view card, bool v7 = false) -> st::workflow_run {
     auto run = example::support::run_script(
-        host, {.file_       = example::compensation::workflow_file(),
-               .input_json_ = std::format(R"({{"item":"room-12","amount":120,"card":"{}"}})", card)});
+        host, {.file_           = v7 ? example::compensation::workflow_file_v7() : example::compensation::workflow_file(),
+               .input_json_     = std::format(R"({{"item":"room-12","amount":120,"card":"{}"}})", card),
+               .engine_version_ = v7 ? "lua-5.5-v7" : "lua-5.5-v5"});
     REQUIRE(run.has_value());
     return std::move(*run);
   }
@@ -66,4 +68,16 @@ TEST_CASE("compensation can't run when an activity fails: the run fails and the 
   REQUIRE(run.error_json_.has_value());
   CHECK(run.error_json_->find("payment_unavailable") != std::string::npos);
   CHECK(test.stock->holds() == std::vector<std::string>{"hold-room-12"});
+}
+
+TEST_CASE("compensation on v7 releases the hold when payment fails, and fails the run with its reason",
+          "[example][compensation]") {
+  auto       test = fixture{};
+  auto const run  = test.book("broken", true);
+  CHECK(run.status_ == st::run_status::failed);
+  CHECK(run.error_json_ == R"({"cause":"payment_unavailable","code":"payment_failed","released":"hold-room-12"})");
+  CHECK(test.stock->holds().empty());
+  // The paths that already worked are unchanged.
+  CHECK(test.book("declined", true).result_json_ == R"({"reason":"card declined","status":"declined"})");
+  CHECK(test.book("ok", true).result_json_ == R"({"hold":"hold-room-12","status":"booked"})");
 }

@@ -39,4 +39,8 @@ export [[nodiscard]] auto activities(std::shared_ptr<inventory> stock) -> std::v
 /// @return The path, in the example's source directory.
 export [[nodiscard]] auto workflow_file() -> std::filesystem::path;
 
+/// Where `book_v7.lua` is: the same booking on `lua-5.5-v7`, which compensates a failed payment too (ADR-0020).
+/// @return The path, in the example's source directory.
+export [[nodiscard]] auto workflow_file_v7() -> std::filesystem::path;
+
 } // namespace centurion::engine::example::compensation

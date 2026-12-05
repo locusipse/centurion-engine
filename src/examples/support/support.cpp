@@ -129,7 +129,7 @@ auto run_script(runtime::runtime& host, script_request const& request) -> std::e
   }
   auto started = runtime::start_script_run(host, runtime::script_start{.source_         = std::move(*source),
                                                                        .name_           = request.file_.stem().string(),
-                                                                       .engine_version_ = "lua-5.5-v5",
+                                                                       .engine_version_ = request.engine_version_,
                                                                        .input_json_     = request.input_json_,
                                                                        .principal_      = request.principal_});
   if (!started) {

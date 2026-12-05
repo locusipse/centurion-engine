@@ -72,9 +72,11 @@ export struct script_request {
   std::string               input_json_{"{}"};                  ///< The run's input.
   std::string               principal_{"local"};                ///< Who starts and owns the run.
   std::chrono::milliseconds timeout_{std::chrono::seconds{30}}; ///< The longest wait for it to settle.
+  std::string               engine_version_{"lua-5.5-v5"};      ///< The Lua surface it runs on.
 };
 
-/// Starts @p request's script on `lua-5.5-v5` and runs the engine until the run settles.
+/// Starts @p request's script on its engine version, `lua-5.5-v5` unless it names another, and runs the engine
+/// until the run settles.
 /// @param host The runtime. If its scheduler isn't running, this starts it and stops it once the run
 ///             settles, which leaves other runs' activities still in flight to wait out their leases;
 ///             start the scheduler first when other runs are moving too.

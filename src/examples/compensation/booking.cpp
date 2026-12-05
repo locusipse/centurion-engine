@@ -80,4 +80,8 @@ auto workflow_file() -> std::filesystem::path {
   return std::filesystem::path{EXAMPLE_DIR} / "book.lua";
 }
 
+auto workflow_file_v7() -> std::filesystem::path {
+  return std::filesystem::path{EXAMPLE_DIR} / "book_v7.lua";
+}
+
 } // namespace centurion::engine::example::compensation
