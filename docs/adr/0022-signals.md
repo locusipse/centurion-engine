@@ -1,6 +1,6 @@
 # ADR 0022 — Signals
 
-**Status** · Proposed
+**Status** · Accepted
 
 ## Context
 
