@@ -132,7 +132,7 @@ daemon Centurion needs, so both consumers drive one design.
 | Remote activity workers | H5 | media-vault | Claim, heartbeat and complete over the transport; [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |
 | Dedup and per-resource exclusion | S13 | media-vault | A start that joins the active run for a key, and named locks across runs; ADR |
 | History rollover (`continue_as_new`) and a longer run deadline | S5, S17 | media-vault, Centurion | ADR |
-| Signals | S12 | Centurion, media-vault | ADR |
+| Signals | S12 | Centurion, media-vault | A per-run inbox outside history, `workflow.receive` with a timeout on `lua-5.5-v9`, a `waiting_signal` run status, and `run signal`; [ADR-0022](adr/0022-signals.md) (proposed) |
 | Schedules and triggers | S11 | Centurion, media-vault | In the daemon; ADR |
 | Activity progress and priorities | S14, S18, S19 | media-vault | ADR |
 | Answering interactions from the CLI and transports | S9 | Centurion | CLI command; part of the transport ADR, [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |
