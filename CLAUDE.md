@@ -25,7 +25,7 @@ Find the area you're touching and read that source of truth first.
 | Example consumers, and how to add one | [src/examples/README.md](src/examples/README.md) |
 | Consumers' workflow shapes and hosting, what's supported, the gaps, and the examples planned | [docs/use-cases.md](docs/use-cases.md) |
 | Toolchain, presets, sanitizers, editor setup | [docs/toolchain.md](docs/toolchain.md) |
-| Engine semantics not yet moved (replay, Lua host, activities, schema) | Centurion's `docs/workflow-engine.md` and `docs/data-model.md` at `b98cb4aa` |
+| Engine semantics: replay, the Lua host surfaces, activities | [docs/cli.md#host-surfaces](docs/cli.md#host-surfaces), [docs/data-model.md](docs/data-model.md) and the [ADRs](docs/adr/README.md) |
 
 Register every new README or guide in this table or from a linked document.
 One source of truth per fact: link, don't duplicate. Update docs in the same
@@ -33,6 +33,10 @@ change as the code they describe.
 
 ## Rules
 
+- **Engine boundary.** The engine never learns the words model, prompt,
+  token or tool. media-vault, a Swift macOS app with no AI in it, is the
+  consumer that tests the boundary: if an application like it could not use
+  a feature, the feature belongs in Centurion, not here.
 - Named modules and `import std;` for first-party code. Modules are
   `centurion.engine.<name>`, namespaces `centurion::engine::<name>`
   ([ADR-0001](docs/adr/0001-conventions-naming-and-public-dependencies.md)).

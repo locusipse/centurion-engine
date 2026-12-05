@@ -20,7 +20,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 
 | ADR | Title | Status |
 |---|---|---|
-| [0001](0001-conventions-naming-and-public-dependencies.md) | Conventions, naming and public dependencies | Proposed |
+| [0001](0001-conventions-naming-and-public-dependencies.md) | Conventions, naming and public dependencies | Accepted |
 | [0002](0002-engine-owned-request-idempotency.md) | Engine-owned request idempotency | Accepted |
 | [0003](0003-generic-run-ownership.md) | Generic run ownership | Accepted |
 | [0004](0004-composable-engine-transactions.md) | Composable engine transactions | Accepted |
@@ -45,7 +45,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0023](0023-deduplicated-starts-and-exclusive-keys.md) | Deduplicated starts and exclusive keys | Accepted |
 
 The first consumer was called herdr-prompter until 2026-12-01 and is now
-[planar-impulsor](https://github.com/rdrsss/planar-impulsor) (binary
+[planar-impulsor](https://github.com/locumipsum/planar-impulsor) (binary
 `impulsor`, activities `impulsor.<name>@1`). Accepted ADRs keep the old name
 as written.
 

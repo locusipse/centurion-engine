@@ -18,7 +18,9 @@ history in one SQLite file. So:
   after a crash the engine can tell whether the effect happened instead of
   guessing.
 
-It runs in-process: no daemon, no server, no network. The engine's own CLI,
+It runs in-process. `centurion-workflow serve` runs a long-lived scheduler
+over the same file, but there is no network transport yet
+([ADR-0014](docs/adr/0014-shared-engine-daemon.md)). The engine's own CLI,
 `centurion-workflow`, is one such program, and so is any consumer you build.
 
 ## A first look
@@ -124,16 +126,22 @@ What a consumer may and may not do with the engine's tables is in
 
 ## Status
 
-The engine is built and in use. Its first consumer is
-[planar-impulsor](https://github.com/rdrsss/planar-impulsor), which drives
-live chats with coding agents from Lua scenarios. The engine was extracted
-from Centurion, which will consume it too. Centurion's agent runtime, model
-router, tool gateway and daemon stay there.
+The engine is built and in use. Its consumers:
 
-Not built yet: parallel steps within one run, durable timers in Lua,
-multi-file bundles, settling an ambiguous effect from outside evidence, and
-installable packages. The open gaps are listed in the
-[extraction plan](docs/extraction-plan.md#5-gaps-found-for-the-first-consumer-planar-impulsor).
+- [planar-impulsor](https://github.com/locumipsum/planar-impulsor), the first,
+  in use: it drives live chats with coding agents from Lua scenarios.
+- Centurion, from which the engine was extracted, planned: a harness
+  substrate whose loops are Lua workflows over native activities
+  ([direction](https://github.com/locumipsum/centurion/blob/main/docs/direction.md)).
+- media-vault, planned: a Swift macOS app with no AI in it.
+
+Not built yet: the daemon transport
+([ADR-0014](docs/adr/0014-shared-engine-daemon.md)), deduplicated starts and
+exclusive keys ([ADR-0023](docs/adr/0023-deduplicated-starts-and-exclusive-keys.md),
+accepted), history rollover, activity progress, schedules, multi-file
+bundles, settling an ambiguous effect from outside evidence, and installable
+packages. The open gaps are listed in
+[use cases](docs/use-cases.md#gaps-in-the-order-the-consumers-need-them).
 
 ## Documents
 

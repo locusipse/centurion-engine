@@ -226,7 +226,7 @@ auto main(int argc, char** argv) -> int {
   namespace rt  = centurion::engine::runtime;
   auto options        = rt::runtime_options{.extensions_ = make_extensions()};
   cli::application app("impulsor", "Scripted live chats with coding agents");
-  app.add_global({.name_ = "database", .help_ = "SQLite database file", .default_ = "herdr.db"});
+  app.add_global({.name_ = "database", .help_ = "SQLite database file", .default_ = "impulsor.db"});
   app.add(cli::command{
       .path_    = {"prompt", "send"},
       .help_    = "send a prompt",
@@ -250,7 +250,5 @@ registered. A complete consumer, with an activity and a bundle, is the
 
 - `run history --follow`, listed in the [extraction plan](extraction-plan.md#4-the-engine-cli),
   isn't built yet. Re-run `run history`, or use `--wait` on the start.
-- Answering interactions from the CLI isn't built. The plan doesn't list it,
-  and consumers answer through their own commands.
 - Embedding bundles in a consumer's binary (plan section 4) isn't built:
   point `bundle install` at a directory instead.
