@@ -130,7 +130,7 @@ daemon Centurion needs, so both consumers drive one design.
 | Configurable child ceiling | S6 | media-vault | `child_ceiling` in the run budget and its profile, with ADR-0012's provenance; the default of 64 is fixed until then. Child workflows themselves (G3) are built: [ADR-0015](adr/0015-child-workflows-and-fan-out.md) |
 | Daemon transport, principals and push | H3, H5, S19 | both | A transport module and a `serve` that speaks it; [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |
 | Remote activity workers | H5 | media-vault | Claim, heartbeat and complete over the transport; [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |
-| Dedup and per-resource exclusion | S13 | media-vault | A start that joins the active run for its dedup key, and an exclusive key that holds a run in `pending` until the run holding it ends; [ADR-0023](adr/0023-deduplicated-starts-and-exclusive-keys.md) (proposed) |
+| Dedup and per-resource exclusion | S13 | media-vault | A start that joins the active run for its dedup key, and an exclusive key that holds a run in `pending` until the run holding it ends; [ADR-0023](adr/0023-deduplicated-starts-and-exclusive-keys.md) (accepted) |
 | History rollover (`continue_as_new`) and a longer run deadline | S5, S17 | media-vault, Centurion | ADR |
 | Schedules and triggers | S11 | Centurion, media-vault | In the daemon; ADR |
 | Activity progress and priorities | S14, S18, S19 | media-vault | ADR |

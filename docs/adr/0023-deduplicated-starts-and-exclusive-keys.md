@@ -1,6 +1,6 @@
 # ADR 0023 — Deduplicated starts and exclusive keys
 
-**Status** · Proposed
+**Status** · Accepted
 
 ## Context
 

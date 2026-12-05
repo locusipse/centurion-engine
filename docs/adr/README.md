@@ -42,7 +42,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0020](0020-call-options-and-failures-as-values.md) | Retry policy and timeouts per call, and activity failures as values | Accepted |
 | [0021](0021-durable-timers.md) | Durable timers | Accepted |
 | [0022](0022-signals.md) | Signals | Accepted |
-| [0023](0023-deduplicated-starts-and-exclusive-keys.md) | Deduplicated starts and exclusive keys | Proposed |
+| [0023](0023-deduplicated-starts-and-exclusive-keys.md) | Deduplicated starts and exclusive keys | Accepted |
 
 The first consumer was called herdr-prompter until 2026-12-01 and is now
 [planar-impulsor](https://github.com/rdrsss/planar-impulsor) (binary
