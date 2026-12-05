@@ -1,6 +1,6 @@
 # ADR 0020 — Retry policy and timeouts per call, and activity failures as values
 
-**Status** · Proposed
+**Status** · Accepted
 
 ## Context
 
