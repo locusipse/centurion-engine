@@ -9,7 +9,7 @@ other code.
 |---|---|
 | [hello-activity](hello-activity/README.md) | Registering a consumer activity, installing a Lua bundle that calls it, running it until it settles, and inspecting the run with `centurion-workflow` |
 | [branch-and-loop](branch-and-loop/README.md) | Branching on results and a capped loop, with keys that replay (S3, S4) |
-| [compensation](compensation/README.md) | Undoing a step when a later one is declined, and what happens when an activity fails instead (S8) |
+| [compensation](compensation/README.md) | Undoing a step when a later one is declined or fails, on v5 by a result and on v7 with `try_activity` and `workflow.fail` (S8) |
 | [start-and-forget](start-and-forget/README.md) | A run that starts another and doesn't wait, made safe to repeat by a request key (S7) |
 | [chunked-checkpoint](chunked-checkpoint/README.md) | Long work in one activity that checkpoints, and resumes after its process is killed (S5) |
 | [long-activity](long-activity/README.md) | An activity that works for longer than its lease, kept by heartbeats (S17) |
@@ -19,6 +19,7 @@ other code.
 | [capacity-lanes](capacity-lanes/README.md) | Concurrency limits per activity type and per process, shared by every run (S14) |
 | [shared-daemon](shared-daemon/README.md) | One daemon process serving a consumer's activities, and callers in other processes using `centurion-workflow` as different principals (H3) |
 | [fan-out](fan-out/README.md) | A parent waiting on owned child runs with a concurrency bound, reading their results, then starting a detached run (S6, S7) |
+| [retry-backoff](retry-backoff/README.md) | Per-call retries with backoff, a code that is never retried, and a deadline, on `lua-5.5-v7` (S15) |
 
 ## Building and running
 

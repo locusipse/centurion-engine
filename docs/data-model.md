@@ -447,6 +447,8 @@ stateDiagram-v2
   running --> pending: lease expired or released, safe to repeat
   running --> reconciliation_required: lease expired or released, unsafe to repeat
   waiting_retry --> pending: retry timer fires
+  pending --> failed: timeout_at passed (ADR-0020)
+  waiting_retry --> failed: timeout_at passed (ADR-0020)
   reconciliation_required --> completed: reconciled outcome accepted
   pending --> cancelled
   running --> cancelled
@@ -458,6 +460,21 @@ stateDiagram-v2
 
 The schema also allows `waiting_user` and `abandoned` for an activity; the
 store does not enter them today.
+
+A `lua-5.5-v7` call can freeze a retry policy and timeouts in
+`retry_policy_json` ([ADR-0020](adr/0020-call-options-and-failures-as-values.md)).
+The worker then decides each retry from the policy: the failure must be
+retryable, the call must have attempts left, and the delay follows the
+call's backoff. The call's `timeout_ms` becomes `timeout_at` when the
+activity is scheduled:
+
+- **Running:** the worker fails the activity, for good, with
+  `activity_timed_out`. An effect that isn't safe to repeat goes to
+  `reconciliation_required` instead.
+- **Pending or retrying:** a scheduler pass fails it.
+
+An `attempt_timeout_ms` fails only the attempt, as a retryable
+`attempt_timed_out`.
 
 ### Attempts, timers and reservations
 

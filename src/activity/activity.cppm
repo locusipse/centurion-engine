@@ -165,6 +165,9 @@ export class activity_worker {
       -> std::expected<std::string, error>;
   auto execute(std::shared_ptr<execution_state> state) -> async::task<void>;
   auto heartbeat(std::shared_ptr<execution_state> state) -> async::task<void>;
+  auto record_failure(execution_state& execution, const execution_result& result, bool unresolved, store::timestamp finished_at)
+      -> void;
+  auto time_out(const std::shared_ptr<execution_state>& state) -> void;
 
 public:
   /** @brief Activity workers cannot be copied. */

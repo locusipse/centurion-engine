@@ -153,7 +153,9 @@ auto command_matches(const activity_command& command, const store::activity& rec
          command.reconciliation_policy_json_ == recorded.reconciliation_policy_json_ &&
          command.late_result_policy_json_ == recorded.late_result_policy_json_ && command.input_json_ == recorded.input_json_ &&
          command.input_sha256_ == recorded.input_sha256_ && command.retry_policy_json_ == recorded.retry_policy_json_ &&
-         command.timeout_at_ == recorded.timeout_at_ && command.contract_id_ == recorded.contract_id_;
+         // ADR-0020: a v7 call's deadline is derived from its policy when scheduled, so only a command that sets one
+         // compares it; the policy document itself is compared above.
+         (!command.timeout_at_ || command.timeout_at_ == recorded.timeout_at_) && command.contract_id_ == recorded.contract_id_;
 }
 
 auto load_activities(std::span<const store::workflow_event> history, store::activity_repository& repository)

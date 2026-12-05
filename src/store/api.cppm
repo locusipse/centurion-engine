@@ -1332,6 +1332,18 @@ public:
   auto fire_due_timers(timestamp now) -> std::expected<std::size_t, error>;
 
   /**
+   * @brief Fail every pending or retrying activity whose `timeout_at` has passed (ADR-0020).
+   *
+   * Each fails with `activity_timed_out`, which isn't retryable; its retry timer is cancelled, `activity.failed` is
+   * recorded, and its run becomes runnable. A run with a control intent is left for its control to settle. A running
+   * activity is its worker's to time out; if the worker is lost, recovery returns the activity here.
+   * @param now Scan time.
+   * @param new_event_id Returns a new event identifier, once per expired activity.
+   * @return Number of activities expired.
+   */
+  auto expire_timed_out(timestamp now, const std::function<std::string()>& new_event_id) -> std::expected<std::size_t, error>;
+
+  /**
    * @brief Reconcile all expired running leases according to effect class.
    * @param now Recovery scan time.
    * @return Counts returned to pending and stopped for reconciliation.
@@ -1339,7 +1351,7 @@ public:
   auto recover_expired(timestamp now) -> std::expected<activity_recovery, error>;
 
   /**
-   * @brief Read the earliest moment at which `fire_due_timers` or `recover_expired` has work.
+   * @brief Read the earliest moment at which `fire_due_timers`, `expire_timed_out` or `recover_expired` has work.
    *
    * The earliest pending retry timer that `fire_due_timers` would fire (its run has no control intent
    * and the activity's cancellation generation is current), and the earliest running lease. A scheduler
