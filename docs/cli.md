@@ -101,6 +101,14 @@ complete, interact and hold, but scheduling an activity fails it with
 runtime has extensions and to `lua-5.5-v2` otherwise; pass
 `--engine-version lua-5.5-v5` to use v5.
 
+`lua-5.5-v6` is v5 plus `workflow.child`, `workflow.children`,
+`workflow.child_result` and `workflow.start`
+([ADR-0015](adr/0015-child-workflows-and-fan-out.md)), and is always
+served. The runtime doesn't resolve child workflow names, start children
+or resolve groups yet. A detached start is refused with `not_configured`,
+and a run that issues `workflow.child` or `workflow.children` records the
+group and stays `waiting_children`.
+
 The engine's own binary registers no activities, so its runs can complete,
 interact, hold and release. A run that schedules an activity waits in
 `waiting_activity` until a process that serves that activity's type and

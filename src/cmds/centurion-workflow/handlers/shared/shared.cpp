@@ -52,6 +52,10 @@ auto evaluation_name(workflow::evaluation_status status) -> std::string_view {
     return "request_interaction";
   case workflow::evaluation_status::waiting_interaction:
     return "waiting_interaction";
+  case workflow::evaluation_status::start_children:
+    return "start_children";
+  case workflow::evaluation_status::start_detached:
+    return "start_detached";
   }
   return "unknown";
 }

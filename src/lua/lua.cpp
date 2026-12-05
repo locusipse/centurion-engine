@@ -58,6 +58,17 @@ struct evaluation_state {
   std::optional<std::string>                   result_json_;
   std::optional<std::string>                   error_json_;
   const contract_resolver*                     contract_resolver_{};
+  // ADR-0015: recorded groups and detached starts, consumed in order like activities.
+  std::span<const workflow::recorded_child_group>    child_groups_{};
+  std::span<const workflow::recorded_detached_start> detached_starts_{};
+  std::vector<workflow::child_group_command>         replayed_children_{};
+  std::optional<workflow::child_group_command>       children_{};
+  std::vector<workflow::detached_start_command>      replayed_starts_{};
+  std::optional<workflow::detached_start_command>    detached_start_{};
+  std::size_t                                        group_ordinal_{};
+  std::size_t                                        start_ordinal_{};
+  // Item key to position in a recorded group's settled items, built on a group's first `child_result`.
+  std::map<std::size_t, std::unordered_map<std::string_view, std::size_t>> settled_index_{};
 };
 
 int activity_boundary_sentinel;
@@ -67,6 +78,9 @@ int contract_refused_sentinel;
 int interaction_boundary_sentinel;
 int interaction_pending_sentinel;
 int interaction_failure_sentinel;
+int children_boundary_sentinel;
+int detached_boundary_sentinel;
+int child_failure_sentinel;
 
 auto valid_utf8(std::string_view value) noexcept -> bool {
   std::size_t index{};
@@ -409,6 +423,343 @@ auto release_liveness(lua_State* state) -> int {
   return record_liveness_decision(state, false);
 }
 
+// ---- ADR-0015: child workflows --------------------------------------------------------------------------------
+
+constexpr std::size_t   maximum_child_items       = 10'000;
+constexpr std::size_t   maximum_reported_failures = 100;
+constexpr std::uint32_t default_child_concurrency = 8;
+
+auto valid_child_item_key(std::string_view key) noexcept -> bool {
+  return !key.empty() && key.size() <= 128U && std::ranges::all_of(key, workflow::is_permitted_liveness_byte);
+}
+
+auto valid_workflow_ref(std::string_view ref) noexcept -> bool {
+  return !ref.empty() && ref.size() <= 256U;
+}
+
+auto evaluation_of(lua_State* state) -> evaluation_state& {
+  return *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
+}
+
+auto group_digest(const workflow::child_group_command& command) -> std::string {
+  std::vector<store::child_item_request> items;
+  items.reserve(command.items_.size());
+  for (auto const& item : command.items_) {
+    items.push_back(store::child_item_request{.item_key_      = item.item_key_,
+                                              .workflow_ref_  = item.workflow_ref_,
+                                              .definition_id_ = std::nullopt,
+                                              .input_json_    = item.input_json_,
+                                              .refusal_json_  = std::nullopt});
+  }
+  return store::child_group_digest(items);
+}
+
+auto invalid_history(lua_State* state, evaluation_state& evaluation, std::string_view error_json) -> int {
+  evaluation.error_json_ = std::string(error_json);
+  return stop_evaluation(state, invalid_history_sentinel);
+}
+
+// Issues a group command. A new group stops the evaluation; a recorded one is consumed, and returned once resolved.
+auto issue_group(lua_State* state, evaluation_state& evaluation, workflow::child_group_command command)
+    -> const workflow::recorded_child_group* {
+  command.group_digest_ = group_digest(command);
+  if (!evaluation.command_keys_.insert(command.command_key_).second) {
+    evaluation.command_order_.push_back({.kind_ = workflow::command_kind::children, .command_key_ = command.command_key_});
+    invalid_history(
+        state, evaluation,
+        R"json({"code":"invalid_command_history","message":"Durable command key was emitted more than once","retryable":false})json");
+    return nullptr;
+  }
+  const auto ordinal = evaluation.group_ordinal_++;
+  if (ordinal >= evaluation.child_groups_.size()) {
+    evaluation.children_ = std::move(command);
+    stop_evaluation(state, children_boundary_sentinel);
+    return nullptr;
+  }
+  auto const& recorded = evaluation.child_groups_[ordinal];
+  evaluation.command_order_.push_back({.kind_ = workflow::command_kind::children, .command_key_ = command.command_key_});
+  command.items_.clear();
+  evaluation.replayed_children_.push_back(std::move(command));
+  if (recorded.group_.open_) {
+    invalid_history(
+        state, evaluation,
+        R"json({"code":"invalid_child_history","message":"Workflow resumed before its child group resolved","retryable":false})json");
+    return nullptr;
+  }
+  return std::addressof(recorded);
+}
+
+auto checked_input(lua_State* state, int index, std::string_view function) -> std::string {
+  std::size_t length{};
+  const auto* text = luaL_checklstring(state, index, &length);
+  std::string input(text, length);
+  if (!centurion::engine::json::document::parse(input))
+    luaL_error(state, "%s input must be valid JSON", std::string(function).c_str());
+  return input;
+}
+
+auto field_string(lua_State* state, int table, const char* name) -> std::optional<std::string> {
+  const auto                 type = lua_getfield(state, table, name);
+  std::optional<std::string> value;
+  if (type == LUA_TSTRING) {
+    std::size_t length{};
+    const auto* text = lua_tolstring(state, -1, &length);
+    value            = std::string(text, length);
+  } else if (type != LUA_TNIL) {
+    lua_pop(state, 1);
+    luaL_error(state, "workflow.children field %s must be a string", name);
+  }
+  lua_pop(state, 1);
+  return value;
+}
+
+// workflow.children(key, spec) -> outcome table
+auto run_children(lua_State* state) -> int {
+  sandbox::refuse_while_unwinding(state, "workflow.children");
+  auto& evaluation = evaluation_of(state);
+  if (evaluation.result_json_)
+    return luaL_error(state, "workflow.children cannot be called after workflow.complete");
+  std::size_t key_length{};
+  const auto* key = luaL_checklstring(state, 1, &key_length);
+  luaL_checktype(state, 2, LUA_TTABLE);
+  if (key_length == 0U)
+    return luaL_error(state, "workflow.children requires a non-empty command key");
+
+  workflow::child_group_command command{.command_key_  = std::string(key, key_length),
+                                        .on_failure_   = store::child_failure_mode::collect_all,
+                                        .concurrency_  = default_child_concurrency,
+                                        .group_digest_ = {},
+                                        .items_        = {}};
+  const auto                    default_workflow = field_string(state, 2, "workflow");
+  const auto                    on_failure       = field_string(state, 2, "on_failure");
+  if (on_failure == std::optional<std::string>{"fail_fast"})
+    command.on_failure_ = store::child_failure_mode::fail_fast;
+  else if (on_failure != std::optional<std::string>{"collect_all"})
+    return luaL_error(state, "workflow.children requires on_failure = \"collect_all\" or \"fail_fast\"");
+  if (lua_getfield(state, 2, "concurrency") != LUA_TNIL) {
+    int  integral{};
+    auto value = lua_tointegerx(state, -1, &integral);
+    if (!integral || value < 1 || value > 256)
+      return luaL_error(state, "workflow.children concurrency must be an integer from 1 to 256");
+    command.concurrency_ = static_cast<std::uint32_t>(value);
+  }
+  lua_pop(state, 1);
+
+  if (lua_getfield(state, 2, "items") != LUA_TTABLE)
+    return luaL_error(state, "workflow.children requires an items array");
+  const auto count = luaL_len(state, -1);
+  if (count < 1 || static_cast<std::size_t>(count) > maximum_child_items)
+    return luaL_error(state, "workflow.children takes 1 to 10000 items");
+  std::set<std::string> keys;
+  command.items_.reserve(static_cast<std::size_t>(count));
+  for (lua_Integer index = 1; index <= count; ++index) {
+    if (lua_geti(state, -1, index) != LUA_TTABLE)
+      return luaL_error(state, "workflow.children item %d must be a table", static_cast<int>(index));
+    const auto item     = lua_gettop(state);
+    auto       item_key = field_string(state, item, "key");
+    auto       input    = field_string(state, item, "input");
+    auto       target   = field_string(state, item, "workflow");
+    if (!target)
+      target = default_workflow;
+    if (!item_key || !valid_child_item_key(*item_key))
+      return luaL_error(state, "workflow.children item %d needs a key of 1 to 128 letters, digits, '.', ':', '_' or '-'",
+                        static_cast<int>(index));
+    if (!keys.insert(*item_key).second)
+      return luaL_error(state, "workflow.children item key %s appears twice", item_key->c_str());
+    if (!target || !valid_workflow_ref(*target))
+      return luaL_error(state, "workflow.children item %s names no workflow", item_key->c_str());
+    if (!input || !centurion::engine::json::document::parse(*input))
+      return luaL_error(state, "workflow.children item %s input must be valid JSON", item_key->c_str());
+    command.items_.push_back(workflow::child_item_command{
+        .item_key_ = std::move(*item_key), .workflow_ref_ = std::move(*target), .input_json_ = std::move(*input)});
+    lua_pop(state, 1);
+  }
+  lua_pop(state, 1);
+
+  const auto* recorded = issue_group(state, evaluation, std::move(command));
+  if (!recorded)
+    return 0;
+
+  // The outcome: counts over the items settled through `settled_through`, and the failures in item order.
+  std::size_t succeeded = 0, failed = 0, cancelled = 0;
+  for (auto const& item : recorded->settled_) {
+    if (item.terminal_status_ == "completed")
+      ++succeeded;
+    else if (item.terminal_status_ == "cancelled")
+      ++cancelled;
+    else
+      ++failed;
+  }
+  const auto total = static_cast<std::size_t>(recorded->group_.item_count_);
+  lua_createtable(state, 0, 8);
+  lua_pushinteger(state, static_cast<lua_Integer>(total));
+  lua_setfield(state, -2, "total");
+  lua_pushinteger(state, static_cast<lua_Integer>(succeeded));
+  lua_setfield(state, -2, "succeeded");
+  lua_pushinteger(state, static_cast<lua_Integer>(failed));
+  lua_setfield(state, -2, "failed");
+  lua_pushinteger(state, static_cast<lua_Integer>(cancelled));
+  lua_setfield(state, -2, "cancelled");
+  lua_pushinteger(state, static_cast<lua_Integer>(total - recorded->settled_.size()));
+  lua_setfield(state, -2, "skipped");
+  lua_createtable(state, static_cast<int>(std::min(failed + cancelled, maximum_reported_failures)), 0);
+  lua_Integer reported  = 0;
+  bool        truncated = false;
+  for (auto const& item : recorded->settled_) {
+    if (item.terminal_status_ == "completed")
+      continue;
+    if (static_cast<std::size_t>(reported) == maximum_reported_failures) {
+      truncated = true;
+      break;
+    }
+    lua_createtable(state, 0, 3);
+    lua_pushlstring(state, item.item_key_.data(), item.item_key_.size());
+    lua_setfield(state, -2, "key");
+    lua_pushlstring(state, item.terminal_status_.data(), item.terminal_status_.size());
+    lua_setfield(state, -2, "status");
+    if (item.body_json_) {
+      lua_pushlstring(state, item.body_json_->data(), item.body_json_->size());
+      lua_setfield(state, -2, "error");
+    }
+    lua_seti(state, -2, ++reported);
+  }
+  lua_setfield(state, -2, "failures");
+  lua_pushboolean(state, truncated ? 1 : 0);
+  lua_setfield(state, -2, "failures_truncated");
+  if (recorded->group_.triggered_by_) {
+    lua_pushlstring(state, recorded->group_.triggered_by_->data(), recorded->group_.triggered_by_->size());
+    lua_setfield(state, -2, "triggered_by");
+  }
+  return 1;
+}
+
+// workflow.child(key, workflow, input) -> result JSON; a child that doesn't complete fails the parent.
+auto run_child(lua_State* state) -> int {
+  sandbox::refuse_while_unwinding(state, "workflow.child");
+  auto& evaluation = evaluation_of(state);
+  if (evaluation.result_json_)
+    return luaL_error(state, "workflow.child cannot be called after workflow.complete");
+  std::size_t key_length{};
+  std::size_t ref_length{};
+  const auto* key = luaL_checklstring(state, 1, &key_length);
+  const auto* ref = luaL_checklstring(state, 2, &ref_length);
+  if (key_length == 0U || !valid_workflow_ref(std::string_view(ref, ref_length)))
+    return luaL_error(state, "workflow.child requires a non-empty command key and workflow");
+  auto input = checked_input(state, 3, "workflow.child");
+
+  workflow::child_group_command command{
+      .command_key_  = std::string(key, key_length),
+      .on_failure_   = store::child_failure_mode::fail_fast,
+      .concurrency_  = 1,
+      .group_digest_ = {},
+      .items_        = {workflow::child_item_command{
+          .item_key_ = "child", .workflow_ref_ = std::string(ref, ref_length), .input_json_ = std::move(input)}},
+  };
+  const auto* recorded = issue_group(state, evaluation, std::move(command));
+  if (!recorded)
+    return 0;
+  const auto* settled = recorded->settled_.empty() ? nullptr : std::addressof(recorded->settled_.front());
+  if (settled && settled->terminal_status_ == "completed" && settled->body_json_) {
+    lua_pushlstring(state, settled->body_json_->data(), settled->body_json_->size());
+    return 1;
+  }
+  centurion::engine::json::writer out;
+  out.begin_object();
+  out.key("code").value("child_failed");
+  out.key("message").value("Child workflow did not complete");
+  out.key("retryable").value(false);
+  out.key("child").begin_object();
+  if (settled && settled->child_run_id_)
+    out.key("run_id").value(*settled->child_run_id_);
+  out.key("status").value(settled ? std::string_view(settled->terminal_status_) : std::string_view("unsettled"));
+  if (settled && settled->body_json_) {
+    if (auto body = centurion::engine::json::document::parse(*settled->body_json_))
+      out.key("error").value(body->root());
+  }
+  out.end_object();
+  out.end_object();
+  evaluation.error_json_ = out.finish().value_or(
+      std::string{R"json({"code":"child_failed","message":"Child workflow did not complete","retryable":false})json"});
+  return stop_evaluation(state, child_failure_sentinel);
+}
+
+// workflow.child_result(key, item_key) -> status, result or error JSON
+auto child_result(lua_State* state) -> int {
+  sandbox::refuse_while_unwinding(state, "workflow.child_result");
+  auto&       evaluation = evaluation_of(state);
+  std::size_t key_length{};
+  std::size_t item_length{};
+  const auto* key         = luaL_checklstring(state, 1, &key_length);
+  const auto* item        = luaL_checklstring(state, 2, &item_length);
+  const auto  command_key = std::string_view(key, key_length);
+  const auto  found       = std::ranges::find(
+      evaluation.child_groups_, command_key,
+      [](const workflow::recorded_child_group& group) -> std::string_view { return group.group_.command_key_; });
+  if (found == evaluation.child_groups_.end())
+    return luaL_error(state, "workflow.child_result: no child group was recorded under %s", key);
+  const auto group    = static_cast<std::size_t>(std::ranges::distance(evaluation.child_groups_.begin(), found));
+  auto [index, built] = evaluation.settled_index_.try_emplace(group);
+  if (built) {
+    for (std::size_t position = 0; position < found->settled_.size(); ++position)
+      index->second.emplace(found->settled_[position].item_key_, position);
+  }
+  const auto entry = index->second.find(std::string_view(item, item_length));
+  if (entry == index->second.end()) {
+    lua_pushliteral(state, "unsettled");
+    return 1;
+  }
+  auto const& settled = found->settled_[entry->second];
+  lua_pushlstring(state, settled.terminal_status_.data(), settled.terminal_status_.size());
+  if (settled.body_json_)
+    lua_pushlstring(state, settled.body_json_->data(), settled.body_json_->size());
+  else
+    lua_pushnil(state);
+  return 2;
+}
+
+// workflow.start(key, workflow, input) -> run id, or nil and the refusal JSON
+auto start_detached_run(lua_State* state) -> int {
+  sandbox::refuse_while_unwinding(state, "workflow.start");
+  auto& evaluation = evaluation_of(state);
+  if (evaluation.result_json_)
+    return luaL_error(state, "workflow.start cannot be called after workflow.complete");
+  std::size_t key_length{};
+  std::size_t ref_length{};
+  const auto* key = luaL_checklstring(state, 1, &key_length);
+  const auto* ref = luaL_checklstring(state, 2, &ref_length);
+  if (key_length == 0U || !valid_workflow_ref(std::string_view(ref, ref_length)))
+    return luaL_error(state, "workflow.start requires a non-empty command key and workflow");
+  auto                             input  = checked_input(state, 3, "workflow.start");
+  auto                             digest = crypto::sha256_hex(input);
+  workflow::detached_start_command command{.command_key_  = std::string(key, key_length),
+                                           .workflow_ref_ = std::string(ref, ref_length),
+                                           .input_json_   = std::move(input),
+                                           .input_sha256_ = std::move(digest)};
+  if (!evaluation.command_keys_.insert(command.command_key_).second) {
+    evaluation.command_order_.push_back({.kind_ = workflow::command_kind::detached, .command_key_ = command.command_key_});
+    return invalid_history(
+        state, evaluation,
+        R"json({"code":"invalid_command_history","message":"Durable command key was emitted more than once","retryable":false})json");
+  }
+  const auto ordinal = evaluation.start_ordinal_++;
+  if (ordinal >= evaluation.detached_starts_.size()) {
+    evaluation.detached_start_ = std::move(command);
+    return stop_evaluation(state, detached_boundary_sentinel);
+  }
+  auto const& recorded = evaluation.detached_starts_[ordinal];
+  evaluation.command_order_.push_back({.kind_ = workflow::command_kind::detached, .command_key_ = command.command_key_});
+  command.input_json_.clear();
+  evaluation.replayed_starts_.push_back(std::move(command));
+  if (recorded.run_id_) {
+    lua_pushlstring(state, recorded.run_id_->data(), recorded.run_id_->size());
+    return 1;
+  }
+  lua_pushnil(state);
+  auto const refusal = recorded.refusal_json_.value_or("{}");
+  lua_pushlstring(state, refusal.data(), refusal.size());
+  return 2;
+}
+
 auto run_interaction(lua_State* state) -> int {
   sandbox::refuse_while_unwinding(state, "workflow.interact");
   auto& evaluation = *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
@@ -481,7 +832,7 @@ auto failure_result(std::string_view code, std::vector<workflow::activity_comman
   };
 }
 
-auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits limits, const contract_resolver* resolver)
+auto evaluate_with(workflow::evaluation_context& context, evaluation_state& execution, host_api api, sandbox_limits limits)
     -> workflow::evaluation_result {
   allocator_state allocation{.limit_ = limits.memory_bytes_};
   auto*           state = lua_newstate(limited_allocate, std::addressof(allocation), workflow_hash_seed);
@@ -490,33 +841,13 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
   }
   const auto                                        close_state = [](lua_State* value) { lua_close(value); };
   std::unique_ptr<lua_State, decltype(close_state)> owner(state, close_state);
-  evaluation_state                                  execution{
-      .input_json_            = context.run_.input_json_,
-      .activities_            = context.activities_,
-      .interactions_          = context.interactions_,
-      .replayed_commands_     = {},
-      .activity_              = std::nullopt,
-      .replayed_interactions_ = {},
-      .interaction_           = std::nullopt,
-      .command_order_         = {},
-      .command_keys_          = {},
-      .activity_ordinal_      = 0,
-      .interaction_ordinal_   = 0,
-      .liveness_journal_      = context.liveness_journal_,
-      .replayed_liveness_     = {},
-      .liveness_decisions_    = {},
-      .liveness_ordinal_      = 0,
-      .result_json_           = std::nullopt,
-      .error_json_            = std::nullopt,
-      .contract_resolver_     = resolver,
-  };
   sandbox::control control{.remaining_instructions_ = limits.instructions_, .memory_limit_ = limits.memory_bytes_};
   sandbox::attach(state, control);
   lua_sethook(state, sandbox::instruction_hook, LUA_MASKCOUNT, static_cast<int>(hook_granularity));
 
   // `lua-5.5-v5` opens its standard-library subset and `json` (ADR-0007) before the `workflow` table is set, so
   // nothing the libraries do can touch it. Opening allocates, so it runs protected against the memory limit.
-  if (api == host_api::durable_v5) {
+  if (api == host_api::durable_v5 || api == host_api::durable_v6) {
     lua_pushcfunction(state, sandbox::open_v5);
     if (lua_pcall(state, 0, 0, 0) != LUA_OK) {
       return failure_result("lua_memory_limit");
@@ -526,6 +857,7 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
   lua_createtable(state, 0,
                   api == host_api::completion_v0                               ? 1
                   : api == host_api::durable_v1                                ? 3
+                  : api == host_api::durable_v6                                ? 10
                   : api == host_api::durable_v4 || api == host_api::durable_v5 ? 6
                                                                                : 4);
   lua_pushlightuserdata(state, std::addressof(execution));
@@ -539,7 +871,7 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
     lua_pushcclosure(state, run_activity, 1);
     lua_setfield(state, -2, "activity");
     if (api == host_api::durable_v2 || api == host_api::durable_v3 || api == host_api::durable_v4 ||
-        api == host_api::durable_v5) {
+        api == host_api::durable_v5 || api == host_api::durable_v6) {
       lua_pushlightuserdata(state, std::addressof(execution));
       lua_pushcclosure(state, run_interaction, 1);
       lua_setfield(state, -2, "interact");
@@ -547,13 +879,22 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
     // Registered only for `durable_v4`. An older definition therefore finds `workflow.hold` nil and
     // calling it is an ordinary "attempt to call a nil value" runtime error -- the surface it was
     // admitted with, rather than a capability it silently gained because a newer one exists.
-    if (api == host_api::durable_v4 || api == host_api::durable_v5) {
+    if (api == host_api::durable_v4 || api == host_api::durable_v5 || api == host_api::durable_v6) {
       lua_pushlightuserdata(state, std::addressof(execution));
       lua_pushcclosure(state, hold_liveness, 1);
       lua_setfield(state, -2, "hold");
       lua_pushlightuserdata(state, std::addressof(execution));
       lua_pushcclosure(state, release_liveness, 1);
       lua_setfield(state, -2, "release");
+    }
+    // ADR-0015: registered only for `durable_v6`, so an older definition keeps the surface it was admitted with.
+    if (api == host_api::durable_v6) {
+      for (auto const& [name, function] : std::initializer_list<std::pair<const char*, lua_CFunction>>{
+               {"children", run_children}, {"child", run_child}, {"child_result", child_result}, {"start", start_detached_run}}) {
+        lua_pushlightuserdata(state, std::addressof(execution));
+        lua_pushcclosure(state, function, 1);
+        lua_setfield(state, -2, name);
+      }
     }
   }
   lua_setglobal(state, "workflow");
@@ -611,6 +952,30 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
             .liveness_decisions_    = std::move(execution.liveness_decisions_),
         };
       }
+      if (sentinel == std::addressof(children_boundary_sentinel) || sentinel == std::addressof(detached_boundary_sentinel)) {
+        const auto children = sentinel == std::addressof(children_boundary_sentinel);
+        return workflow::evaluation_result{
+            .status_      = children ? workflow::evaluation_status::start_children : workflow::evaluation_status::start_detached,
+            .result_json_ = std::nullopt,
+            .error_json_  = std::nullopt,
+            .replayed_commands_     = std::move(execution.replayed_commands_),
+            .activity_              = std::nullopt,
+            .replayed_interactions_ = std::move(execution.replayed_interactions_),
+            .interaction_           = std::nullopt,
+            .command_order_         = std::move(execution.command_order_),
+            .replayed_liveness_     = std::move(execution.replayed_liveness_),
+            .liveness_decisions_    = std::move(execution.liveness_decisions_),
+            .replayed_children_     = {},
+            .children_              = children ? std::move(execution.children_) : std::nullopt,
+            .replayed_starts_       = {},
+            .detached_start_        = children ? std::nullopt : std::move(execution.detached_start_),
+        };
+      }
+      if (sentinel == std::addressof(child_failure_sentinel)) {
+        return failure_result("child_failed", std::move(execution.replayed_commands_), std::move(execution.error_json_),
+                              std::move(execution.replayed_interactions_), std::move(execution.command_order_),
+                              std::move(execution.replayed_liveness_));
+      }
       if (sentinel == std::addressof(interaction_failure_sentinel)) {
         return failure_result("interaction_terminal", std::move(execution.replayed_commands_), std::move(execution.error_json_),
                               std::move(execution.replayed_interactions_), std::move(execution.command_order_),
@@ -655,6 +1020,37 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
   };
 }
 
+auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits limits, const contract_resolver* resolver)
+    -> workflow::evaluation_result {
+  evaluation_state execution{
+      .input_json_            = context.run_.input_json_,
+      .activities_            = context.activities_,
+      .interactions_          = context.interactions_,
+      .replayed_commands_     = {},
+      .activity_              = std::nullopt,
+      .replayed_interactions_ = {},
+      .interaction_           = std::nullopt,
+      .command_order_         = {},
+      .command_keys_          = {},
+      .activity_ordinal_      = 0,
+      .interaction_ordinal_   = 0,
+      .liveness_journal_      = context.liveness_journal_,
+      .replayed_liveness_     = {},
+      .liveness_decisions_    = {},
+      .liveness_ordinal_      = 0,
+      .result_json_           = std::nullopt,
+      .error_json_            = std::nullopt,
+      .contract_resolver_     = resolver,
+      .child_groups_          = context.child_groups_,
+      .detached_starts_       = context.detached_starts_,
+  };
+  auto result = evaluate_with(context, execution, api, limits);
+  // Every disposition carries the groups and starts it replayed, failures included, so the worker can check them.
+  result.replayed_children_ = std::move(execution.replayed_children_);
+  result.replayed_starts_   = std::move(execution.replayed_starts_);
+  return result;
+}
+
 } // namespace
 
 auto language_version() noexcept -> std::string_view {
@@ -675,6 +1071,8 @@ auto engine_version(host_api api) noexcept -> std::string_view {
     return "lua-5.5-v4";
   case host_api::durable_v5:
     return "lua-5.5-v5";
+  case host_api::durable_v6:
+    return "lua-5.5-v6";
   }
   std::unreachable();
 }
@@ -684,7 +1082,7 @@ auto make_evaluator(sandbox_limits limits) -> std::expected<workflow::evaluator,
 }
 
 auto make_evaluator(host_api api, sandbox_limits limits) -> std::expected<workflow::evaluator, std::string> {
-  if (api == host_api::durable_v3 || api == host_api::durable_v4 || api == host_api::durable_v5) {
+  if (api == host_api::durable_v3 || api == host_api::durable_v4 || api == host_api::durable_v5 || api == host_api::durable_v6) {
     return std::unexpected(std::format("the {} host surface requires a contract resolver", engine_version(api)));
   }
   if (limits.memory_bytes_ < 64U * 1024U || limits.instructions_ < hook_granularity) {
@@ -698,8 +1096,8 @@ auto make_evaluator(host_api api, sandbox_limits limits) -> std::expected<workfl
 
 auto make_evaluator(host_api api, contract_resolver resolver, sandbox_limits limits)
     -> std::expected<workflow::evaluator, std::string> {
-  if (api != host_api::durable_v3 && api != host_api::durable_v4 && api != host_api::durable_v5) {
-    return std::unexpected("a contract resolver is accepted only for the durable_v3 to durable_v5 host surfaces");
+  if (api != host_api::durable_v3 && api != host_api::durable_v4 && api != host_api::durable_v5 && api != host_api::durable_v6) {
+    return std::unexpected("a contract resolver is accepted only for the durable_v3 to durable_v6 host surfaces");
   }
   if (!resolver) {
     return std::unexpected(std::format("the {} host surface requires a non-empty contract resolver", engine_version(api)));

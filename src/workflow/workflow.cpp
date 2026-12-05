@@ -56,12 +56,65 @@ auto internal_failure() -> evaluation_result {
   };
 }
 
+auto lowercase_sha256(std::string_view digest) noexcept -> bool {
+  return digest.size() == 64U &&
+         std::ranges::all_of(digest, [](char value) { return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f'); });
+}
+
+auto valid_item_key(std::string_view key) noexcept -> bool {
+  return !key.empty() && key.size() <= 128U && std::ranges::all_of(key, is_permitted_liveness_byte);
+}
+
+auto item_requests(const child_group_command& command) -> std::vector<store::child_item_request> {
+  std::vector<store::child_item_request> items;
+  items.reserve(command.items_.size());
+  for (auto const& item : command.items_) {
+    items.push_back(store::child_item_request{.item_key_      = item.item_key_,
+                                              .workflow_ref_  = item.workflow_ref_,
+                                              .definition_id_ = std::nullopt,
+                                              .input_json_    = item.input_json_,
+                                              .refusal_json_  = std::nullopt});
+  }
+  return items;
+}
+
+// A new group as the store will record it: a command key, 1 to 10,000 items with unique, well-formed keys and
+// non-empty references, a concurrency of 1 to 256, and the digest its items produce. An evaluator this layer
+// didn't write can't commit a group whose digest a replay would never reproduce.
+auto valid_children(const child_group_command& command) -> bool {
+  if (command.command_key_.empty() || command.items_.empty() || command.items_.size() > 10'000U || command.concurrency_ == 0U ||
+      command.concurrency_ > 256U || !lowercase_sha256(command.group_digest_))
+    return false;
+  std::set<std::string_view> keys;
+  for (auto const& item : command.items_) {
+    if (!valid_item_key(item.item_key_) || item.workflow_ref_.empty() || item.workflow_ref_.size() > 256U ||
+        item.input_json_.empty() || !keys.insert(item.item_key_).second)
+      return false;
+  }
+  auto const items = item_requests(command);
+  return store::child_group_digest(items) == command.group_digest_;
+}
+
+auto valid_detached(const detached_start_command& command) -> bool {
+  return !command.command_key_.empty() && !command.workflow_ref_.empty() && command.workflow_ref_.size() <= 256U &&
+         !command.input_json_.empty() && lowercase_sha256(command.input_sha256_);
+}
+
 auto validate_result(evaluation_result result) -> evaluation_result {
   // Refused here rather than trusted from the evaluator. `centurion.engine.lua` already bounds the label at
   // acquisition, but this layer is what commits it to durable history and what renders it into a log
   // line, and it accepts evaluators it did not write. A label that reached the journal unchecked
   // would be an injection into `payload_json_` that no downstream reader could undo.
   if (!liveness_labels_valid(result.liveness_decisions_) || !liveness_labels_valid(result.replayed_liveness_)) {
+    return internal_failure();
+  }
+  if (result.children_ || result.detached_start_) {
+    if (!result.result_json_ && !result.error_json_ && !result.activity_ && !result.interaction_ &&
+        ((result.status_ == evaluation_status::start_children && result.children_ && !result.detached_start_ &&
+          valid_children(*result.children_)) ||
+         (result.status_ == evaluation_status::start_detached && result.detached_start_ && !result.children_ &&
+          valid_detached(*result.detached_start_))))
+      return result;
     return internal_failure();
   }
   if (result.status_ == evaluation_status::completed && result.result_json_ && !result.result_json_->empty() &&
@@ -147,6 +200,85 @@ auto load_interactions(std::span<const store::workflow_event> history, store::in
   return interactions;
 }
 
+struct recorded_children {
+  std::vector<recorded_child_group>    groups_;
+  std::vector<recorded_detached_start> starts_;
+};
+
+auto optional_string(const json::document& payload, std::string_view key)
+    -> std::expected<std::optional<std::string>, store::error> {
+  auto field = payload.at_key(key);
+  if (!field || field->type() == json::value_type::null)
+    return std::optional<std::string>{};
+  auto text = field->get<std::string_view>();
+  if (!text)
+    return std::unexpected(store::error(store::error_code::invalid_data, std::format("child.started {} is not a string", key)));
+  return std::optional{std::string(*text)};
+}
+
+// The child groups and detached starts a run's history records, in order, with what each group's outcome includes.
+auto load_children(std::span<const store::workflow_event> history, const store::workflow_repository& workflows)
+    -> std::expected<recorded_children, store::error> {
+  recorded_children recorded;
+  for (const auto& event : history) {
+    if (event.event_type_ == "children.requested") {
+      if (!event.command_key_)
+        return std::unexpected(store::error(store::error_code::invalid_data, "children.requested has no command key"));
+      auto group = workflows.child_group(event.run_id_, *event.command_key_);
+      if (!group)
+        return std::unexpected(std::move(group.error()));
+      if (!*group)
+        return std::unexpected(store::error(store::error_code::not_found, "children.requested references a missing group"));
+      auto settled = workflows.settled_children(event.run_id_, *event.command_key_);
+      if (!settled)
+        return std::unexpected(std::move(settled.error()));
+      recorded.groups_.push_back(recorded_child_group{.group_ = std::move(**group), .settled_ = std::move(*settled)});
+    } else if (event.event_type_ == "child.started") {
+      auto payload = json::document::parse(event.payload_json_);
+      if (!payload || !event.command_key_)
+        return std::unexpected(store::error(store::error_code::invalid_data, "child.started payload is malformed"));
+      auto workflow = optional_string(*payload, "workflow");
+      auto digest   = optional_string(*payload, "input_sha256");
+      auto run_id   = optional_string(*payload, "run_id");
+      if (!workflow || !digest || !run_id || !*workflow || !*digest)
+        return std::unexpected(store::error(store::error_code::invalid_data, "child.started payload is malformed"));
+      std::optional<std::string> refusal;
+      if (auto field = payload->at_key("refusal"); field && field->type() != json::value_type::null) {
+        auto text = json::minify(*field);
+        if (!text)
+          return std::unexpected(store::error(store::error_code::invalid_data, "child.started refusal is malformed"));
+        refusal = std::move(*text);
+      }
+      recorded.starts_.push_back(recorded_detached_start{.command_key_  = *event.command_key_,
+                                                         .workflow_ref_ = std::move(**workflow),
+                                                         .input_sha256_ = std::move(**digest),
+                                                         .run_id_       = std::move(*run_id),
+                                                         .refusal_json_ = std::move(refusal)});
+    }
+  }
+  return recorded;
+}
+
+auto children_match(const evaluation_result& result, const recorded_children& recorded) -> bool {
+  if (result.replayed_children_.size() != recorded.groups_.size() || result.replayed_starts_.size() != recorded.starts_.size())
+    return false;
+  for (std::size_t index = 0; index < recorded.groups_.size(); ++index) {
+    auto const& command = result.replayed_children_[index];
+    auto const& group   = recorded.groups_[index].group_;
+    if (command.command_key_ != group.command_key_ || command.group_digest_ != group.group_digest_ ||
+        command.on_failure_ != group.on_failure_ || command.concurrency_ != group.concurrency_)
+      return false;
+  }
+  for (std::size_t index = 0; index < recorded.starts_.size(); ++index) {
+    auto const& command = result.replayed_starts_[index];
+    auto const& start   = recorded.starts_[index];
+    if (command.command_key_ != start.command_key_ || command.workflow_ref_ != start.workflow_ref_ ||
+        command.input_sha256_ != start.input_sha256_)
+      return false;
+  }
+  return true;
+}
+
 auto interaction_matches(const interaction_command& command, const store::interaction& recorded) -> bool {
   return command.command_key_ == recorded.command_key_ && command.interaction_version_ == recorded.interaction_version_ &&
          command.type_ == recorded.type_ && command.prompt_ == recorded.prompt_ &&
@@ -160,6 +292,8 @@ auto expected_command_order(std::span<const store::workflow_event> history)
   for (const auto& event : history) {
     const auto kind = event.event_type_ == "activity.scheduled"      ? std::optional{command_kind::activity}
                       : event.event_type_ == "interaction.requested" ? std::optional{command_kind::interaction}
+                      : event.event_type_ == "children.requested"    ? std::optional{command_kind::children}
+                      : event.event_type_ == "child.started"         ? std::optional{command_kind::detached}
                                                                      : std::nullopt;
     if (!kind)
       continue;
@@ -172,7 +306,9 @@ auto expected_command_order(std::span<const store::workflow_event> history)
 
 auto replay_matches(const evaluation_result& result, std::span<const store::activity> activities,
                     std::span<const store::interaction> interactions, std::span<const store::workflow_event> history,
-                    std::span<const liveness_decision> journal) -> bool {
+                    std::span<const liveness_decision> journal, const recorded_children& children) -> bool {
+  if (!children_match(result, children))
+    return false;
   // Checked first, and checked for *exact* equality rather than prefix containment. A replayed hold
   // decision must be reconstructed from history, never re-resolved: a script that acquires a hold on
   // one evaluation and a different one on the next, or that stops acquiring at all, has diverged from
@@ -300,6 +436,7 @@ struct workflow_worker::execution_state {
   std::vector<store::activity>        activities_;
   std::vector<store::interaction>     interactions_;
   std::vector<liveness_decision>      liveness_journal_;
+  recorded_children                   children_;
   evaluator_registration              registration_;
   std::shared_ptr<std::atomic_size_t> active_;
   std::stop_source                    control_stop_;
@@ -453,6 +590,10 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
     if (!journal) {
       return std::unexpected(std::move(journal.error()));
     }
+    auto children = load_children(*history, *_repository);
+    if (!children) {
+      return std::unexpected(error(error_code::store, std::string(children.error().message())));
+    }
     const auto claimed_at = _clock();
     auto       claimed    = _repository->transition_run(store::run_transition{
         .run_id_             = candidate.id_,
@@ -485,6 +626,7 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
         .activities_       = std::move(*activities),
         .interactions_     = std::move(interactions),
         .liveness_journal_ = std::move(*journal),
+        .children_         = std::move(*children),
         .registration_     = std::move(*registration),
         .active_           = _runtime->active_,
         .control_stop_     = {},
@@ -577,6 +719,8 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
         .interactions_     = state->interactions_,
         .cancellation_     = state->control_stop_.get_token(),
         .liveness_journal_ = state->liveness_journal_,
+        .child_groups_     = state->children_.groups_,
+        .detached_starts_  = state->children_.starts_,
     });
     result = validate_result(std::move(result));
   } catch (const std::exception&) {
@@ -609,7 +753,8 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
     return controlled || recovered;
   };
 
-  if (!replay_matches(result, state->activities_, state->interactions_, state->history_, state->liveness_journal_)) {
+  if (!replay_matches(result, state->activities_, state->interactions_, state->history_, state->liveness_journal_,
+                      state->children_)) {
     auto nondeterministic = _repository->transition_run(store::run_transition{
         .run_id_            = state->run_.id_,
         .expected_status_   = store::run_status::running,
@@ -734,6 +879,57 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
   if (result.status_ == evaluation_status::waiting_interaction)
     co_return;
 
+  if (result.status_ == evaluation_status::start_children) {
+    auto const& command = *result.children_;
+    auto        items   = item_requests(command);
+    for (auto& item : items) {
+      auto resolved       = resolve_child(state->run_, item.workflow_ref_, item.input_json_);
+      item.definition_id_ = std::move(resolved.definition_id_);
+      item.refusal_json_  = std::move(resolved.refusal_json_);
+    }
+    auto requested = _repository->request_children(store::request_children_request{
+        .run_id_            = state->run_.id_,
+        .expected_sequence_ = state->run_.last_event_sequence_,
+        .command_key_       = command.command_key_,
+        .on_failure_        = command.on_failure_,
+        .concurrency_       = command.concurrency_,
+        .items_             = std::move(items),
+        .event_id_          = _identifiers(),
+        .correlation_id_    = state->run_.root_run_id_,
+        .created_at_        = _clock(),
+    });
+    if (!requested) {
+      if (expected_control_race(requested.error()))
+        co_return;
+      throw store_failure("record workflow child group", requested.error());
+    }
+    co_return;
+  }
+
+  if (result.status_ == evaluation_status::start_detached) {
+    auto const& command  = *result.detached_start_;
+    auto        resolved = resolve_child(state->run_, command.workflow_ref_, command.input_json_);
+    auto        started  = _repository->start_detached(store::start_detached_request{
+        .run_id_            = state->run_.id_,
+        .expected_sequence_ = state->run_.last_event_sequence_,
+        .command_key_       = command.command_key_,
+        .workflow_ref_      = command.workflow_ref_,
+        .input_json_        = command.input_json_,
+        .definition_id_     = std::move(resolved.definition_id_),
+        .refusal_json_      = std::move(resolved.refusal_json_),
+        .child_run_id_      = _identifiers(),
+        .child_event_id_    = _identifiers(),
+        .event_id_          = _identifiers(),
+        .created_at_        = _clock(),
+    });
+    if (!started) {
+      if (expected_control_race(started.error()))
+        co_return;
+      throw store_failure("start a detached workflow run", started.error());
+    }
+    co_return;
+  }
+
   const auto completed    = result.status_ == evaluation_status::completed;
   auto       transitioned = _repository->transition_run(store::run_transition{
       .run_id_             = state->run_.id_,
@@ -757,6 +953,31 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
     if (expected_control_race(transitioned.error()))
       co_return;
     throw store_failure("commit workflow evaluation", transitioned.error());
+  }
+}
+
+auto workflow_worker::resolve_child(const store::workflow_run& parent, std::string_view workflow_ref,
+                                    std::string_view input_json) const -> child_resolution {
+  auto const refused = [](std::string_view code, std::string_view message) {
+    json::writer out;
+    out.begin_object();
+    out.key("code").value(code);
+    out.key("message").value(message);
+    out.key("schema_version").value(std::int64_t{1});
+    out.end_object();
+    return child_resolution{.definition_id_ = std::nullopt, .refusal_json_ = out.finish().value_or(std::string{"{}"})};
+  };
+  if (!_options.child_resolver_)
+    return refused("not_configured", "this runtime starts no child workflows");
+  try {
+    auto resolved = _options.child_resolver_(parent, workflow_ref, input_json);
+    if (resolved.definition_id_.has_value() == resolved.refusal_json_.has_value())
+      return refused("internal_error", "the child resolver returned neither a definition nor a refusal");
+    if (resolved.refusal_json_ && !json::document::parse(*resolved.refusal_json_))
+      return refused("internal_error", "the child resolver returned a refusal that isn't JSON");
+    return resolved;
+  } catch (...) {
+    return refused("internal_error", "the child resolver failed");
   }
 }
 
@@ -901,6 +1122,10 @@ auto replay(store::workflow_repository& workflows, store::activity_repository& a
   if (!journal) {
     co_return std::unexpected(error(error_code::store, std::string(journal.error().message())));
   }
+  auto recorded_children = load_children(*history, workflows);
+  if (!recorded_children) {
+    co_return std::unexpected(error(error_code::store, std::string(recorded_children.error().message())));
+  }
   auto evaluated_definition = std::move(**definition);
   if (source) {
     evaluated_definition.source_ = std::move(*source);
@@ -915,16 +1140,19 @@ auto replay(store::workflow_repository& workflows, store::activity_repository& a
         .interactions_     = recorded_interactions,
         .cancellation_     = {},
         .liveness_journal_ = *journal,
+        .child_groups_     = recorded_children->groups_,
+        .detached_starts_  = recorded_children->starts_,
     });
     result = validate_result(std::move(result));
   } catch (...) {
     result = internal_failure();
   }
-  auto const commands = result.replayed_commands_.size() + result.replayed_interactions_.size();
+  auto const commands = result.replayed_commands_.size() + result.replayed_interactions_.size() +
+                        result.replayed_children_.size() + result.replayed_starts_.size();
   auto const report   = [&](replay_verdict verdict, std::string detail) {
     return replay_report{.verdict_ = verdict, .status_ = result.status_, .detail_ = std::move(detail), .commands_ = commands};
   };
-  if (!replay_matches(result, *recorded_activities, recorded_interactions, *history, *journal)) {
+  if (!replay_matches(result, *recorded_activities, recorded_interactions, *history, *journal, *recorded_children)) {
     co_return report(replay_verdict::diverged, "the source issues different commands than the recorded history");
   }
   switch ((**run).status_) {

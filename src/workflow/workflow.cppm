@@ -37,6 +37,8 @@ export enum class evaluation_status {
   schedule_activity,   /**< Atomically persist one new activity command and wait. */
   request_interaction, /**< Atomically persist one new interaction command and wait. */
   waiting_interaction, /**< Reproduce one pending durable interaction wait. */
+  start_children,      /**< Atomically record one new child group and wait on it (ADR-0015). */
+  start_detached,      /**< Atomically start one detached run and evaluate again (ADR-0015). */
 };
 
 /** @brief New durable activity command emitted by deterministic workflow evaluation. */
@@ -53,6 +55,59 @@ export struct activity_command {
   std::optional<store::timestamp> timeout_at_;                 /**< Optional overall activity deadline. */
   std::optional<std::string>      contract_id_{};              /**< Pinned implementation contract; empty stays legacy. */
 };
+
+/** @brief One item of a child group, as the script wrote it (ADR-0015). */
+export struct child_item_command {
+  std::string item_key_;     /**< Unique within the group; letters, digits, `.`, `:`, `_` and `-`. */
+  std::string workflow_ref_; /**< The workflow as named: a bundle name, `name@version` or a built-in. */
+  std::string input_json_;   /**< The child's input JSON. */
+};
+
+/** @brief A child group emitted by deterministic evaluation: new, or replayed against its record (ADR-0015). */
+export struct child_group_command {
+  std::string                     command_key_;  /**< Stable replay identity within the run. */
+  store::child_failure_mode       on_failure_;   /**< When the group resolves. */
+  std::uint32_t                   concurrency_;  /**< At most this many children live at once, 1 to 256. */
+  std::string                     group_digest_; /**< `store::child_group_digest` over the items. */
+  std::vector<child_item_command> items_{};      /**< The items in order; empty on a replayed command. */
+};
+
+/** @brief A detached start emitted by deterministic evaluation (ADR-0015). */
+export struct detached_start_command {
+  std::string command_key_;  /**< Stable replay identity within the run. */
+  std::string workflow_ref_; /**< The workflow as named. */
+  std::string input_json_;   /**< The new run's input JSON. */
+  std::string input_sha256_; /**< Lowercase SHA-256 of the input. */
+};
+
+/** @brief A child group already recorded for the run, with what its outcome includes (ADR-0015). */
+export struct recorded_child_group {
+  store::child_group                group_;   /**< The group, open or resolved. */
+  std::vector<store::settled_child> settled_; /**< Items settled through `settled_through`, in item order. */
+};
+
+/** @brief A detached start already recorded for the run, from its `child.started` event (ADR-0015). */
+export struct recorded_detached_start {
+  std::string                command_key_;  /**< The command's key. */
+  std::string                workflow_ref_; /**< The workflow as named. */
+  std::string                input_sha256_; /**< The input's digest. */
+  std::optional<std::string> run_id_;       /**< The started run; none when refused. */
+  std::optional<std::string> refusal_json_; /**< Why it was refused. */
+};
+
+/** @brief What a child workflow reference resolves to, for one item or start (ADR-0015). */
+export struct child_resolution {
+  std::optional<std::string> definition_id_; /**< The frozen definition to run. */
+  std::optional<std::string> refusal_json_;  /**< Or why it can't run: `{"code","message","schema_version"}`. */
+};
+
+/**
+ * @brief Resolves a workflow reference for a parent run: name to definition, authorization and input contract.
+ *
+ * Called only when a command is first recorded, never on replay.
+ */
+export using child_resolver = std::function<child_resolution(const store::workflow_run& parent, std::string_view workflow_ref,
+                                                             std::string_view input_json)>;
 
 /** @brief New normalized durable interaction emitted by deterministic evaluation. */
 export struct interaction_command {
@@ -148,6 +203,8 @@ export [[nodiscard]] auto parse_liveness_journal(std::span<const store::workflow
 export enum class command_kind {
   activity,    /**< Durable activity command. */
   interaction, /**< Durable operator interaction command. */
+  children,    /**< Child group (ADR-0015). */
+  detached,    /**< Detached start (ADR-0015). */
 };
 
 /** @brief Replay-consumed durable command identity in source order. */
@@ -158,27 +215,33 @@ export struct replayed_command {
 
 /** @brief Evaluator result consumed by the durable workflow worker. */
 export struct evaluation_result {
-  evaluation_status                  status_;                  /**< Terminal or command disposition. */
-  std::optional<std::string>         result_json_;             /**< Canonical completion result JSON. */
-  std::optional<std::string>         error_json_;              /**< Canonical structured failure JSON. */
-  std::vector<activity_command>      replayed_commands_;       /**< Commands consumed from durable history in order. */
-  std::optional<activity_command>    activity_;                /**< New activity command when requested. */
-  std::vector<interaction_command>   replayed_interactions_{}; /**< Interactions consumed from durable history. */
-  std::optional<interaction_command> interaction_{};           /**< New interaction command when requested. */
-  std::vector<replayed_command>      command_order_{};         /**< Consumed activities/interactions in source order. */
-  std::vector<liveness_decision>     replayed_liveness_{};     /**< Hold decisions reconstructed from the journal, in order. */
-  std::vector<liveness_decision>     liveness_decisions_{};    /**< Genuinely new hold decisions this evaluation made. */
+  evaluation_status                     status_;                  /**< Terminal or command disposition. */
+  std::optional<std::string>            result_json_;             /**< Canonical completion result JSON. */
+  std::optional<std::string>            error_json_;              /**< Canonical structured failure JSON. */
+  std::vector<activity_command>         replayed_commands_;       /**< Commands consumed from durable history in order. */
+  std::optional<activity_command>       activity_;                /**< New activity command when requested. */
+  std::vector<interaction_command>      replayed_interactions_{}; /**< Interactions consumed from durable history. */
+  std::optional<interaction_command>    interaction_{};           /**< New interaction command when requested. */
+  std::vector<replayed_command>         command_order_{};         /**< Consumed activities/interactions in source order. */
+  std::vector<liveness_decision>        replayed_liveness_{};     /**< Hold decisions reconstructed from the journal, in order. */
+  std::vector<liveness_decision>        liveness_decisions_{};    /**< Genuinely new hold decisions this evaluation made. */
+  std::vector<child_group_command>      replayed_children_{};     /**< Child groups consumed from history, in order. */
+  std::optional<child_group_command>    children_{};              /**< New child group when requested. */
+  std::vector<detached_start_command>   replayed_starts_{};       /**< Detached starts consumed from history, in order. */
+  std::optional<detached_start_command> detached_start_{};        /**< New detached start when requested. */
 };
 
 /** @brief Frozen durable input supplied to a workflow evaluator. */
 export struct evaluation_context {
-  store::workflow_definition         definition_;     /**< Immutable workflow definition version. */
-  store::workflow_run                run_;            /**< Claimed running projection. */
-  std::vector<store::workflow_event> history_;        /**< History preceding this evaluation attempt. */
-  std::vector<store::activity>       activities_;     /**< Scheduled activity projections in command-history order. */
-  std::vector<store::interaction>    interactions_{}; /**< Interaction projections in command-history order. */
-  std::stop_token                    cancellation_{}; /**< Per-run cooperative stop requested by durable pause/cancellation. */
-  std::vector<liveness_decision>     liveness_journal_{}; /**< Hold decisions already committed to history, in order. */
+  store::workflow_definition           definition_;     /**< Immutable workflow definition version. */
+  store::workflow_run                  run_;            /**< Claimed running projection. */
+  std::vector<store::workflow_event>   history_;        /**< History preceding this evaluation attempt. */
+  std::vector<store::activity>         activities_;     /**< Scheduled activity projections in command-history order. */
+  std::vector<store::interaction>      interactions_{}; /**< Interaction projections in command-history order. */
+  std::stop_token                      cancellation_{}; /**< Per-run cooperative stop requested by durable pause/cancellation. */
+  std::vector<liveness_decision>       liveness_journal_{}; /**< Hold decisions already committed to history, in order. */
+  std::vector<recorded_child_group>    child_groups_{};     /**< Child groups recorded in history, in order. */
+  std::vector<recorded_detached_start> detached_starts_{};  /**< Detached starts recorded in history, in order. */
 };
 
 /** @brief Coroutine handler for one compatible workflow engine version. */
@@ -266,6 +329,7 @@ export using identifier_source = std::function<std::string()>;
 export struct workflow_worker_options {
   std::string               worker_id_{"centurion-workflow"};            ///< Owner recorded on the runs it evaluates.
   std::chrono::milliseconds evaluation_lease_{std::chrono::seconds{30}}; ///< How long a claim or renewal holds a run.
+  child_resolver            child_resolver_{}; ///< Resolves child workflow references; without one, every child is refused.
 };
 
 /** @brief Claims runnable projections and owns their evaluator coroutines. */
@@ -287,6 +351,9 @@ export class workflow_worker {
                   workflow_worker_options options);
 
   auto execute(std::shared_ptr<execution_state> state) -> async::task<void>;
+  // Resolves one child workflow reference through the configured resolver, refusing when there is none.
+  auto resolve_child(const store::workflow_run& parent, std::string_view workflow_ref, std::string_view input_json) const
+      -> child_resolution;
 
 public:
   /** @brief Workflow workers cannot be copied. */
