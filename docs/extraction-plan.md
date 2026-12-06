@@ -24,7 +24,7 @@ read from that checkout. Where this plan goes beyond the code, it says so.
 - **Consumers extend it:** they link the core and CLI libraries, register
   their own activities (through the existing `centurion.extension` registry)
   and their own CLI commands, ship their own Lua bundles, and build their own
-  binary. planar-impulsor is the first consumer.
+  binary. impulsor is the first consumer.
 - **Centurion becomes a consumer** of the engine, so nothing lives in two places.
   Centurion is being re-scoped as a harness substrate
   ([direction](https://github.com/locumipsum/centurion/blob/main/docs/direction.md)); its needs from agent loops are
@@ -213,25 +213,25 @@ binary or point at a bundle directory, and declare the consumer's own schema
 
 <a id="5-gaps-found-for-the-first-consumer-herdr-prompter"></a>
 
-## 5. Gaps found for the first consumer (planar-impulsor)
+## 5. Gaps found for the first consumer (impulsor)
 
 The consumer was named herdr-prompter until 2026-12-01; accepted ADRs keep that name.
 
 Each item that changes the Lua host surface, the replay model or the schema
 needs an engine ADR.
 
-| ID | Gap | Why planar-impulsor needs it | Proposed direction |
+| ID | Gap | Why impulsor needs it | Proposed direction |
 |---|---|---|---|
 | G1 | **No standard library in the sandbox, and JSON only as strings** | Scenarios read activity results (turn kind, timestamps, reply text) and branch on them. Without `string`/`table` and JSON there is no practical way to do that. | A new engine version (`lua-5.5-v5`) that opens a safe subset (`string`, `table`, `utf8`, `math` without `random`) and adds host `json.decode`/`json.encode` with canonical output. Deterministic by construction. Accepted as [ADR-0007](adr/0007-lua-v5-standard-library-and-json.md) and implemented: the runtime always serves `lua-5.5-v5`, by name. |
-| G2 | **One file per bundle**, and no `require` | planar-impulsor ships a Lua helper library (`continue_while_running` and so on) next to scenarios. | Either (a) a consumer build step concatenates the library and the scenario into the bundle's frozen entry, with no engine change, or (b) bundles become multi-file, frozen as a set, with a sandboxed `require` restricted to them (ADR). Start with (a). |
+| G2 | **One file per bundle**, and no `require` | impulsor ships a Lua helper library (`continue_while_running` and so on) next to scenarios. | Either (a) a consumer build step concatenates the library and the scenario into the bundle's frozen entry, with no engine change, or (b) bundles become multi-file, frozen as a set, with a sandboxed `require` restricted to them (ADR). Start with (a). |
 | G3 | **One new durable command per evaluation**, so one outstanding activity per run | T-071's chat groups run concurrently, but each group is sequential inside. | Built: `workflow.children` and `workflow.child` on `lua-5.5-v6` ([ADR-0015](adr/0015-child-workflows-and-fan-out.md)). |
 | G4 | **No timers in Lua** (`timer.sleep` is `Planned`) | Windows such as "within 15 s of a turn end" and "5 min after a send". | Built: `workflow.sleep` and `workflow.sleep_until` on `lua-5.5-v8` ([ADR-0021](adr/0021-durable-timers.md)). Before v8, deadlines were absolute times computed in Lua from recorded timestamps and passed to activities. |
 | G5 | **One attempt and no timeout for every activity** | Sends must not be retried. Waits are long (up to an hour). | Fine as it is: one attempt is what a send needs, and the handler enforces its own deadline and heartbeats its lease. Check lease and heartbeat behaviour for hour-long activities. |
-| G6 | **No consumer-owned schema** | planar-impulsor keeps chat bindings, operator notes and fixture locks. | Either the consumer gets its own migration series in the same file (the engine's separate version table makes this possible), or it keeps a sidecar file. Decide with 3.3. |
-| G7 | **A failure reason doesn't reach every client surface** (a known Centurion defect in library-consumption.md) | planar-impulsor's stop outcomes (`blocked`, `needs_session` and so on) must be visible to the CLI and the viewer. | The embedded CLI reads the store directly, so it can show the reason. Make the failure payload structured (`{"outcome":..., "reason":...}`). |
+| G6 | **No consumer-owned schema** | impulsor keeps chat bindings, operator notes and fixture locks. | Either the consumer gets its own migration series in the same file (the engine's separate version table makes this possible), or it keeps a sidecar file. Decide with 3.3. |
+| G7 | **A failure reason doesn't reach every client surface** (a known Centurion defect in library-consumption.md) | impulsor's stop outcomes (`blocked`, `needs_session` and so on) must be visible to the CLI and the viewer. | The embedded CLI reads the store directly, so it can show the reason. Make the failure payload structured (`{"outcome":..., "reason":...}`). |
 | G8 | **No regular expressions in the sandbox** | Reply rules such as T-071's B4 (`\bsign(ing)?[\s-]*off\b`) need alternation, word boundaries and Unicode classes; Lua patterns have none of them. | Decided: host functions over **RE2** on the same new engine version as G1. RE2 runs in linear time for any pattern, so a script cannot stall the host outside the instruction budget, and a pinned version gives the same answer on every platform. Patterns are compiled and cached per evaluation. Accepted as [ADR-0008](adr/0008-regular-expressions-over-re2.md) and implemented: `regex.find`, `match`, `gmatch`, `gsub` and `escape` on `lua-5.5-v5`. |
 | G9 | **No consumer path to settle an ambiguous effect from external evidence** | `impulsor.send` records its intent before it types and its outcome after. If the host dies in between, the activity is parked in `reconciliation_required` (`ambiguous_start`). The proof of what happened is outside the engine: a turn in the Codex rollout that opened after the intent. `reconcile_recovered_activities` and `accept_reconciled_outcome` accept only terminal evidence published under the parked attempt's live fence, and evidence published after the fence moved is `documentary` and can't be accepted. So the consumer can find the answer (`impulsor::activities::reconcile_send`) but can't settle the activity. | Open; needs an ADR because it changes the public consumer API and the recovery model. One direction: an optional per-contract reconciler in the extension registry. The recovery pass would call it for parked activities of that contract, and it would return a proven result, a proven absence (which permits a retry only if the contract allows one), or nothing. The engine would record its finding as evidence and accept it once, under the same fencing as today. Until then, a parked send waits for the operator. |
-| G10 | **Every run gets the compiled default budget** (16 attempts, 4 live, 1 MiB of input, results and evidence, a 30-minute deadline), and an exhausted budget stalls the run instead of failing it | T-071 chat B needs 18 activities before any repeat, and runs wait on agents for over an hour. planar-impulsor's scenario tests stop at the attempt ceiling. | Accepted as [ADR-0012](adr/0012-consumer-run-budgets.md) and implemented: `runtime::run_budget` on `runtime_options` (profile) and on `bundle_start` / `script_start` (invocation), resolved by `runtime::resolve_budget` and built by `store::admission_snapshots`. A budget that can't admit an attempt fails it with `resource_exhausted` or `run_deadline_exceeded`, naming the ceiling. |
+| G10 | **Every run gets the compiled default budget** (16 attempts, 4 live, 1 MiB of input, results and evidence, a 30-minute deadline), and an exhausted budget stalls the run instead of failing it | T-071 chat B needs 18 activities before any repeat, and runs wait on agents for over an hour. impulsor's scenario tests stop at the attempt ceiling. | Accepted as [ADR-0012](adr/0012-consumer-run-budgets.md) and implemented: `runtime::run_budget` on `runtime_options` (profile) and on `bundle_start` / `script_start` (invocation), resolved by `runtime::resolve_budget` and built by `store::admission_snapshots`. A budget that can't admit an attempt fails it with `resource_exhausted` or `run_deadline_exceeded`, naming the ceiling. |
 
 ## 6. Phases
 
@@ -246,10 +246,10 @@ Each phase ends with a green build and green tests on the `debug` and
 | P3 Move the engine modules | `workflow`, `lua`, `activity`, `extension` and their tests (`tests/workflow`, `tests/lua`, `tests/activity`, `tests/extension`) | the replay, nondeterminism, recovery and extension tests pass |
 | P4 Runtime and CLI | the minimal composition (3.4), `centurion_engine::cli`, the `centurion-workflow` binary, an end-to-end test: install a bundle, run it, replay it, export it | `script run` completes a sample workflow; `run replay` reports no divergence; a forced edit reports `nondeterministic` |
 | P5 Centurion consumes the engine | a Centurion ADR (next number: **0058**) for depending on the engine and moving Centurion to C++26 (ADR-0001); Centurion's store keeps only its non-core repositories; the schema baseline migration (3.3 step 3) with backfills of `engine_requests` and `run_owners`; built-ins and `identity` move to Centurion (ADR-0006); the duplicated modules are deleted. Centurion is being re-scoped as a harness substrate, so the console and daemon backfills may shrink | Centurion's full test suite passes against the engine; the existing source-consumer tests still pass |
-| P6 Gaps for planar-impulsor | engine ADRs and implementations for G1 and G8 (and G2/G6 as decided) | planar-impulsor's T-071 scenario runs against fake activities |
+| P6 Gaps for impulsor | engine ADRs and implementations for G1 and G8 (and G2/G6 as decided) | impulsor's T-071 scenario runs against fake activities |
 | P7 Public release | resolve the `etc` blocker, add the licence and DCO, documentation | the repository can be made public |
 
-P5 can run in parallel with P6. Nothing in planar-impulsor waits on P5.
+P5 can run in parallel with P6. Nothing in impulsor waits on P5.
 
 ## 7. Risks
 

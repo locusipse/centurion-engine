@@ -4,7 +4,7 @@ A notification that must never be sent twice. The send is an `at_most_once`
 activity that records its intent before sending and its outcome after, so
 when its process dies, recovery can tell from that evidence what it may do.
 This is shape S16 in [docs/use-cases.md](../../../docs/use-cases.md), the
-shape of planar-impulsor's `send`.
+shape of impulsor's `send`.
 
 ```sh
 make build
