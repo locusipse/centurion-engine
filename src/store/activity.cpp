@@ -987,6 +987,47 @@ WHERE activity.id = ?1
                                                       .refusal_     = std::move(refusal)}};
 }
 
+auto activity_repository::missing_grants(std::string_view activity_id) const -> std::expected<std::vector<std::string>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read grants from a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT DISTINCT required.value
+FROM activities AS activity
+INNER JOIN activity_contracts AS contract ON contract.id = activity.contract_id,
+     json_each(contract.required_capabilities_json) AS required
+WHERE activity.id = ?1
+  AND NOT EXISTS (
+    SELECT 1 FROM run_capability_grants AS grant_row
+    WHERE grant_row.run_id = activity.run_id AND grant_row.capability = required.value
+  )
+ORDER BY required.value
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, activity_id, "bind activity for grants"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  std::vector<std::string> missing;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      return missing;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read missing grants"));
+    }
+    auto name = required_text(query.get(), 0, "required capability");
+    if (!name) {
+      return std::unexpected(std::move(name.error()));
+    }
+    missing.push_back(std::move(*name));
+  }
+}
+
 auto activity_repository::release_lease(const activity_heartbeat& request) -> std::expected<void, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot release an activity lease in a closed database"));

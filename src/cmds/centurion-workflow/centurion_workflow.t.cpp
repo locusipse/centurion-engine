@@ -8,6 +8,7 @@
 import centurion.engine.cmd.centurion_workflow.application;
 import centurion.engine.commands;
 import centurion.engine.runtime;
+import centurion.engine.store;
 import centurion.engine.transport;
 import std;
 
@@ -107,7 +108,7 @@ TEST_CASE("the command set installs, runs, replays and exports a bundle", "[cli]
   space.write("bundles/greet/bundle.json", manifest);
   space.write("bundles/greet/main.lua", "return workflow.complete(workflow.input())\n");
 
-  CHECK(invoke(space, {"db", "migrate"}).out_.starts_with("applied 8 migration(s)"));
+  CHECK(invoke(space, {"db", "migrate"}).out_.starts_with("applied 9 migration(s)"));
   CHECK(invoke(space, {"db", "status"}).out_.find("applied") != std::string::npos);
   auto installed = invoke(space, {"bundle", "install", space.path("bundles")});
   REQUIRE(installed.code_ == 0);
@@ -438,4 +439,40 @@ TEST_CASE("script run --modules goes through a daemon with its modules (ADR-0029
 
   server->stop();
   REQUIRE(host->stop().has_value());
+}
+
+TEST_CASE("script run --grants starts a run holding them, locally and through a daemon (ADR-0030)", "[cli][e2e][grant]") {
+  namespace rt        = centurion::engine::runtime;
+  namespace transport = centurion::engine::transport;
+  workspace space;
+  space.write("done.lua", "workflow.complete('{}')");
+  auto const grants = std::string{R"([{"capability":"kv.lookup","limits":{"keys":["a"]}},{"capability":"clock"}])"};
+
+  auto ran = invoke(space, {"script", "run", space.path("done.lua"), "--grants", grants, "--wait", "--timeout", "20"});
+  INFO(ran.out_ << ran.err_);
+  REQUIRE(ran.code_ == 0);
+  auto shown = invoke(space, {"run", "show", first_run_id(space)});
+  CHECK(shown.out_.find("  grant: clock\n  grant: kv.lookup {\"keys\":[\"a\"]}\n") != std::string::npos);
+
+  auto bad = invoke(space, {"script", "run", space.path("done.lua"), "--grants", R"([{"capability":"Bad"}])"});
+  CHECK(bad.code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(bad.err_.starts_with("error: --grants: "));
+
+  auto lock = transport::daemon_lock::acquire(space.path("engine.db"));
+  REQUIRE(lock.has_value());
+  auto host = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = space.path("engine.db")}});
+  REQUIRE(host.has_value());
+  REQUIRE(host->recover().has_value());
+  REQUIRE(host->start().has_value());
+  auto server = transport::server::start(*host, *lock, {});
+  REQUIRE(server.has_value());
+  auto through = invoke(
+      space, {"script", "run", space.path("done.lua"), "--grants", R"([{"capability":"clock"}])", "--wait", "--timeout", "20"});
+  INFO(through.out_ << through.err_);
+  CHECK(through.code_ == 0);
+  auto const run_id = through.out_.substr(0, through.out_.find(' '));
+  server->stop();
+  REQUIRE(host->stop().has_value());
+  CHECK(host->workflows().grants(run_id).value() ==
+        std::vector<centurion::engine::store::capability_grant>{{.capability_ = "clock", .limits_json_ = "{}"}});
 }

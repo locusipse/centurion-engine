@@ -136,6 +136,7 @@ struct runtime::state {
   std::unique_ptr<store::interaction_repository> interactions;
   std::unique_ptr<store::bundle_repository>      bundles;
   workflow::evaluator_registry                   evaluators;
+  capability::registry                           capabilities;
   activity::activity_registry                    activity_registry;
   std::unique_ptr<workflow::workflow_worker>     workflow_worker;
   std::unique_ptr<activity::activity_worker>     activity_worker;
@@ -375,7 +376,13 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   }
   auto  composed = std::make_unique<state>(std::move(options), std::move(*opened));
   auto& s        = *composed;
-  auto  hook = [notifier = &s.notifier](std::string_view run_id, std::uint64_t sequence) { notifier->publish(run_id, sequence); };
+  // ADR-0030: the capabilities this runtime serves, one per name.
+  for (auto const& implementation : s.options.capabilities_) {
+    if (auto added = s.capabilities.add(implementation); !added) {
+      return std::unexpected(error(error_code::registration, std::move(added.error())));
+    }
+  }
+  auto hook = [notifier = &s.notifier](std::string_view run_id, std::uint64_t sequence) { notifier->publish(run_id, sequence); };
   s.workflows    = std::make_unique<store::workflow_repository>(s.database, hook);
   s.activities   = std::make_unique<store::activity_repository>(s.database, hook);
   s.controls     = std::make_unique<store::run_control_repository>(s.database, hook);
@@ -903,6 +910,21 @@ auto runtime::budget() const noexcept -> run_budget const& {
 
 auto runtime::lua_modules() const noexcept -> std::span<const lua_module> {
   return _state->options.lua_modules_;
+}
+
+auto runtime::capabilities() const noexcept -> capability::registry const& {
+  return _state->capabilities;
+}
+
+auto runtime::admit_grants(std::string_view principal, std::span<const store::capability_grant> grants) const
+    -> std::expected<void, error> {
+  if (!_state->options.grant_policy_) {
+    return {};
+  }
+  if (auto allowed = _state->options.grant_policy_(principal, grants); !allowed) {
+    return std::unexpected(error(error_code::refused, std::format("grant_refused\n{}", allowed.error())));
+  }
+  return {};
 }
 
 } // namespace centurion::engine::runtime

@@ -453,3 +453,43 @@ TEST_CASE("extension registry drains owned work before a handler instance is des
   CHECK_FALSE(destroyed_before_drain->load(std::memory_order_acquire));
   CHECK(alive->load(std::memory_order_acquire) == 0);
 }
+
+TEST_CASE("an adapted registration carries the capacity given at registration (ADR-0028)", "[extension][registry][capacity]") {
+  centurion::engine::extension::registry    registry;
+  centurion::engine::async::thread_executor extension_executor;
+  auto const                                descriptor = make_descriptor();
+  auto                                      capacity   = std::make_shared<std::atomic_size_t>(0);
+  REQUIRE(registry
+              .register_extension(
+                  descriptor, [] { return std::make_unique<immediate_handler>(R"json({"ok":true})json"); }, extension_executor,
+                  [capacity] { return capacity->load(); })
+              .has_value());
+  auto adapted = registry.adapt(descriptor.qualified_name());
+  REQUIRE(adapted.has_value());
+  REQUIRE(adapted->capacity_);
+  CHECK(adapted->capacity_() == 0U);
+  capacity->store(4);
+  CHECK(adapted->capacity_() == 4U);
+}
+
+TEST_CASE("an adapted handler waits for its owned work without spinning a thread", "[extension][registry][wait]") {
+  centurion::engine::extension::registry    registry;
+  centurion::engine::async::thread_executor extension_executor;
+  auto const                                descriptor = make_descriptor();
+  REQUIRE(registry
+              .register_extension(
+                  descriptor, [] { return std::make_unique<held_handler>(std::chrono::milliseconds(400)); }, extension_executor)
+              .has_value());
+  REQUIRE(registry.authorize(descriptor.qualified_name(), {}).has_value());
+  auto adapted = registry.adapt(descriptor.qualified_name());
+  REQUIRE(adapted.has_value());
+
+  centurion::engine::async::thread_executor dispatch_executor;
+  auto const                                cpu_before = std::clock();
+  auto       result = run_once(*adapted, dispatch_executor,
+                               make_context(descriptor.qualified_name(), centurion::engine::store::activity_effect::idempotent));
+  auto const cpu_used = std::chrono::duration<double>(static_cast<double>(std::clock() - cpu_before) / CLOCKS_PER_SEC);
+  CHECK(result.status_ == centurion::engine::activity::execution_status::succeeded);
+  // A 400 ms handler: waiting by polling would burn most of that on one core.
+  CHECK(cpu_used < std::chrono::milliseconds(150));
+}

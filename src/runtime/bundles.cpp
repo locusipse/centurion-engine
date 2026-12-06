@@ -237,6 +237,103 @@ auto resolve_budget(run_budget const& profile, run_budget const& invocation) -> 
 // ---------------------------------------------------------------------------
 // manifests and installation
 
+// ---------------------------------------------------------------------------
+// grants (ADR-0030)
+
+namespace {
+
+auto parse_grants_value(json::value const& element) -> std::expected<std::vector<store::capability_grant>, error> {
+  auto list = element.get_array();
+  if (!list) {
+    return invalid("grants must be an array of {\"capability\": name, \"limits\": {…}}");
+  }
+  std::vector<store::capability_grant> grants;
+  for (auto const entry : *list) {
+    auto members = entry.get_object();
+    if (!members) {
+      return invalid("each grant must be an object with a capability and optional limits");
+    }
+    auto grant = store::capability_grant{};
+    for (auto const [key, value] : *members) {
+      if (key == "capability") {
+        auto name = value.get<std::string>();
+        if (!name || !capability::valid_name(*name)) {
+          return invalid("a grant's capability is 1 to 64 characters of a-z, 0-9, '_' and '.'");
+        }
+        grant.capability_ = std::move(*name);
+      } else if (key == "limits") {
+        if (value.type() != json::value_type::object) {
+          return invalid("a grant's limits must be a JSON object");
+        }
+        auto limits = json::minify(value);
+        if (!limits) {
+          return invalid(std::format("a grant's limits can't be canonicalized: {}", limits.error().message()));
+        }
+        grant.limits_json_ = std::move(*limits);
+      } else {
+        return invalid(std::format("unknown grant key '{}'", key));
+      }
+    }
+    if (grant.capability_.empty()) {
+      return invalid("each grant must name its capability");
+    }
+    grants.push_back(std::move(grant));
+  }
+  std::ranges::sort(grants, {}, &store::capability_grant::capability_);
+  if (auto const twice = std::ranges::adjacent_find(grants, {}, &store::capability_grant::capability_); twice != grants.end()) {
+    return invalid(std::format("capability {} is granted twice", twice->capability_));
+  }
+  return grants;
+}
+
+} // namespace
+
+auto parse_grants_json(std::string_view text) -> std::expected<std::vector<store::capability_grant>, error> {
+  auto document = json::document::parse(text);
+  if (!document) {
+    return invalid(std::format("grants are not JSON: {}", document.error().message()));
+  }
+  return parse_grants_value(document->root());
+}
+
+namespace {
+
+// Grants built in code, checked and put in the canonical form a manifest's are parsed into.
+auto normalized_grants(std::vector<store::capability_grant> grants)
+    -> std::expected<std::vector<store::capability_grant>, error> {
+  for (auto& grant : grants) {
+    if (!capability::valid_name(grant.capability_)) {
+      return invalid(std::format("'{}' can't name a capability: 1 to 64 characters of a-z, 0-9, '_' and '.'", grant.capability_));
+    }
+    auto limits = json::document::parse(grant.limits_json_);
+    if (!limits || limits->root().type() != json::value_type::object) {
+      return invalid(std::format("the grant of {} has limits that aren't a JSON object", grant.capability_));
+    }
+    auto compact = json::minify(limits->root());
+    if (!compact) {
+      return invalid(std::format("the grant of {} has limits that can't be canonicalized", grant.capability_));
+    }
+    grant.limits_json_ = std::move(*compact);
+  }
+  std::ranges::sort(grants, {}, &store::capability_grant::capability_);
+  if (auto const twice = std::ranges::adjacent_find(grants, {}, &store::capability_grant::capability_); twice != grants.end()) {
+    return invalid(std::format("capability {} is granted twice", twice->capability_));
+  }
+  return grants;
+}
+
+// The grants as one line for a request digest: empty without grants, so a start without them keeps the digest it
+// always had.
+auto grants_digest_line(std::span<const store::capability_grant> grants) -> std::string {
+  auto line = std::string{};
+  for (auto const& grant : grants) {
+    line += std::format("{}={};", grant.capability_, grant.limits_json_);
+  }
+  return line;
+}
+
+} // namespace
+
 auto parse_bundle_manifest(std::string_view text) -> std::expected<bundle_manifest, error> {
   auto document = json::document::parse(text);
   if (!document) {
@@ -319,6 +416,12 @@ auto parse_bundle_manifest(std::string_view text) -> std::expected<bundle_manife
         }
         manifest.authorized_principals_.push_back(std::move(*value));
       }
+    } else if (key == "grants") {
+      auto grants = parse_grants_value(element);
+      if (!grants) {
+        return std::unexpected(std::move(grants.error()));
+      }
+      manifest.grants_ = std::move(*grants);
     } else {
       return invalid(std::format("unknown manifest key '{}'", key));
     }
@@ -520,7 +623,8 @@ auto install_bundles(store::bundle_repository& bundles, std::filesystem::path co
                                                          .version_               = manifest->version_,
                                                          .input_contract_json_   = manifest->input_contract_json_,
                                                          .input_contract_sha256_ = manifest->input_contract_sha256_,
-                                                         .authorized_principals_ = manifest->authorized_principals_},
+                                                         .authorized_principals_ = manifest->authorized_principals_,
+                                                         .grants_                = manifest->grants_},
         .definition_   = store::workflow_definition{.id_                    = identifiers(),
                                                     .name_                  = manifest->name_,
                                                     .version_               = manifest->version_,
@@ -681,6 +785,11 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
     return refuse("resource_exhausted", "input exceeds the admitted input byte ceiling");
   }
 
+  // ADR-0030: a start through the bundle requests exactly the bundle's grants, subject to the host's policy.
+  if (auto admitted_grants = host.admit_grants(request.principal_, bundle.identity_.grants_); !admitted_grants) {
+    return std::unexpected(std::move(admitted_grants.error()));
+  }
+
   auto const run_id  = host.new_identifier();
   auto       created = host.workflows().create_run(
       store::new_workflow_run{.id_                    = run_id,
@@ -697,7 +806,8 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
                               .event_id_              = host.new_identifier(),
                               .correlation_id_        = run_id,
                               .started_payload_json_  = {},
-                              .created_at_            = utc_now()},
+                              .created_at_            = utc_now(),
+                              .grants_                = bundle.identity_.grants_},
       identity,
       [&canonical_input](store::workflow_definition const& definition) -> std::expected<std::string, store::error> {
         return started_payload(definition, *canonical_input);
@@ -723,6 +833,14 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
   }
   auto const source_sha256 = crypto::sha256_hex(request.source_);
   auto const name          = std::format("script:{}", request.name_);
+  auto       grants        = normalized_grants(request.grants_);
+  if (!grants) {
+    return std::unexpected(std::move(grants.error()));
+  }
+  if (auto admitted_grants = host.admit_grants(request.principal_, *grants); !admitted_grants) {
+    return std::unexpected(std::move(admitted_grants.error()));
+  }
+  auto const grants_line = grants_digest_line(*grants);
 
   // ADR-0029: modules load from `lua-5.5-v10`, with the host's added to the script's own.
   auto modules = std::vector<store::definition_module>{};
@@ -826,11 +944,10 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
     identity = store::request_identity{
         .scope_            = request.principal_,
         .key_              = request.request_key_,
-        .operation_digest_ = crypto::sha256_hex(
-            modules_digest.empty() ? std::format("run.start\n{}\n{}\n{}\n{}\n{}", request.name_, source_sha256, engine_version,
-                                                 *canonical_input, request.auto_resume_)
-                                   : std::format("run.start\n{}\n{}\n{}\n{}\n{}\n{}", request.name_, source_sha256,
-                                                 engine_version, *canonical_input, request.auto_resume_, modules_digest))};
+        .operation_digest_ = crypto::sha256_hex(std::format("run.start\n{}\n{}\n{}\n{}\n{}{}{}", request.name_, source_sha256,
+                                                            engine_version, *canonical_input, request.auto_resume_,
+                                                            modules_digest.empty() ? std::string{} : "\n" + modules_digest,
+                                                            grants_line.empty() ? std::string{} : "\ngrants " + grants_line))};
   }
   auto const run_id  = host.new_identifier();
   auto       created = host.workflows().create_run(
@@ -848,7 +965,8 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
                               .event_id_              = host.new_identifier(),
                               .correlation_id_        = run_id,
                               .started_payload_json_  = started_payload(**definition, *canonical_input),
-                              .created_at_            = now},
+                              .created_at_            = now,
+                              .grants_                = std::move(*grants)},
       identity);
   if (!created) {
     return std::unexpected(from_store(created.error()));

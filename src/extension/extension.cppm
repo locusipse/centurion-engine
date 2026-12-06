@@ -143,6 +143,7 @@ export class registry {
     async::executor*                        executor_;
     std::optional<std::vector<std::string>> authorized_capabilities_;
     std::shared_ptr<std::atomic_size_t>     live_instances_;
+    std::function<std::size_t()>            capacity_;
   };
 
   mutable std::shared_mutex              _mutex;
@@ -157,10 +158,12 @@ public:
    * @param descriptor Frozen contract identity, schema digests, effect, capabilities, and concurrency policy.
    * @param factory Per-attempt handler factory.
    * @param executor Executor every adapted invocation of this contract is bound to.
+   * @param capacity How many attempts the implementation can take now, or empty for always; `adapt` passes it on as
+   *        the registration's `capacity_` (ADR-0028). A proxy for remote workers uses it.
    * @return Success, or a descriptor/factory validation, duplicate, or incompatible-registration error.
    */
-  auto register_extension(activity_descriptor descriptor, activity_factory factory, async::executor& executor)
-      -> std::expected<void, error>;
+  auto register_extension(activity_descriptor descriptor, activity_factory factory, async::executor& executor,
+                          std::function<std::size_t()> capacity = {}) -> std::expected<void, error>;
 
   /**
    * @brief Record the exact capability grant authorizing invocation of a registered contract.

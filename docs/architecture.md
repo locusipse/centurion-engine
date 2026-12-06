@@ -31,7 +31,7 @@ src/cmds/centurion-workflow ──► src/<domain> ──► src/libs/<library> 
 | Layer | Directory | Holds |
 |---|---|---|
 | lib | `src/libs/<library>/` | facilities with no workflow concepts: version, error, JSON, logging, async, notify, crypto, command-line parsing, the daemon protocol's wire format |
-| domain | `src/<domain>/` | the engine itself: store, workflow, lua, activity, extension, the scheduler, the runtime composition, the daemon's transport, and the command families any binary can add |
+| domain | `src/<domain>/` | the engine itself: store, workflow, lua, activity, extension, capability, the scheduler, the runtime composition, the daemon's transport, and the command families any binary can add |
 | cmd | `src/cmds/<command>/` | a binary: its entry point and the assembly of its command tree |
 | example | `src/examples/<example>/` | a small consumer of the engine, built and tested but never installed ([examples](../src/examples/README.md)) |
 
@@ -64,11 +64,12 @@ repository.
 | `workflow` | domain | `centurion.workflow` | P3 | built |
 | `activity` | domain | `centurion.activity` | P3 | built |
 | `extension` | domain | `centurion.extension` | P3 | built |
+| `capability` | domain | (new, [ADR-0030](adr/0030-capabilities-and-grants-on-the-run.md)) the capability interface a host implements, the registry of what a runtime serves, and the grant check every call passes. The engine ships no capability | after P4 | built |
 | `lua` | domain | `centurion.lua` | P3 | built |
 | `scheduler` | domain | (new, [ADR-0009](adr/0009-runtime-scheduling-policies.md)) the pass and when it runs; replaces the workflow and activity supervisors and takes run-control reconciliation from `runtime` | after P4 | built |
 | `runtime` | domain | minimal composition (plan 3.4): recovery, bundle loading and starts, and starting the scheduler | P4 | built |
-| `client` | domain | (new, [ADR-0014](adr/0014-shared-engine-daemon.md)) the daemon's C++ client: connect, handshake, call an operation, follow a run ([protocol](protocol.md)) | after P4 | built |
-| `transport` | domain | (new, [ADR-0014](adr/0014-shared-engine-daemon.md)) the daemon lock and the Unix-socket server: handshake, principals, reads, following, and mutations posted to the scheduler's thread ([protocol](protocol.md)) | after P4 | phase 2 operations built |
+| `client` | domain | (new, [ADR-0014](adr/0014-shared-engine-daemon.md)) the daemon's C++ client: connect, handshake, call an operation, follow a run, and serve activities as a remote worker ([protocol](protocol.md)) | after P4 | built |
+| `transport` | domain | (new, [ADR-0014](adr/0014-shared-engine-daemon.md)) the daemon lock and the Unix-socket server: handshake, principals, reads, following, mutations posted to the scheduler's thread, and remote workers through proxy extensions ([protocol](protocol.md), [ADR-0028](adr/0028-remote-workers-through-proxy-handlers.md)) | after P4 | phase 3 worker operations built |
 | `cli` | lib | `etc.argpcli` (over CLI11): command trees, global options, help and usage | P4 | built |
 | `commands` | domain | (new, [ADR-0025](adr/0025-consumer-binaries-share-the-engine-commands.md)) the command families, one per domain, for any binary ([CLI](cli.md#layout)) | after P4 | built |
 | `centurion-workflow` | cmd | (new) the engine's binary: every command family with its own defaults ([CLI](cli.md)) | P4 | built |
@@ -91,7 +92,7 @@ and `bundle.cpp`).
 
 Domain edges, declared in `src/CMakeLists.txt` and enforced at configure
 time: `workflow`, `activity`, `extension` and `lua` build on `store`;
-`extension` builds on `activity`; `lua` builds on `workflow` and `extension`;
+`extension` builds on `activity`; `capability` builds on `store`; `lua` builds on `workflow` and `extension`;
 `scheduler` builds on `workflow` and `activity`; `runtime` builds on all of
 them. Tests may cross these edges (the workflow worker's tests evaluate
 through `lua`).

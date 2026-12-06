@@ -3,8 +3,10 @@ centurion_engine_add_module(transport
   LAYER domain
   DOMAIN transport
   INTERFACES transport.cppm
-  SOURCES lock.cpp server.cpp
-  DEPS centurion_engine::error centurion_engine::runtime
-  PRIVATE_DEPS centurion_engine::crypto centurion_engine::json centurion_engine::notify centurion_engine::store centurion_engine::version
+  PRIVATE_INTERFACES hub.cppm
+  SOURCES lock.cpp server.cpp workers.cpp
+  DEPS centurion_engine::async centurion_engine::error centurion_engine::extension centurion_engine::runtime
+  PRIVATE_DEPS centurion_engine::activity centurion_engine::capability centurion_engine::crypto centurion_engine::json centurion_engine::notify centurion_engine::store centurion_engine::version
                centurion_engine::wire
-  TEST_DEPS centurion_engine::json centurion_engine::store centurion_engine::wire)
+  TEST_DEPS centurion_engine::async centurion_engine::extension centurion_engine::json centurion_engine::store
+            centurion_engine::wire)

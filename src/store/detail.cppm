@@ -120,6 +120,11 @@ constexpr auto is_lowercase_sha256(std::string_view value) noexcept -> bool;
 auto           canonical_principals_json(std::vector<std::string> principals) -> std::string;
 auto           read_principals(sqlite3* connection, std::string_view canonical) -> std::expected<std::vector<std::string>, error>;
 auto           read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<workflow_bundle, error>;
+auto           sorted_grants(std::vector<capability_grant> grants) -> std::expected<std::vector<capability_grant>, error>;
+auto           insert_grants(sqlite3* connection, std::string_view table, std::string_view owner_column, std::string_view owner,
+                             const std::vector<capability_grant>& grants) -> std::expected<void, error>;
+auto           read_grants(sqlite3* connection, std::string_view table, std::string_view owner_column, std::string_view owner)
+    -> std::expected<std::vector<capability_grant>, error>;
 auto read_definition_by_id(sqlite3* connection, std::string_view id) -> std::expected<std::optional<workflow_definition>, error>;
 auto read_definition_by_name(sqlite3* connection, std::string_view name, std::int64_t version)
     -> std::expected<std::optional<workflow_definition>, error>;
@@ -2002,6 +2007,77 @@ auto read_principals(sqlite3* connection, std::string_view canonical) -> std::ex
   return principals;
 }
 
+// ---------------------------------------------------------------------------
+// run_capability_grants and workflow_bundle_grants (ADR-0030)
+
+auto sorted_grants(std::vector<capability_grant> grants) -> std::expected<std::vector<capability_grant>, error> {
+  std::ranges::sort(grants, {}, &capability_grant::capability_);
+  if (auto const twice = std::ranges::adjacent_find(grants, {}, &capability_grant::capability_); twice != grants.end()) {
+    return std::unexpected(error(error_code::invalid_data, std::format("capability {} is granted twice", twice->capability_)));
+  }
+  return grants;
+}
+
+// `table` and `owner_column` are fixed names from this file, never caller input.
+auto insert_grants(sqlite3* connection, std::string_view table, std::string_view owner_column, std::string_view owner,
+                   const std::vector<capability_grant>& grants) -> std::expected<void, error> {
+  if (grants.empty()) {
+    return {};
+  }
+  statement insert;
+  if (auto prepared = insert.prepare(
+          connection, std::format("INSERT INTO {} ({}, capability, limits_json) VALUES (?1, ?2, ?3)", table, owner_column));
+      !prepared) {
+    return prepared;
+  }
+  for (auto const& grant : grants) {
+    sqlite3_reset(insert.get());
+    if (auto bound = bind_text(connection, insert.get(), 1, owner, "bind grant owner"); !bound) {
+      return bound;
+    }
+    if (auto bound = bind_text(connection, insert.get(), 2, grant.capability_, "bind grant capability"); !bound) {
+      return bound;
+    }
+    if (auto bound = bind_text(connection, insert.get(), 3, grant.limits_json_, "bind grant limits"); !bound) {
+      return bound;
+    }
+    if (sqlite3_step(insert.get()) != SQLITE_DONE) {
+      return std::unexpected(constraint_error(connection, std::format("insert grant of {}", grant.capability_)));
+    }
+  }
+  return {};
+}
+
+auto read_grants(sqlite3* connection, std::string_view table, std::string_view owner_column, std::string_view owner)
+    -> std::expected<std::vector<capability_grant>, error> {
+  statement query;
+  if (auto prepared =
+          query.prepare(connection, std::format("SELECT capability, limits_json FROM {} WHERE {} = ?1 ORDER BY capability", table,
+                                                owner_column));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, owner, "bind grant owner"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  std::vector<capability_grant> grants;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      return grants;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read grants"));
+    }
+    auto capability = required_text(query.get(), 0, "grant capability");
+    auto limits     = required_text(query.get(), 1, "grant limits_json");
+    if (!capability || !limits) {
+      return std::unexpected(error(error_code::sqlite, "a grant row is malformed"));
+    }
+    grants.push_back(capability_grant{.capability_ = std::move(*capability), .limits_json_ = std::move(*limits)});
+  }
+}
+
 auto read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<workflow_bundle, error> {
   auto id             = required_text(row, 0, "workflow_bundles.id");
   auto name           = required_text(row, 1, "workflow_bundles.bundle_name");
@@ -2017,6 +2093,10 @@ auto read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<wo
   if (!parsed_principals) {
     return std::unexpected(std::move(parsed_principals.error()));
   }
+  auto grants = read_grants(connection, "workflow_bundle_grants", "bundle_id", *id);
+  if (!grants) {
+    return std::unexpected(std::move(grants.error()));
+  }
   return workflow_bundle{
       .id_ = std::move(*id),
       .identity_ =
@@ -2026,6 +2106,7 @@ auto read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<wo
               .input_contract_json_   = std::move(*contract),
               .input_contract_sha256_ = std::move(*digest),
               .authorized_principals_ = std::move(*parsed_principals),
+              .grants_                = std::move(*grants),
           },
       .qualified_name_ = std::move(*qualified_name),
       .definition_id_  = std::move(*definition_id),

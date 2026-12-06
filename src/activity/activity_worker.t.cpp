@@ -506,3 +506,88 @@ TEST_CASE("a handler that declares its intent first runs undispatched, and its f
   REQUIRE(settled->has_value());
   CHECK((**settled).status_ == expected_status);
 }
+
+TEST_CASE("a registration's capacity decides whether its type is served, and caps its running attempts", "[activity][capacity]") {
+  namespace act = centurion::engine::activity;
+  namespace st  = centurion::engine::store;
+  act::activity_registry registry;
+  auto                   capacity = std::make_shared<std::atomic_size_t>(0);
+  auto const add = [&registry](std::string type, std::optional<std::size_t> limit, std::function<std::size_t()> capacity_of) {
+    REQUIRE(registry
+                .register_activity(act::activity_registration{
+                    .activity_type_ = std::move(type),
+                    .effect_        = st::activity_effect::pure,
+                    .handler_       = [](act::activity_context) -> centurion::engine::async::task<act::execution_result> {
+                      co_return act::execution_result{.status_        = act::execution_status::abandoned,
+                                                      .result_json_   = std::nullopt,
+                                                      .error_class_   = {},
+                                                      .error_message_ = {},
+                                                      .error_json_    = std::nullopt,
+                                                      .retry_after_   = std::nullopt};
+                    },
+                    .max_running_ = limit,
+                    .capacity_    = std::move(capacity_of),
+                })
+                .has_value());
+  };
+  add("always", std::nullopt, {});
+  add("capped", 2, [capacity] { return capacity->load(); });
+  add("remote", std::nullopt, [capacity] { return capacity->load(); });
+
+  // At 0 the types that report capacity aren't served, so a claim leaves their activities pending.
+  CHECK(registry.served() ==
+        std::vector<st::served_activity>{{.activity_type_ = "always", .effect_ = st::activity_effect::pure, .max_running_ = {}}});
+  capacity->store(3);
+  CHECK(registry.served() ==
+        std::vector<st::served_activity>{{.activity_type_ = "always", .effect_ = st::activity_effect::pure, .max_running_ = {}},
+                                         {.activity_type_ = "capped", .effect_ = st::activity_effect::pure, .max_running_ = 2},
+                                         {.activity_type_ = "remote", .effect_ = st::activity_effect::pure, .max_running_ = 3}});
+}
+
+TEST_CASE("an abandoned attempt is released unsettled, and recovery decides by its effect class", "[activity][abandoned]") {
+  namespace st                 = centurion::engine::store;
+  auto const [effect, outcome] = GENERATE(std::pair{st::activity_effect::pure, st::activity_status::pending},
+                                          std::pair{st::activity_effect::unsafe, st::activity_status::reconciliation_required});
+  worker_workspace        workspace;
+  auto                    connection = open_database(workspace.database_path());
+  st::workflow_repository workflows(connection);
+  st::activity_repository activities(connection);
+  auto                    run = prepare_running_workflow(workflows, "019b0000-0000-7000-8000-000000000110");
+  auto scheduled              = schedule_activity(activities, run, "019b0000-0000-7000-8000-000000000120", "fake.lost", effect);
+  centurion::engine::activity::activity_registry registry;
+  register_fake(registry, "fake.lost", effect, std::chrono::milliseconds(1),
+                centurion::engine::activity::execution_result{.status_ = centurion::engine::activity::execution_status::abandoned,
+                                                              .result_json_   = std::nullopt,
+                                                              .error_class_   = {},
+                                                              .error_message_ = {},
+                                                              .error_json_    = std::nullopt,
+                                                              .retry_after_   = std::nullopt});
+  centurion::engine::async::manual_executor executor;
+  deterministic_ids                         ids(300);
+  auto                                      worker = make_worker(activities, registry, executor, ids);
+  centurion::engine::async::task_scope      scope(executor);
+
+  REQUIRE(worker.dispatch_one(scope).value());
+  REQUIRE(executor.run_until_idle() > 0U);
+  REQUIRE(executor.advance_by(std::chrono::milliseconds(1)) > 0U);
+  auto joined = scope.join();
+  CHECK(joined.failures_.empty());
+
+  // Nothing was settled: the attempt is still the running one, its lease already over.
+  auto released = activities.find(scheduled.id_);
+  REQUIRE(released.has_value());
+  REQUIRE(released->has_value());
+  CHECK((**released).status_ == st::activity_status::running);
+  REQUIRE((**released).lease_expires_at_.has_value());
+  CHECK(*(**released).lease_expires_at_ <= worker_time(1));
+  auto events = workflows.events(run.id_);
+  REQUIRE(events.has_value());
+  CHECK(std::ranges::none_of(*events, [](auto const& event) { return event.event_type_.starts_with("activity.completed"); }));
+
+  auto recovered = activities.recover_expired(worker_time(2));
+  REQUIRE(recovered.has_value());
+  auto after = activities.find(scheduled.id_);
+  REQUIRE(after.has_value());
+  REQUIRE(after->has_value());
+  CHECK((**after).status_ == outcome);
+}

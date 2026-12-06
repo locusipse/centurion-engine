@@ -83,6 +83,12 @@ auto script_run(cli::arguments const& args, context& invocation) -> exit_code {
   if (!modules) {
     return fail(invocation, modules.error());
   }
+  // ADR-0030: the run's grants, as a JSON array of {"capability": NAME, "limits": {…}}.
+  auto grants = runtime::parse_grants_json(args.value("grants").value_or("[]"));
+  if (!grants) {
+    invocation.err_ << "error: --grants: " << grants.error().message() << '\n';
+    return exit_code::usage;
+  }
   if (auto refused = refuse_local(invocation, args.flag("local"))) {
     return *refused;
   }
@@ -105,6 +111,14 @@ auto script_run(cli::arguments const& args, context& invocation) -> exit_code {
       }
       request.end_object();
     }
+    if (!grants->empty()) {
+      request.key("grants").begin_array();
+      for (auto const& grant : *grants) {
+        auto limits = json::document::parse(grant.limits_json_);
+        request.begin_object().key("capability").value(grant.capability_).key("limits").value(limits->root()).end_object();
+      }
+      request.end_array();
+    }
     request.key("input").value(input->root()).key("request_key").value(crypto::random_hex_token());
     request.end_object();
     return start_through_daemon(invocation, "run.start_script", request.finish().value_or("{}"), args.flag("wait"),
@@ -119,7 +133,8 @@ auto script_run(cli::arguments const& args, context& invocation) -> exit_code {
                                                                     .engine_version_ = args.value("engine-version").value_or(""),
                                                                     .input_json_     = args.value("input").value_or("{}"),
                                                                     .principal_      = invocation.principal_,
-                                                                    .modules_        = std::move(*modules)});
+                                                                    .modules_        = std::move(*modules),
+                                                                    .grants_         = std::move(*grants)});
   if (!run) {
     return fail(invocation, run.error());
   }
@@ -154,6 +169,8 @@ auto add_script_commands(cli::application& application, runtime::runtime_options
        .options_     = {input,
                         version,
                         modules,
+                        {.name_ = "grants",
+                         .help_ = R"(the run's capability grants, as JSON: [{"capability":"NAME","limits":{...}}])"},
                         {.name_ = "wait",
                          .help_ = "wait until the run settles (through the daemon when one serves the database)",
                          .flag_ = true},

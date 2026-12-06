@@ -12,6 +12,7 @@ module;
 export module centurion.engine.runtime;
 
 import std;
+import centurion.engine.capability;
 import centurion.engine.error;
 import centurion.engine.extension;
 import centurion.engine.notify;
@@ -98,6 +99,11 @@ export struct lua_module {
   std::string source_; ///< The module's Lua source.
 };
 
+/// A host's ceiling on what a run may be granted (ADR-0030 §2): it sees who starts a root run and the grants requested,
+/// and may refuse with a reason. The engine has no grant policy of its own.
+export using grant_policy =
+    std::function<std::expected<void, std::string>(std::string_view principal, std::span<const store::capability_grant> grants)>;
+
 /// How a runtime is composed.
 export struct runtime_options {
   store::options                       database_{};                        ///< The database to own.
@@ -110,6 +116,10 @@ export struct runtime_options {
   run_budget                budget_{}; ///< The budget of the root runs it starts, where a start sets none.
   /// Host modules, frozen into every `lua-5.5-v10` or later definition installed through this runtime (ADR-0029).
   std::vector<lua_module> lua_modules_{};
+  /// The capabilities this runtime serves (ADR-0030); a substitute registers under the name it stands in for.
+  std::vector<std::shared_ptr<capability::capability>> capabilities_{};
+  /// Refuses grants a root run's start requests, or allows them; none allows every grant.
+  grant_policy grant_policy_{};
 };
 
 /// Whether a run has stopped needing the engine: it is terminal, or waits on something outside it
@@ -288,6 +298,15 @@ public:
   /// Returns the host modules (`runtime_options::lua_modules_`), sorted by name.
   /// @return The modules.
   [[nodiscard]] auto lua_modules() const noexcept -> std::span<const lua_module>;
+  /// Returns the capabilities this runtime serves (`runtime_options::capabilities_`).
+  /// @return The registry.
+  [[nodiscard]] auto capabilities() const noexcept -> capability::registry const&;
+  /// Applies `runtime_options::grant_policy_` to a root run's requested grants.
+  /// @param principal Who starts the run.
+  /// @param grants The grants requested.
+  /// @return Success, or a `refused` error whose message is `grant_refused` and the policy's reason.
+  [[nodiscard]] auto admit_grants(std::string_view principal, std::span<const store::capability_grant> grants) const
+      -> std::expected<void, error>;
 };
 
 // ---------------------------------------------------------------------------
@@ -306,6 +325,7 @@ export struct bundle_manifest {
   std::string                           input_contract_sha256_; ///< Digest of the contract.
   std::vector<std::string>              authorized_principals_; ///< Who may start it; empty is inert.
   std::vector<store::definition_module> modules_{};             ///< Its other `.lua` files, on `lua-5.5-v10` or later (ADR-0029).
+  std::vector<store::capability_grant>  grants_{};              ///< The grants every run started through it requests (ADR-0030).
 };
 
 // ---------------------------------------------------------------------------
@@ -336,8 +356,15 @@ export [[nodiscard]] auto read_lua_modules(std::filesystem::path const& director
 export [[nodiscard]] auto with_host_modules(std::vector<store::definition_module> own, std::span<const lua_module> host)
     -> std::expected<std::vector<store::definition_module>, error>;
 
+/// Parses a list of grants: a JSON array of `{"capability": NAME, "limits": {…}}`, where `limits` is optional and
+/// defaults to `{}` (ADR-0030 §2). The same shape as a manifest's `grants` and the protocol's.
+/// @param text The JSON array.
+/// @return The grants, sorted by capability with canonical limits, or an `invalid` error: a bad name, limits that
+/// aren't an object, an unknown key, or a capability named twice.
+export [[nodiscard]] auto parse_grants_json(std::string_view text) -> std::expected<std::vector<store::capability_grant>, error>;
+
 /// Validates a manifest against the closed schema: `schema_version` 1, `name`, `version`,
-/// `entry`, `lua_version`, `engine_version`, `input_contract`, optional `authorized_principals`;
+/// `entry`, `lua_version`, `engine_version`, `input_contract`, optional `authorized_principals` and `grants`;
 /// unknown keys are refused. The digests are left empty.
 /// @param text The manifest JSON.
 /// @return The manifest, or an `invalid` error.
@@ -408,6 +435,7 @@ export struct script_start {
   run_budget                            budget_{};          ///< This run's budget, over the runtime's.
   std::string                           request_key_{}; ///< Idempotency key within the principal, or empty for none (ADR-0002).
   std::vector<store::definition_module> modules_{};     ///< The script's own modules; `lua-5.5-v10` or later (ADR-0029).
+  std::vector<store::capability_grant>  grants_{};      ///< The run's capability grants (ADR-0030).
 };
 
 /// Evaluates a script once against an empty history, storing nothing: what the first evaluation of a

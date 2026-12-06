@@ -129,6 +129,19 @@ export enum class builtin_reconciliation {
 /** @brief Non-suspending builder for the first event payload of a run created under a request identity. */
 export using started_payload_factory = std::function<std::expected<std::string, error>(const workflow_definition& definition)>;
 
+/**
+ * @brief The right to call one capability, with the limits the capability enforces (ADR-0030).
+ *
+ * The engine checks only the name; `limits_json_` is opaque to it and passed to the capability, which enforces it.
+ */
+export struct capability_grant {
+  std::string capability_;        /**< Capability name: 1 to 64 characters of `a-z`, `0-9`, `_` and `.`. */
+  std::string limits_json_{"{}"}; /**< Canonical JSON object of limits; `{}` for none. */
+
+  /** @brief Compare name and limits. @param other Grant to compare against. @return True when both are equal. */
+  [[nodiscard]] auto operator==(const capability_grant& other) const -> bool = default;
+};
+
 /** @brief Input for atomically creating a run and its first history event. */
 export struct new_workflow_run {
   std::string                id_;                    /**< New run identifier. */
@@ -146,6 +159,11 @@ export struct new_workflow_run {
   std::string                correlation_id_;        /**< Cross-run correlation identifier. */
   std::string                started_payload_json_;  /**< Versioned initial event payload as JSON. */
   timestamp                  created_at_;            /**< Shared run and initial-event creation time. */
+  /**
+   * The run's capability grants (ADR-0030), frozen with it. Empty for a root run means none. For a child or a
+   * continuation, empty means its lineage's grants; a value must be a subset of them, each with the same limits.
+   */
+  std::optional<std::vector<capability_grant>> grants_{};
 };
 
 /** @brief Current durable projection of one workflow run. */
@@ -563,6 +581,12 @@ public:
    * @return Matching projection, empty when absent, or a classified store error.
    */
   [[nodiscard]] auto run(std::string_view id) const -> std::expected<std::optional<workflow_run>, error>;
+  /**
+   * @brief Read the capability grants a run holds (ADR-0030).
+   * @param run_id Run identifier.
+   * @return Its grants sorted by capability, empty when it holds none or doesn't exist, or a store error.
+   */
+  [[nodiscard]] auto grants(std::string_view run_id) const -> std::expected<std::vector<capability_grant>, error>;
 
   /**
    * @brief List every non-terminal workflow projection for startup recovery.
@@ -1440,6 +1464,13 @@ public:
   auto claim_next(const claim_activity_request& request) -> std::expected<std::optional<activity_claim>, error>;
 
   /**
+   * @brief Name the capabilities an activity's contract requires that its run holds no grant for (ADR-0030 §5).
+   * @param activity_id Activity identifier.
+   * @return The missing names, sorted; empty when it pinned no contract or its run holds every grant.
+   */
+  [[nodiscard]] auto missing_grants(std::string_view activity_id) const -> std::expected<std::vector<std::string>, error>;
+
+  /**
    * @brief Extend a running attempt lease under worker and generation fencing.
    * @param request Current ownership proof and new lease deadline.
    * @return Updated activity projection or a stale-ownership conflict.
@@ -2004,11 +2035,12 @@ export struct bundle_run_admission {
  * different order install the same bundle rather than colliding.
  */
 export struct workflow_bundle_identity {
-  std::string              name_;                  /**< Host-chosen bundle name. */
-  std::uint64_t            version_{};             /**< Monotonic version within the name; greater than zero. */
-  std::string              input_contract_json_;   /**< Canonical bounded declared input contract as a JSON object. */
-  std::string              input_contract_sha256_; /**< Lowercase hexadecimal digest of `input_contract_json_`. */
-  std::vector<std::string> authorized_principals_; /**< Exactly the principals allowed to start this bundle. */
+  std::string                   name_;                  /**< Host-chosen bundle name. */
+  std::uint64_t                 version_{};             /**< Monotonic version within the name; greater than zero. */
+  std::string                   input_contract_json_;   /**< Canonical bounded declared input contract as a JSON object. */
+  std::string                   input_contract_sha256_; /**< Lowercase hexadecimal digest of `input_contract_json_`. */
+  std::vector<std::string>      authorized_principals_; /**< Exactly the principals allowed to start this bundle. */
+  std::vector<capability_grant> grants_{};              /**< The grants every run started through it requests (ADR-0030). */
 
   /** @brief Compare two frozen identities field by field. @param other Identity to compare against. @return True when every
    * frozen field is equal. */
