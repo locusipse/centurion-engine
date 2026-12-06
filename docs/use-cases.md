@@ -60,7 +60,7 @@ pattern or a limit (stated); **no**, needs an engine change.
 | H2 | **Embedded, long-lived** (`start()` until `stop()`) | an app process | partial | While the scheduler's thread runs, no other thread may use the runtime: a `start_bundle_run` from another thread collides with the scheduler's transaction (`cannot start a transaction within a transaction`) and stops the scheduler, which the runtime logs at `error`. Start runs before `start()`, through another connection, or with `runtime::post`, which runs the start on the scheduler's thread between passes (ADR-0014); followers subscribe to the run notifier. And a run-to-completion wait (`run_until_settled` on a stopped runtime) stops the scheduler when its run settles, interrupting other runs' in-flight activities; their leases are released, so the next scheduler retries them at once. An evaluation the stop interrupts is handed back too: its run is suspended, and resumed if `auto_resume` is set ([ADR-0016](adr/0016-stop-returns-interrupted-evaluations.md)), so a later wait or `start()` re-evaluates it. See [start-and-forget](../src/examples/start-and-forget/README.md) |
 | H3 | **Shared daemon, several callers** | Centurion's `centuriond` (being rebuilt on the engine's daemon, Centurion [ADR-0058](https://github.com/locumipsum/centurion/blob/main/docs/adr/0058-centurion-consumes-centurion-engine.md)); proposed for media-vault | partial | See below |
 | H4 | **Several equal executors over one database** | media-vault today (app, `mediavault run`, `mediavault worker`) | no | Run evaluation has one owner, in-process. Under the engine, media-vault would move to H3: one engine process per workspace, with the app and CLIs as callers |
-| H5 | **A caller in another language** | media-vault (Swift) | partial | The daemon serves callers and remote activity workers over its socket; a C++ worker shows the shape ([remote-worker](../src/examples/remote-worker/README.md)). No Swift client yet. See below |
+| H5 | **A caller in another language** | media-vault (Swift) | supported | The daemon serves callers and remote activity workers over its socket. [swift-caller](../src/examples/swift-caller/README.md) is a Swift caller and worker with no engine code linked; [remote-worker](../src/examples/remote-worker/README.md) is the C++ worker. media-vault itself hasn't adopted it. See below |
 
 ### The shared daemon (H3)
 
@@ -99,8 +99,9 @@ shared-daemon example starts and follows runs over the socket. Remote
 activity workers (phase 3) are served by `serve --remote-contracts`
 ([protocol](protocol.md#remote-workers)), and `centurion.engine.client`
 has a worker API, shown by the
-[remote-worker](../src/examples/remote-worker/README.md) example. The
-needs were:
+[remote-worker](../src/examples/remote-worker/README.md) example, and
+[swift-caller](../src/examples/swift-caller/README.md) does both roles in
+Swift. The needs were:
 
 - a **transport** for callers that shouldn't open the database (other
   languages, other users, other machines): start, get, list, follow
@@ -135,7 +136,9 @@ interop can't import. Three ways in:
    option for media-vault, whose effects live in Swift.
 
 Recommendation: option 1, with remote activity workers. It is the same
-daemon Centurion needs, so both consumers drive one design.
+daemon Centurion needs, so both consumers drive one design. As of 2026-12-05
+option 1 is built: [swift-caller](../src/examples/swift-caller/README.md) is a
+Swift caller and a Swift activity worker over the socket.
 
 ## Gaps, in the order the consumers need them
 
@@ -193,6 +196,6 @@ tested with everything else. An example lands with the feature it shows, so
 | [debounced-rescan](../src/examples/debounced-rescan/README.md) | S12: bursts of signals debounced by a quiet window into one scan each | built |
 | `scheduled` | S11 | schedules |
 | [remote-worker](../src/examples/remote-worker/README.md) | H5's shape in C++: a worker process serving a contract over the daemon's socket with only the client, resuming a lost attempt from its checkpoints | built |
-| `swift-caller` | H5: a Swift package calling the daemon, with a Swift activity worker | a Swift client of the protocol |
+| [swift-caller](../src/examples/swift-caller/README.md) | H5: a Swift package calling the daemon, with a Swift activity worker | built (tested where Swift is installed) |
 | `media-scan` | media-vault's `LibraryScan` → `SourceScan` → `GalleryIngestion` → `ThumbnailWarmup` chain, with fake capabilities | G3, dedup |
 | `review-loop` | A generate-then-review pipeline with fake activities: waves, gates, verdict routing, an open question | buildable: G3 and failures as values are built |

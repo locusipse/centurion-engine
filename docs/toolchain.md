@@ -26,6 +26,10 @@ CI: the local gates (`make test-all`, `make test PRESET=asan`) are the check.
   runs against the selected one.
 - **Ninja**, because module scanning needs it.
 - **Doxygen** for `make doc-lint`.
+- **Swift 6, optional.** Where `swift` is installed (Xcode or a Swift
+  toolchain), `make test` also builds and tests the
+  [swift-caller](../src/examples/swift-caller/README.md) example. Without it,
+  that test isn't registered.
 
 ```sh
 brew install llvm cmake ninja doxygen

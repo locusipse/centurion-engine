@@ -15,7 +15,9 @@ follows runs with it. `centurion-workflow` starts runs through a daemon when
 one serves the database (client mode, [CLI](cli.md#client-mode)). With
 `serve --remote-contracts`, the daemon also serves the remote-worker
 operations of phase 3 ([below](#remote-workers)), and `client::worker` is
-the C++ worker; the remote-worker example runs one.
+the C++ worker; the remote-worker example runs one. The swift-caller example
+is a Swift client and worker written from this page, checked against the
+golden frames.
 
 ## Connecting
 
