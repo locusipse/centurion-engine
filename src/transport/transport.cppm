@@ -14,7 +14,9 @@
 export module centurion.engine.transport;
 
 import std;
+import centurion.engine.async;
 import centurion.engine.error;
+import centurion.engine.extension;
 import centurion.engine.runtime;
 
 namespace centurion::engine::transport {
@@ -80,6 +82,52 @@ public:
 /// @return The holder's pid (0 when the file doesn't name one), or none when no process holds the lock.
 export [[nodiscard]] auto served_by(std::filesystem::path const& database) -> std::optional<int>;
 
+/// @cond internal
+namespace detail {
+class hub;
+} // namespace detail
+/// @endcond
+
+/// Reads a `--remote-contracts` file (ADR-0014): the activity contracts the daemon accepts from remote workers.
+///
+/// The file is `{"schema_version": 1, "contracts": [...]}`. Each contract has `namespace`, `name`, `version`,
+/// `input_schema_digest`, `result_schema_digest` and `effect` (`pure`, `idempotent`, `reconcilable`, `at_most_once` or
+/// `unsafe`), and optionally `result_nullable`, `max_concurrent_attempts` (default 1), `capabilities` (the capabilities
+/// a caller must be granted, which the daemon grants) and `intent_before_effect` (ADR-0019).
+/// @param file The file.
+/// @return The descriptors, or `invalid` naming the first problem.
+export [[nodiscard]] auto read_remote_contracts(std::filesystem::path const& file)
+    -> std::expected<std::vector<extension::activity_descriptor>, error>;
+
+/// The daemon's remote activity workers (ADR-0014, ADR-0028). Each contract is registered in an extension registry as a
+/// proxy: its handler hands the attempt to a connected worker and returns the worker's result, which the in-process
+/// worker settles. A contract is served only while a worker has asked for work, so with no worker its activities stay
+/// pending. Create it before opening the runtime with that registry, and pass it to `server::start` in
+/// `serve_options::workers_`. Copies share one hub.
+export class worker_hub {
+  std::shared_ptr<detail::hub> _hub;
+
+  explicit worker_hub(std::shared_ptr<detail::hub> hub) noexcept;
+
+  friend class server;
+
+public:
+  /// Registers and authorizes every contract in @p extensions as a proxy.
+  /// @param contracts The contracts, from `read_remote_contracts`.
+  /// @param extensions The registry the runtime will be opened with.
+  /// @param executor Where the proxies wait; must outlive the runtime.
+  /// @param lease_duration How long a worker may go without a heartbeat before it loses an attempt: the runtime's
+  ///        lease duration.
+  /// @return The hub, or `invalid` when a contract can't be registered.
+  [[nodiscard]] static auto create(std::vector<extension::activity_descriptor> contracts, extension::registry& extensions,
+                                   async::executor& executor, std::chrono::milliseconds lease_duration)
+      -> std::expected<worker_hub, error>;
+
+  /// Returns the contracts it accepts.
+  /// @return Their qualified names, `namespace.name@version`.
+  [[nodiscard]] auto contracts() const -> std::vector<std::string>;
+};
+
 /// How a server listens and serves.
 export struct serve_options {
   std::filesystem::path     socket_{};                                      ///< The socket; empty means `socket_path`.
@@ -88,6 +136,7 @@ export struct serve_options {
   std::size_t               read_threads_{2};                               ///< Threads, each with a read connection.
   std::size_t               follow_queue_{1024};                            ///< Unsent events before a follower lags.
   std::chrono::milliseconds follow_fallback_{std::chrono::seconds{1}};      ///< How often followers rescan anyway.
+  std::optional<worker_hub> workers_{}; ///< Remote workers to serve (`worker.register` and the `activity.*` calls), or none.
 };
 
 /// The protocol 1 operations this server serves.

@@ -8,6 +8,8 @@
 #include <unistd.h>
 
 import std;
+import centurion.engine.async;
+import centurion.engine.extension;
 import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
@@ -21,6 +23,8 @@ namespace store     = centurion::engine::store;
 namespace transport = centurion::engine::transport;
 namespace wire      = centurion::engine::wire;
 namespace json      = centurion::engine::json;
+namespace extension = centurion::engine::extension;
+namespace async     = centurion::engine::async;
 
 using namespace std::chrono_literals;
 
@@ -137,11 +141,11 @@ struct served_daemon {
   // Acts as another process would: its own connection to the same file, never the daemon's.
   std::optional<rt::runtime> caller_{};
 
-  explicit served_daemon(transport::serve_options options = {}) {
+  explicit served_daemon(transport::serve_options options = {}, std::shared_ptr<extension::registry> extensions = {}) {
     auto locked = transport::daemon_lock::acquire(space_.database());
     REQUIRE(locked.has_value());
     lock_.emplace(std::move(*locked));
-    auto opened = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = space_.database()}});
+    auto opened = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = space_.database()}, .extensions_ = extensions});
     REQUIRE(opened.has_value());
     host_.emplace(std::move(*opened));
     REQUIRE(host_->recover().has_value());
@@ -149,7 +153,8 @@ struct served_daemon {
     auto started = transport::server::start(*host_, *lock_, std::move(options));
     REQUIRE(started.has_value());
     server_.emplace(std::move(*started));
-    auto other = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = space_.database()}});
+    // The caller only starts runs and reads; it never starts a scheduler, so it never claims.
+    auto other = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = space_.database()}, .extensions_ = extensions});
     REQUIRE(other.has_value());
     caller_.emplace(std::move(*other));
   }
@@ -641,4 +646,291 @@ TEST_CASE("interactions are listed for their owner and answered over the socket"
   REQUIRE(replayed.outcome_.has_value());
   CHECK(field(*replayed.outcome_, "/replayed") == "true");
   served.wait_until(run, store::run_status::completed);
+}
+
+// ---------------------------------------------------------------------------
+// remote workers (ADR-0014 phase 3, ADR-0028)
+
+namespace {
+
+auto remote_contract(store::activity_effect effect = store::activity_effect::idempotent) -> extension::activity_descriptor {
+  return extension::activity_descriptor{.namespace_               = "test",
+                                        .name_                    = "remote",
+                                        .contract_version_        = 1,
+                                        .input_schema_digest_     = std::string(64, '0'),
+                                        .result_schema_digest_    = std::string(64, '0'),
+                                        .result_nullable_         = false,
+                                        .effect_                  = effect,
+                                        .required_capabilities_   = {},
+                                        .max_concurrent_attempts_ = 4};
+}
+
+// A daemon that accepts `test.remote@1` from remote workers. The proxies' executor outlives the daemon.
+struct worker_daemon {
+  std::unique_ptr<async::thread_executor> proxies_{std::make_unique<async::thread_executor>()};
+  std::optional<served_daemon>            daemon_{};
+
+  explicit worker_daemon(store::activity_effect    effect = store::activity_effect::idempotent,
+                         std::chrono::milliseconds lease  = 30s) {
+    auto registry = std::make_shared<extension::registry>();
+    auto hub      = transport::worker_hub::create({remote_contract(effect)}, *registry, *proxies_, lease);
+    REQUIRE(hub.has_value());
+    CHECK(hub->contracts() == std::vector<std::string>{"test.remote@1"});
+    auto options     = transport::serve_options{};
+    options.workers_ = std::move(*hub);
+    daemon_.emplace(std::move(options), registry);
+  }
+
+  auto socket() const -> std::filesystem::path {
+    return daemon_->server_->socket();
+  }
+};
+
+constexpr auto calls_remote = R"lua(
+return workflow.complete(workflow.activity("a", "test.remote@1", '{"x":1}'))
+)lua";
+
+// A connected, registered worker.
+auto registered_worker(std::filesystem::path const& socket) -> std::unique_ptr<client> {
+  auto worker = std::make_unique<client>(socket);
+  worker->hello("worker");
+  auto registered = worker->call(1, "worker.register", R"({"worker":"w1","contracts":["test.remote@1"]})");
+  REQUIRE(registered.outcome_.has_value());
+  CHECK(field(*registered.outcome_, "/contracts") == R"(["test.remote@1"])");
+  return worker;
+}
+
+// Claims until an attempt comes, and returns the claim's answer.
+auto claim_one(client& worker, std::uint64_t id) -> std::string {
+  auto claimed = worker.call(id, "activity.claim", R"({"max":1,"wait_ms":5000})");
+  REQUIRE(claimed.outcome_.has_value());
+  REQUIRE(field(*claimed.outcome_, "/attempts/0/contract") == R"("test.remote@1")");
+  return *claimed.outcome_;
+}
+
+auto fence_of(std::string const& claimed) -> std::string {
+  return std::format(R"({{"activity_id":{},"attempt_id":{},"lease_generation":{}}})", field(claimed, "/attempts/0/activity_id"),
+                     field(claimed, "/attempts/0/attempt_id"), field(claimed, "/attempts/0/lease_generation"));
+}
+
+auto code_of(wire::response const& response) -> wire::status {
+  REQUIRE_FALSE(response.outcome_.has_value());
+  return response.outcome_.error().code_;
+}
+
+} // namespace
+
+TEST_CASE("a remote contracts file is read strictly", "[transport][workers]") {
+  auto const space = scratch{};
+  auto const write = [&](std::string_view text) {
+    auto file   = space.path_ / "contracts.json";
+    auto output = std::ofstream{file};
+    output << text;
+    return file;
+  };
+  auto read = transport::read_remote_contracts(write(R"({"schema_version":1,"contracts":[
+    {"namespace":"media","name":"probe","version":2,"input_schema_digest":"i","result_schema_digest":"r",
+     "effect":"at_most_once","result_nullable":true,"max_concurrent_attempts":3,"capabilities":["fs.read"],
+     "intent_before_effect":true}]})"));
+  REQUIRE(read.has_value());
+  REQUIRE(read->size() == 1);
+  auto const& contract = read->front();
+  CHECK(contract.qualified_name() == "media.probe@2");
+  CHECK(contract.effect_ == store::activity_effect::at_most_once);
+  CHECK(contract.result_nullable_);
+  CHECK(contract.intent_before_effect_);
+  CHECK(contract.max_concurrent_attempts_ == 3);
+  CHECK(contract.required_capabilities_ == std::vector<std::string>{"fs.read"});
+
+  auto const refused = [&](std::string_view text, std::string_view says) {
+    auto outcome = transport::read_remote_contracts(write(text));
+    REQUIRE_FALSE(outcome.has_value());
+    CHECK(outcome.error().code() == transport::error_code::invalid);
+    CHECK(outcome.error().message().contains(says));
+  };
+  refused("[]", "schema_version must be 1");
+  refused(R"({"schema_version":1,"contracts":{}})", "contracts must be an array");
+  refused(R"({"schema_version":1,"contracts":[{"namespace":"a","name":"b","version":1,"input_schema_digest":"i",
+    "result_schema_digest":"r","effect":"pure","extra":1}]})",
+          "contracts[0]: unknown field \"extra\"");
+  refused(R"({"schema_version":1,"contracts":[{"namespace":"a","name":"b","version":1,"input_schema_digest":"i",
+    "result_schema_digest":"r","effect":"risky"}]})",
+          "effect is pure");
+  refused(R"({"schema_version":1,"contracts":[{"namespace":"a","name":"b","version":0,"input_schema_digest":"i",
+    "result_schema_digest":"r","effect":"pure"}]})",
+          "version is a positive integer");
+  refused(R"({"schema_version":1,"contracts":[
+    {"namespace":"a","name":"b","version":1,"input_schema_digest":"i","result_schema_digest":"r","effect":"pure"},
+    {"namespace":"a","name":"b","version":1,"input_schema_digest":"i","result_schema_digest":"r","effect":"pure"}]})",
+          "contracts[1]: a.b@1 is listed twice");
+  CHECK_FALSE(transport::read_remote_contracts(space.path_ / "missing.json").has_value());
+}
+
+TEST_CASE("a remote worker claims, heartbeats, publishes evidence and completes an attempt", "[transport][workers]") {
+  auto       served = worker_daemon{};
+  auto&      daemon = *served.daemon_;
+  auto const run_id = daemon.start(calls_remote, "app");
+
+  // With no worker asking for work, the contract isn't served and the activity waits, blocked.
+  auto app = client{served.socket()};
+  app.hello("app");
+  auto pending  = std::string{};
+  auto deadline = std::chrono::steady_clock::now() + 10s;
+  for (auto id = std::uint64_t{2}; pending.empty() && std::chrono::steady_clock::now() < deadline; ++id) {
+    auto shown = app.call(id, "run.get", std::format(R"({{"run_id":"{}"}})", run_id));
+    REQUIRE(shown.outcome_.has_value());
+    if (field(*shown.outcome_, "/activities") != "[]") {
+      pending = *shown.outcome_;
+    } else {
+      std::this_thread::sleep_for(10ms);
+    }
+  }
+  REQUIRE_FALSE(pending.empty());
+  CHECK(field(pending, "/activities/0/type") == R"("test.remote@1")");
+  CHECK(field(pending, "/activities/0/served") == "false");
+
+  auto worker  = registered_worker(served.socket());
+  auto claimed = claim_one(*worker, 2);
+  CHECK(field(claimed, "/attempts/0/run_id") == std::format(R"("{}")", run_id));
+  CHECK(field(claimed, "/attempts/0/input") == R"({"x":1})");
+  CHECK(field(claimed, "/attempts/0/attempt") == "1");
+  CHECK(field(claimed, "/attempts/0/evidence") == "[]");
+  auto const fence = fence_of(claimed);
+
+  auto beat = worker->call(3, "activity.heartbeat", fence);
+  REQUIRE(beat.outcome_.has_value());
+  CHECK(field(*beat.outcome_, "/stop") == "false");
+
+  auto intent = worker->call(4, "activity.evidence",
+                             std::format(R"({{"fence":{},"kind":"intent","operation_key":"op","content":{{"n":1}}}})", fence));
+  REQUIRE(intent.outcome_.has_value());
+  CHECK(field(*intent.outcome_, "/repeated") == "false");
+
+  // Another connection can't act on this worker's attempt.
+  auto other = registered_worker(served.socket());
+  CHECK(code_of(other->call(2, "activity.complete", std::format(R"({{"fence":{},"result":{{}}}})", fence))) ==
+        wire::status::fenced);
+
+  auto done = worker->call(5, "activity.complete", std::format(R"({{"fence":{},"result":{{"ok":true}}}})", fence));
+  REQUIRE(done.outcome_.has_value());
+  CHECK(field(*done.outcome_, "/repeated") == "false");
+  // A retry after a lost response is acknowledged; a different result is fenced.
+  auto again = worker->call(6, "activity.complete", std::format(R"({{"fence":{},"result":{{"ok":true}}}})", fence));
+  REQUIRE(again.outcome_.has_value());
+  CHECK(field(*again.outcome_, "/repeated") == "true");
+  CHECK(code_of(worker->call(7, "activity.complete", std::format(R"({{"fence":{},"result":{{"ok":false}}}})", fence))) ==
+        wire::status::fenced);
+
+  daemon.wait_until(run_id, store::run_status::completed);
+  auto const run = daemon.caller_->workflows().run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((*run)->result_json_ == R"({"ok":true})");
+  // Settled, the attempt is gone: a heartbeat for it is fenced.
+  CHECK(code_of(worker->call(8, "activity.heartbeat", fence)) == wire::status::fenced);
+}
+
+TEST_CASE("a worker that disconnects loses its attempt, and the next worker gets the retry with the evidence",
+          "[transport][workers]") {
+  auto       served = worker_daemon{};
+  auto&      daemon = *served.daemon_;
+  auto const run_id = daemon.start(calls_remote, "app");
+
+  auto       first   = registered_worker(served.socket());
+  auto       claimed = claim_one(*first, 2);
+  auto const fence   = fence_of(claimed);
+  REQUIRE(first
+              ->call(5, "activity.evidence",
+                     std::format(R"({{"fence":{},"kind":"intent","operation_key":"half","content":{{"n":1}}}})", fence))
+              .outcome_.has_value());
+  auto const published = first->call(
+      3, "activity.evidence",
+      std::format(R"({{"fence":{},"kind":"checkpoint","operation_key":"half.progress","content":{{"done":1}}}})", fence));
+  INFO((published.outcome_ ? std::string{} : published.outcome_.error().message_));
+  REQUIRE(published.outcome_.has_value());
+  first.reset(); // the connection drops: the attempt is abandoned, and recovery retries an idempotent effect
+
+  auto second = registered_worker(served.socket());
+  auto retry  = claim_one(*second, 2);
+  CHECK(field(retry, "/attempts/0/attempt") == "2");
+  CHECK(field(retry, "/attempts/0/evidence/0/kind") == R"("intent")");
+  CHECK(field(retry, "/attempts/0/evidence/1/kind") == R"("checkpoint")");
+  CHECK(field(retry, "/attempts/0/evidence/1/content") == R"({"done":1})");
+
+  auto failed = second->call(
+      3, "activity.fail",
+      std::format(R"({{"fence":{},"error_class":"gone","message":"no such file","retryable":false}})", fence_of(retry)));
+  REQUIRE(failed.outcome_.has_value());
+  daemon.wait_until(run_id, store::run_status::failed);
+}
+
+TEST_CASE("a claim with nothing to do waits, then answers empty; a cancelled run's worker hears stop", "[transport][workers]") {
+  auto       served = worker_daemon{};
+  auto&      daemon = *served.daemon_;
+  auto       worker = registered_worker(served.socket());
+  auto const before = std::chrono::steady_clock::now();
+  auto       empty  = worker->call(2, "activity.claim", R"({"max":2,"wait_ms":200})");
+  REQUIRE(empty.outcome_.has_value());
+  CHECK(*empty.outcome_ == R"({"attempts":[]})");
+  CHECK(std::chrono::steady_clock::now() - before >= 200ms);
+
+  auto const run_id  = daemon.start(calls_remote, "app");
+  auto       claimed = claim_one(*worker, 3);
+  auto const fence   = fence_of(claimed);
+  auto       app     = client{served.socket()};
+  app.hello("app");
+  auto cancelled = app.call(2, "run.cancel", std::format(R"({{"run_id":"{}","request_key":"c1"}})", run_id));
+  REQUIRE(cancelled.outcome_.has_value());
+  daemon.wait_until(run_id, store::run_status::cancelled);
+  auto beat = worker->call(4, "activity.heartbeat", fence);
+  REQUIRE(beat.outcome_.has_value());
+  CHECK(field(*beat.outcome_, "/stop") == "true");
+  CHECK(code_of(worker->call(5, "activity.complete", std::format(R"({{"fence":{},"result":{{}}}})", fence))) ==
+        wire::status::fenced);
+}
+
+TEST_CASE("worker operations need registration, known contracts, and a daemon that accepts remote contracts",
+          "[transport][workers]") {
+  {
+    auto       plain   = served_daemon{};
+    auto       caller  = client{plain.server_->socket()};
+    auto const welcome = caller.hello();
+    CHECK_FALSE(std::ranges::contains(welcome.ops_, "worker.register"));
+    CHECK(code_of(caller.call(1, "worker.register", R"({"worker":"w","contracts":["test.remote@1"]})")) ==
+          wire::status::unsupported);
+  }
+  auto served = worker_daemon{};
+  auto caller = client{served.socket()};
+  CHECK(std::ranges::contains(caller.hello().ops_, "activity.claim"));
+  CHECK(code_of(caller.call(1, "activity.claim", R"({"max":1})")) == wire::status::invalid);
+  CHECK(code_of(caller.call(2, "worker.register", R"({"worker":"w","contracts":["test.other@1"]})")) == wire::status::invalid);
+  REQUIRE(caller.call(3, "worker.register", R"({"worker":"w","contracts":["test.remote@1"]})").outcome_.has_value());
+  CHECK(code_of(caller.call(4, "worker.register", R"({"worker":"w","contracts":["test.remote@1"]})")) == wire::status::invalid);
+  CHECK(code_of(caller.call(5, "activity.claim", R"({"max":0})")) == wire::status::invalid);
+  CHECK(code_of(caller.call(6, "activity.claim", R"({"max":1,"wait_ms":60000})")) == wire::status::invalid);
+  CHECK(code_of(caller.call(7, "activity.heartbeat", R"({"activity_id":"a","attempt_id":"b","lease_generation":1})")) ==
+        wire::status::fenced);
+}
+
+TEST_CASE("a worker that stops heartbeating loses its attempt; one that heartbeats keeps it", "[transport][workers]") {
+  auto       served = worker_daemon{store::activity_effect::idempotent, 400ms};
+  auto&      daemon = *served.daemon_;
+  auto const run_id = daemon.start(calls_remote, "app");
+
+  auto       worker  = registered_worker(served.socket());
+  auto       claimed = claim_one(*worker, 2);
+  auto const fence   = fence_of(claimed);
+  // Heartbeats keep the attempt well past one lease.
+  for (auto beat = std::uint64_t{0}; beat < 5; ++beat) {
+    std::this_thread::sleep_for(150ms);
+    REQUIRE(worker->call(10 + beat, "activity.heartbeat", fence).outcome_.has_value());
+  }
+  // Then silence: past the lease the attempt is lost, and the retry goes to whoever claims next.
+  std::this_thread::sleep_for(600ms);
+  CHECK(code_of(worker->call(20, "activity.heartbeat", fence)) == wire::status::fenced);
+  auto retry = claim_one(*worker, 21);
+  CHECK(field(retry, "/attempts/0/attempt") == "2");
+  REQUIRE(worker->call(22, "activity.complete", std::format(R"({{"fence":{},"result":{{"n":2}}}})", fence_of(retry)))
+              .outcome_.has_value());
+  daemon.wait_until(run_id, store::run_status::completed);
 }

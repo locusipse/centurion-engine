@@ -8,7 +8,9 @@ module centurion.engine.commands.handlers.serve;
 
 import std;
 import centurion.engine.commands.context;
+import centurion.engine.async;
 import centurion.engine.commands.handlers.shared;
+import centurion.engine.extension;
 import centurion.engine.transport;
 
 namespace centurion::engine::commands::handlers {
@@ -45,6 +47,27 @@ auto serve(cli::arguments const& args, context& invocation) -> exit_code {
     auto const conflict = lock.error().code() == transport::error_code::conflict;
     invocation.err_ << std::format("error: {}{}\n", conflict ? "conflict: " : "", lock.error().message());
     return exit_code::failure;
+  }
+  // Remote contracts (ADR-0014, ADR-0028) are proxy extensions, registered before the runtime opens. The proxies wait
+  // on their own executor, which outlives the runtime.
+  auto proxies = std::optional<async::thread_executor>{};
+  if (auto file = args.value("remote-contracts")) {
+    auto contracts = transport::read_remote_contracts(*file);
+    if (!contracts) {
+      invocation.err_ << std::format("error: {}\n", contracts.error().message());
+      return exit_code::usage;
+    }
+    if (!invocation.options_.extensions_) {
+      invocation.options_.extensions_ = std::make_shared<extension::registry>();
+    }
+    proxies.emplace();
+    auto hub = transport::worker_hub::create(std::move(*contracts), *invocation.options_.extensions_, *proxies,
+                                             invocation.options_.lease_duration_);
+    if (!hub) {
+      invocation.err_ << std::format("error: {}\n", hub.error().message());
+      return exit_code::usage;
+    }
+    options.workers_ = std::move(*hub);
   }
   auto host = open_runtime(invocation);
   if (!host) {
@@ -85,7 +108,9 @@ auto add_serve_commands(cli::application& application, runtime::runtime_options 
       .path_    = {"serve"},
       .help_    = "take the daemon lock, recover, then run workflows and serve the socket until interrupted",
       .options_ = {{.name_ = "socket", .help_ = "socket path (default: <database>.sock)"},
-                   {.name_ = "max-frame-bytes", .help_ = "largest protocol frame, at most 64 MiB", .default_ = "8388608"}},
+                   {.name_ = "max-frame-bytes", .help_ = "largest protocol frame, at most 64 MiB", .default_ = "8388608"},
+                   {.name_ = "remote-contracts",
+                    .help_ = "JSON file of activity contracts remote workers may serve (docs/protocol.md)"}},
       .handler_ = bind(base, serve)});
 }
 

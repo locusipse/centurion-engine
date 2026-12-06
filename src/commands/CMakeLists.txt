@@ -32,7 +32,9 @@ centurion_engine_add_module(commands
     centurion_engine::store
     centurion_engine::workflow
   PRIVATE_DEPS
+    centurion_engine::async
     centurion_engine::client
+    centurion_engine::extension
     centurion_engine::transport
     centurion_engine::wire
     centurion_engine::crypto
