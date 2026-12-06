@@ -45,6 +45,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0023](0023-deduplicated-starts-and-exclusive-keys.md) | Deduplicated starts and exclusive keys | Accepted |
 | [0024](0024-proven-overruns-settle-in-full.md) | A proven outcome settles its actual size, marked as an overrun | Accepted |
 | [0025](0025-consumer-binaries-share-the-engine-commands.md) | Consumer binaries share the engine's commands | Accepted |
+| [0026](0026-on-demand-daemon-and-idle-retirement.md) | An on-demand daemon that retires when idle | Proposed |
 | [0027](0027-own-uid-callers-are-principals-by-scope.md) | A daemon's own-uid callers are principals by scope | Accepted |
 | [0028](0028-remote-workers-through-proxy-handlers.md) | Remote workers are served through proxy activity handlers | Accepted |
 | [0029](0029-lua-modules-frozen-with-the-run.md) | Workflows load Lua modules, frozen with the definition | Accepted |
