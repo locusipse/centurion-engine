@@ -697,7 +697,8 @@ auto start_bundle(runtime::runtime& host, std::string_view principal, std::strin
 
 auto start_script(runtime::runtime& host, std::string_view principal, std::string_view args_json)
     -> std::expected<std::string, failure> {
-  auto args = arguments::parse(args_json, {"name", "source", "engine_version", "input", "request_key", "budget", "auto_resume"});
+  auto args = arguments::parse(args_json,
+                               {"name", "source", "engine_version", "input", "request_key", "budget", "auto_resume", "modules"});
   if (!args) {
     return std::unexpected(args.error());
   }
@@ -719,6 +720,28 @@ auto start_script(runtime::runtime& host, std::string_view principal, std::strin
   if (!budget) {
     return std::unexpected(budget.error());
   }
+  // ADR-0029: `modules` maps each module's name to its source.
+  auto modules      = std::vector<store::definition_module>{};
+  auto modules_text = args->value("modules", "{}");
+  if (!modules_text) {
+    return std::unexpected(modules_text.error());
+  }
+  auto modules_document = json::document::parse(*modules_text);
+  if (!modules_document) {
+    return std::unexpected(invalid("modules is an object of module names to Lua sources"));
+  }
+  auto members = modules_document->root().get_object();
+  if (!members) {
+    return std::unexpected(invalid("modules is an object of module names to Lua sources"));
+  }
+  for (auto const& member : *members) {
+    auto text = member.value_.get<std::string>();
+    if (!text) {
+      return std::unexpected(invalid("modules is an object of module names to Lua sources"));
+    }
+    modules.push_back(store::definition_module{
+        .name_ = std::string{member.key_}, .source_sha256_ = crypto::sha256_hex(*text), .source_ = std::move(*text)});
+  }
   auto run = runtime::start_script_run(host, runtime::script_start{.source_         = **source,
                                                                    .name_           = **name,
                                                                    .engine_version_ = version->value_or(""),
@@ -726,7 +749,8 @@ auto start_script(runtime::runtime& host, std::string_view principal, std::strin
                                                                    .principal_      = std::string{principal},
                                                                    .auto_resume_    = *resume,
                                                                    .budget_         = *budget,
-                                                                   .request_key_    = *key});
+                                                                   .request_key_    = *key,
+                                                                   .modules_        = std::move(modules)});
   if (!run) {
     return std::unexpected(from_runtime(run.error()));
   }

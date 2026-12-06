@@ -107,7 +107,7 @@ TEST_CASE("the command set installs, runs, replays and exports a bundle", "[cli]
   space.write("bundles/greet/bundle.json", manifest);
   space.write("bundles/greet/main.lua", "return workflow.complete(workflow.input())\n");
 
-  CHECK(invoke(space, {"db", "migrate"}).out_.starts_with("applied 7 migration(s)"));
+  CHECK(invoke(space, {"db", "migrate"}).out_.starts_with("applied 8 migration(s)"));
   CHECK(invoke(space, {"db", "status"}).out_.find("applied") != std::string::npos);
   auto installed = invoke(space, {"bundle", "install", space.path("bundles")});
   REQUIRE(installed.code_ == 0);
@@ -373,6 +373,68 @@ TEST_CASE("while a daemon serves the database, starts go through it, and --local
   CHECK(blocked.code_ == static_cast<int>(cmdlib::exit_code::run_waiting));
   CHECK(blocked.err_.find("blocked: it waits on activity type unserved.type (pure), which the daemon doesn't serve") !=
         std::string::npos);
+
+  server->stop();
+  REQUIRE(host->stop().has_value());
+}
+
+TEST_CASE("script run --modules freezes a modules directory, and definition modules lists it (ADR-0029)", "[cli][e2e][modules]") {
+  workspace space;
+  space.write("sum/main.lua", R"lua(workflow.complete(json.encode({ total = require("lib.batch").total(2, 3) })))lua");
+  space.write("sum/lib/batch.lua", "return { total = function(a, b) return a + b end }");
+
+  auto checked = invoke(
+      space, {"script", "check", space.path("sum/main.lua"), "--engine-version", "lua-5.5-v10", "--modules", space.path("sum")});
+  INFO(checked.out_ << checked.err_);
+  CHECK(checked.code_ == 0);
+  CHECK(checked.out_.find(R"(result: {"total":5})") != std::string::npos);
+
+  auto ran = invoke(space, {"script", "run", space.path("sum/main.lua"), "--engine-version", "lua-5.5-v10", "--modules",
+                            space.path("sum"), "--wait", "--timeout", "20"});
+  INFO(ran.out_ << ran.err_);
+  REQUIRE(ran.code_ == 0);
+  CHECK(ran.out_.find(R"(result: {"total":5})") != std::string::npos);
+
+  auto const shown = invoke(space, {"--json", "run", "show", first_run_id(space)});
+  auto const key   = std::string{R"("definition_id":")"};
+  auto const at    = shown.out_.find(key);
+  REQUIRE(at != std::string::npos);
+  auto const definition = shown.out_.substr(at + key.size(), 36);
+
+  auto listed = invoke(space, {"definition", "modules", definition});
+  CHECK(listed.code_ == 0);
+  CHECK(listed.out_.ends_with("  lib.batch\n"));
+  auto source = invoke(space, {"definition", "modules", definition, "--source", "lib.batch"});
+  CHECK(source.out_ == "return { total = function(a, b) return a + b end }");
+  auto missing = invoke(space, {"definition", "modules", definition, "--source", "nope"});
+  CHECK(missing.code_ == static_cast<int>(cmdlib::exit_code::failure));
+
+  auto older = invoke(
+      space, {"script", "run", space.path("sum/main.lua"), "--engine-version", "lua-5.5-v9", "--modules", space.path("sum")});
+  CHECK(older.code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(older.err_.find("modules need lua-5.5-v10 or later") != std::string::npos);
+}
+
+TEST_CASE("script run --modules goes through a daemon with its modules (ADR-0029)", "[cli][client][modules]") {
+  namespace rt        = centurion::engine::runtime;
+  namespace transport = centurion::engine::transport;
+  workspace space;
+  space.write("sum/main.lua", R"lua(workflow.complete(json.encode({ total = require("lib.batch").total(2, 3) })))lua");
+  space.write("sum/lib/batch.lua", "return { total = function(a, b) return a + b end }");
+  auto lock = transport::daemon_lock::acquire(space.path("engine.db"));
+  REQUIRE(lock.has_value());
+  auto host = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = space.path("engine.db")}});
+  REQUIRE(host.has_value());
+  REQUIRE(host->recover().has_value());
+  REQUIRE(host->start().has_value());
+  auto server = transport::server::start(*host, *lock, {});
+  REQUIRE(server.has_value());
+
+  auto ran = invoke(space, {"script", "run", space.path("sum/main.lua"), "--engine-version", "lua-5.5-v10", "--modules",
+                            space.path("sum"), "--wait", "--timeout", "20"});
+  INFO(ran.out_ << ran.err_);
+  CHECK(ran.code_ == 0);
+  CHECK(ran.out_.find(R"(result: {"total":5})") != std::string::npos);
 
   server->stop();
   REQUIRE(host->stop().has_value());

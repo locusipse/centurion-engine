@@ -11,6 +11,7 @@ centurion_engine_add_module(commands
     handlers/db/db.cppm
     handlers/bundle/bundle.cppm
     handlers/script/script.cppm
+    handlers/definition/definition.cppm
     handlers/run/run.cppm
     handlers/interaction/interaction.cppm
     handlers/serve/serve.cppm
@@ -22,6 +23,7 @@ centurion_engine_add_module(commands
     handlers/db/db.cpp
     handlers/bundle/bundle.cpp
     handlers/script/script.cpp
+    handlers/definition/definition.cpp
     handlers/run/run.cpp
     handlers/interaction/interaction.cpp
     handlers/serve/serve.cpp

@@ -252,10 +252,11 @@ contract refuses is `invalid`, and one over the input byte ceiling is
 | `name` | yes | the definition's name: the run's definition is `script:<name>` |
 | `source` | yes | the Lua source |
 | `engine_version` | no | the host surface, such as `lua-5.5-v9`; without it, the daemon's default |
+| `modules` | no | an object from module name to Lua source: the script's own modules, on `lua-5.5-v10` and later ([ADR-0029](adr/0029-lua-modules-frozen-with-the-run.md)); the daemon adds its host modules |
 | `input`, `request_key`, `budget`, `auto_resume` | | as for `run.start_bundle` |
 
 Result: `{"run": <run>}`. The principal owns the run. A script with the same
-name, source and engine version reuses its definition.
+name, source, engine version and modules reuses its definition.
 
 ### `run.pause`, `run.resume`, `run.cancel`
 

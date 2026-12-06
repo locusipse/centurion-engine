@@ -92,6 +92,12 @@ export auto resolve_budget(run_budget const& profile, run_budget const& invocati
 // ---------------------------------------------------------------------------
 // the runtime
 
+/// A Lua module a host ships to its workflows (ADR-0029).
+export struct lua_module {
+  std::string name_;   ///< Dotted name: `a-z`, `0-9`, `_` and `.`, 1 to 128 characters.
+  std::string source_; ///< The module's Lua source.
+};
+
 /// How a runtime is composed.
 export struct runtime_options {
   store::options                       database_{};                        ///< The database to own.
@@ -102,6 +108,8 @@ export struct runtime_options {
   std::chrono::milliseconds lease_duration_{std::chrono::seconds{30}};     ///< Activity lease length.
   std::chrono::milliseconds heartbeat_interval_{std::chrono::seconds{10}}; ///< Lease renewal delay.
   run_budget                budget_{}; ///< The budget of the root runs it starts, where a start sets none.
+  /// Host modules, frozen into every `lua-5.5-v10` or later definition installed through this runtime (ADR-0029).
+  std::vector<lua_module> lua_modules_{};
 };
 
 /// Whether a run has stopped needing the engine: it is terminal, or waits on something outside it
@@ -277,6 +285,9 @@ public:
   /// Returns the budget this runtime gives the root runs it starts (`runtime_options::budget_`).
   /// @return The profile budget.
   [[nodiscard]] auto budget() const noexcept -> run_budget const&;
+  /// Returns the host modules (`runtime_options::lua_modules_`), sorted by name.
+  /// @return The modules.
+  [[nodiscard]] auto lua_modules() const noexcept -> std::span<const lua_module>;
 };
 
 // ---------------------------------------------------------------------------
@@ -284,17 +295,46 @@ public:
 
 /// A validated `bundle.json`, with the digests the host computes.
 export struct bundle_manifest {
-  std::string              name_;                  ///< Bundle name.
-  std::uint64_t            version_{};             ///< Version within the name; greater than zero.
-  std::string              entry_;                 ///< Lua entry file, relative to the bundle directory.
-  std::string              source_;                ///< The entry file's bytes.
-  std::string              source_sha256_;         ///< Digest of `source_`.
-  std::string              lua_version_;           ///< Lua runtime version.
-  std::string              engine_version_;        ///< Host surface, such as `lua-5.5-v4`.
-  std::string              input_contract_json_;   ///< Canonical input contract.
-  std::string              input_contract_sha256_; ///< Digest of the contract.
-  std::vector<std::string> authorized_principals_; ///< Who may start it; empty is inert.
+  std::string                           name_;                  ///< Bundle name.
+  std::uint64_t                         version_{};             ///< Version within the name; greater than zero.
+  std::string                           entry_;                 ///< Lua entry file, relative to the bundle directory.
+  std::string                           source_;                ///< The entry file's bytes.
+  std::string                           source_sha256_;         ///< Digest of `source_`.
+  std::string                           lua_version_;           ///< Lua runtime version.
+  std::string                           engine_version_;        ///< Host surface, such as `lua-5.5-v4`.
+  std::string                           input_contract_json_;   ///< Canonical input contract.
+  std::string                           input_contract_sha256_; ///< Digest of the contract.
+  std::vector<std::string>              authorized_principals_; ///< Who may start it; empty is inert.
+  std::vector<store::definition_module> modules_{};             ///< Its other `.lua` files, on `lua-5.5-v10` or later (ADR-0029).
 };
+
+// ---------------------------------------------------------------------------
+// Lua modules (ADR-0029)
+
+/// Whether an engine version loads Lua modules: `lua-5.5-v10` and later.
+/// @param engine_version A host surface, such as `lua-5.5-v9`.
+/// @return `true` from `lua-5.5-v10`.
+export [[nodiscard]] auto loads_modules(std::string_view engine_version) -> bool;
+
+/// Whether @p name is a valid module name: 1 to 128 characters of `a-z`, `0-9`, `_` and `.`.
+/// @param name The name.
+/// @return `true` when valid.
+export [[nodiscard]] auto valid_module_name(std::string_view name) -> bool;
+
+/// Reads every `.lua` file under @p directory, other than @p entry, as a module named by its relative path with `/`
+/// as `.` and without `.lua` (`lib/batch.lua` is `lib.batch`).
+/// @param directory The directory to read.
+/// @param entry The entry file to leave out, if any.
+/// @return The modules sorted by name, or an `invalid` error naming a file that can't be named or read.
+export [[nodiscard]] auto read_lua_modules(std::filesystem::path const& directory, std::optional<std::filesystem::path> entry)
+    -> std::expected<std::vector<store::definition_module>, error>;
+
+/// Adds the host's modules to a definition's own.
+/// @param own The definition's modules.
+/// @param host The host's modules.
+/// @return Both, sorted by name, or an `invalid` error when a name is in both.
+export [[nodiscard]] auto with_host_modules(std::vector<store::definition_module> own, std::span<const lua_module> host)
+    -> std::expected<std::vector<store::definition_module>, error>;
 
 /// Validates a manifest against the closed schema: `schema_version` 1, `name`, `version`,
 /// `entry`, `lua_version`, `engine_version`, `input_contract`, optional `authorized_principals`;
@@ -323,8 +363,10 @@ export struct installed_bundle_report {
 /// @param identifiers Identifier source.
 /// @param installed_at Installation time.
 /// @return One report per bundle in name order, or the first failure, naming its bundle.
+/// @param host_modules Host modules (ADR-0029), added to a `lua-5.5-v10` or later bundle's own.
 export auto install_bundles(store::bundle_repository& bundles, std::filesystem::path const& directory,
-                            const std::function<std::string()>& identifiers, store::timestamp installed_at)
+                            const std::function<std::string()>& identifiers, store::timestamp installed_at,
+                            std::span<const lua_module> host_modules = {})
     -> std::expected<std::vector<installed_bundle_report>, error>;
 
 /// A request to start a bundle run.
@@ -357,14 +399,15 @@ auto make_child_resolver(store::bundle_repository& bundles, store::workflow_repo
 
 /// A request to run a Lua script directly, as a generated definition.
 export struct script_start {
-  std::string source_{};          ///< The script.
-  std::string name_{};            ///< Definition name, such as the file's stem.
-  std::string engine_version_{};  ///< Host surface, or empty for the runtime's default.
-  std::string input_json_{"{}"};  ///< Input JSON.
-  std::string principal_{};       ///< Owner of the run, so it can be controlled.
-  bool        auto_resume_{true}; ///< Resume automatically after a restart.
-  run_budget  budget_{};          ///< This run's budget, over the runtime's.
-  std::string request_key_{};     ///< Idempotency key within the principal, or empty for none (ADR-0002).
+  std::string                           source_{};          ///< The script.
+  std::string                           name_{};            ///< Definition name, such as the file's stem.
+  std::string                           engine_version_{};  ///< Host surface, or empty for the runtime's default.
+  std::string                           input_json_{"{}"};  ///< Input JSON.
+  std::string                           principal_{};       ///< Owner of the run, so it can be controlled.
+  bool                                  auto_resume_{true}; ///< Resume automatically after a restart.
+  run_budget                            budget_{};          ///< This run's budget, over the runtime's.
+  std::string                           request_key_{}; ///< Idempotency key within the principal, or empty for none (ADR-0002).
+  std::vector<store::definition_module> modules_{};     ///< The script's own modules; `lua-5.5-v10` or later (ADR-0029).
 };
 
 /// Evaluates a script once against an empty history, storing nothing: what the first evaluation of a
@@ -374,8 +417,9 @@ export struct script_start {
 /// @param engine_version Host surface, or empty for the runtime's default.
 /// @param input_json Input JSON.
 /// @return The evaluation result, or an `invalid` error for an unknown engine version.
-export auto check_script(runtime& host, std::string_view source, std::string_view engine_version, std::string_view input_json)
-    -> std::expected<workflow::evaluation_result, error>;
+/// @param modules The script's own modules; `lua-5.5-v10` or later (ADR-0029). The host's are added.
+export auto check_script(runtime& host, std::string_view source, std::string_view engine_version, std::string_view input_json,
+                         std::vector<store::definition_module> modules = {}) -> std::expected<workflow::evaluation_result, error>;
 
 /// Installs a script as a generated definition (reusing one with the same name, source and engine
 /// version) and starts a run of it, owned directly by @p request's principal. With a request key, a retry of the

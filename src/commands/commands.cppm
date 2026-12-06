@@ -20,13 +20,14 @@ export enum class family : std::uint8_t {
   db,          ///< `db migrate`, `db status`.
   bundle,      ///< `bundle install`, `list`, `publish`, `retire`.
   script,      ///< `script check`, `script run`.
+  definition,  ///< `definition modules` (ADR-0029).
   run,         ///< `run start`, `list`, `show`, `history`, `pause`, `resume`, `cancel`, `replay`, `export`.
   interaction, ///< `interaction list`, `interaction answer`.
   serve,       ///< `serve`.
 };
 
 /// Every family, in the order help lists them.
-export inline constexpr std::array<family, 6> all_families{family::db,  family::bundle,      family::script,
+export inline constexpr std::array<family, 7> all_families{family::db,  family::bundle,      family::script, family::definition,
                                                            family::run, family::interaction, family::serve};
 
 /// Adds @p families to @p application, each command opening its runtime from @p base with the global options

@@ -14,13 +14,15 @@ same change.
 
 ## Overview
 
-Seventeen tables in five areas. Arrows point from a table to the table it
+Twenty-three tables in five areas. Arrows point from a table to the table it
 references.
 
 ```mermaid
 flowchart LR
   subgraph definitions [Definitions and bundles]
     workflow_definitions
+    workflow_definition_modules
+    lua_module_sources
     workflow_bundles
     workflow_bundle_lifecycle
   end
@@ -30,6 +32,8 @@ flowchart LR
     run_resource_budgets
     workflow_signals
     workflow_signal_waits
+    workflow_child_groups
+    workflow_child_items
   end
   subgraph activities [Activities]
     activities_t[activities]
@@ -50,6 +54,11 @@ flowchart LR
   end
 
   workflow_runs --> workflow_definitions
+  workflow_definition_modules --> workflow_definitions
+  workflow_definition_modules --> lua_module_sources
+  workflow_child_groups --> workflow_runs
+  workflow_child_items --> workflow_child_groups
+  workflow_child_items --> workflow_runs
   workflow_events --> workflow_runs
   workflow_events --> interactions
   run_resource_budgets --> workflow_runs
@@ -80,6 +89,8 @@ flowchart LR
 ```mermaid
 erDiagram
   workflow_definitions ||--o{ workflow_runs : "is run as"
+  workflow_definitions ||--o{ workflow_definition_modules : "freezes (ADR-0029)"
+  lua_module_sources ||--o{ workflow_definition_modules : "is named by"
   workflow_definitions ||--o| workflow_bundles : "is frozen into"
   workflow_bundles ||--|| workflow_bundle_lifecycle : "has admission state"
   workflow_runs ||--o{ workflow_runs : "parent, root, continuation, control origin"
@@ -102,6 +113,15 @@ erDiagram
     text lua_version
     text engine_version "host surface, e.g. lua-5.5-v4"
     text origin "builtin, file, generated, imported"
+  }
+  workflow_definition_modules {
+    text definition_id PK "with name"
+    text name PK "dotted, e.g. lib.batch"
+    text source_sha256 FK
+  }
+  lua_module_sources {
+    text source_sha256 PK
+    text source "Lua"
   }
   workflow_runs {
     text id PK "UUIDv7"
@@ -200,6 +220,8 @@ erDiagram
 | Table | Holds | Key invariants |
 |---|---|---|
 | `workflow_definitions` | Immutable, versioned workflow source and the host surface it was frozen against | `(name, version)` unique; rows are never updated or deleted (schema triggers). Built-ins are reconciled, never rewritten ([ADR-0006](adr/0006-consumer-registered-builtin-workflows.md)) |
+| `workflow_definition_modules` | A definition's module map: each module name `require` resolves, and the digest of its source ([ADR-0029](adr/0029-lua-modules-frozen-with-the-run.md)) | `(definition_id, name)` unique; written with the definition and never changed (schema triggers). Only `lua-5.5-v10` and later definitions have one |
+| `lua_module_sources` | Module sources, stored once per digest however many definitions name them | Keyed by the source's SHA-256; never changed (schema triggers) |
 | `workflow_runs` | The current projection of each run: status, lineage, control intent and fences, counters | Status moves only along the [run state machine](#runs); a child or continuation shares its root's policy and budget |
 | `workflow_events` | The append-only history replay reads | `(run_id, sequence)` unique; each insert must take the next sequence, and events are never updated or deleted (schema triggers); the projection's `last_event_sequence` is the latest one |
 | `run_resource_budgets` | The frozen resource ceilings of a root run and what has been used | One row per root run, written at creation |
