@@ -32,6 +32,12 @@ export using error = centurion::engine::error::basic_error<error_code>;
 export enum class execution_status {
   succeeded, /**< Persist a successful result. */
   failed,    /**< Persist a classified failure with an optional retry. */
+  /**
+   * The handler lost the attempt and doesn't know what happened, such as a remote worker whose connection dropped
+   * (ADR-0028). Nothing is settled: the worker releases the attempt's lease, and the next pass's recovery applies the
+   * effect-class rules as for an expired lease. The other fields are ignored.
+   */
+  abandoned,
 };
 
 /** @brief Handler result consumed by the durable activity worker. */
@@ -88,6 +94,12 @@ export struct activity_registration {
    * starts an effect before its intent commits can have that effect repeated.
    */
   bool intent_before_effect_{};
+  /**
+   * How many attempts the handler can take now, read each time the worker lists what it serves (ADR-0028). At 0
+   * the type isn't served, so its activities stay pending; above 0 it caps `max_running_`. Empty is always served.
+   * A proxy for remote workers sets it to what they ask for and hold. Must not block or throw.
+   */
+  std::function<std::size_t()> capacity_{};
 };
 
 /** @brief In-process registry of typed activity coroutine implementations. */
@@ -123,7 +135,8 @@ public:
    * @brief List what this registry can run: each type with the effect class its registration declares.
    *
    * A worker claims only these (ADR-0010), so an activity no registration serves stays pending for a
-   * process that serves it instead of being claimed and failed.
+   * process that serves it instead of being claimed and failed. A registration whose `capacity_` is 0 is left
+   * out, and one above 0 caps the type's `max_running_` (ADR-0028).
    * @return The pairs, in type order.
    */
   [[nodiscard]] auto served() const -> std::vector<store::served_activity>;

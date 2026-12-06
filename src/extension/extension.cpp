@@ -105,6 +105,28 @@ auto is_subset(const std::vector<std::string>& requested, const std::vector<std:
  * @param outcome Set to the handler's result when `execute` returns normally.
  * @param thrown Set to the active exception when `execute` throws.
  */
+// Wakes an adapter waiting for its owned work: a fresh stop source is armed before each check, and a child's completion
+// requests stop on whichever is armed, so a completion between the check and the wait still ends the wait.
+struct owned_work_waker {
+  std::mutex                        mutex_;
+  std::shared_ptr<std::stop_source> armed_{std::make_shared<std::stop_source>()};
+
+  auto arm() -> std::stop_token {
+    auto const lock = std::scoped_lock{mutex_};
+    armed_          = std::make_shared<std::stop_source>();
+    return armed_->get_token();
+  }
+
+  auto wake() -> void {
+    auto current = std::shared_ptr<std::stop_source>{};
+    {
+      auto const lock = std::scoped_lock{mutex_};
+      current         = armed_;
+    }
+    current->request_stop();
+  }
+};
+
 auto run_handler_execution(activity_handler& handler_instance, async::task_scope& owned_work, activity::activity_context context,
                            std::optional<activity::execution_result>& outcome, std::exception_ptr& thrown) -> async::task<void> {
   try {
@@ -157,8 +179,8 @@ auto activity_descriptor::qualified_name() const -> std::string {
   return std::format("{}.{}@{}", namespace_, name_, contract_version_);
 }
 
-auto registry::register_extension(activity_descriptor descriptor, activity_factory factory, async::executor& executor)
-    -> std::expected<void, error> {
+auto registry::register_extension(activity_descriptor descriptor, activity_factory factory, async::executor& executor,
+                                  std::function<std::size_t()> capacity) -> std::expected<void, error> {
   if (descriptor.namespace_.empty() || descriptor.name_.empty() || descriptor.contract_version_ == 0 ||
       descriptor.input_schema_digest_.empty() || descriptor.result_schema_digest_.empty()) {
     return std::unexpected(
@@ -188,6 +210,7 @@ auto registry::register_extension(activity_descriptor descriptor, activity_facto
                                   .executor_                = std::addressof(executor),
                                   .authorized_capabilities_ = std::nullopt,
                                   .live_instances_          = std::make_shared<std::atomic_size_t>(0),
+                                  .capacity_                = std::move(capacity),
                               });
   return {};
 }
@@ -346,6 +369,7 @@ auto registry::adapt(std::string qualified_name) const -> std::expected<activity
   store::activity_contract_identity frozen_contract;
   std::size_t                       frozen_limit{};
   bool                              frozen_intent_before_effect{};
+  std::function<std::size_t()>      capacity;
   {
     std::shared_lock lock(_mutex);
     const auto       found = _entries.find(qualified_name);
@@ -357,6 +381,7 @@ auto registry::adapt(std::string qualified_name) const -> std::expected<activity
     frozen_contract             = contract_identity(found->second.descriptor_);
     frozen_limit                = found->second.descriptor_.max_concurrent_attempts_;
     frozen_intent_before_effect = found->second.descriptor_.intent_before_effect_;
+    capacity                    = found->second.capacity_;
   }
 
   const registry*            self = this;
@@ -419,15 +444,22 @@ auto registry::adapt(std::string qualified_name) const -> std::expected<activity
       co_return refused("invalid_factory", "extension factory produced no handler instance");
     }
 
-    async::task_scope                         owned_work(*target_executor);
+    // Each child's completion wakes the wait below, so a handler that runs for minutes (a remote worker's attempt,
+    // say) holds no thread while it runs. The source is re-armed before each check, so no completion is missed.
+    auto const                                woken = std::make_shared<owned_work_waker>();
+    async::task_scope                         owned_work(*target_executor, [woken] { woken->wake(); });
     std::optional<activity::execution_result> outcome;
     std::exception_ptr                        thrown;
     auto spawned = owned_work.spawn(run_handler_execution(*handler_instance, owned_work, context, outcome, thrown));
     if (!spawned) {
       co_return refused("scope_stopped", "extension executor scope refused the dispatched attempt");
     }
-    while (owned_work.active() != 0) {
-      co_await async::sleep_for(std::chrono::milliseconds::zero());
+    while (true) {
+      auto const token = woken->arm();
+      if (owned_work.active() == 0) {
+        break;
+      }
+      co_await async::sleep_for(std::chrono::hours{1}, token);
     }
 
     if (thrown) {
@@ -458,6 +490,7 @@ auto registry::adapt(std::string qualified_name) const -> std::expected<activity
       .contract_             = std::move(frozen_contract),
       .max_running_          = frozen_limit,
       .intent_before_effect_ = frozen_intent_before_effect,
+      .capacity_             = std::move(capacity),
   };
 }
 

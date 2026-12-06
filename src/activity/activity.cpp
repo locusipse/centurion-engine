@@ -94,6 +94,9 @@ auto validate_result(execution_result result) -> execution_result {
   if (result.status_ == execution_status::failed && !result.result_json_ && result.error_json_ && !result.error_class_.empty()) {
     return result;
   }
+  if (result.status_ == execution_status::abandoned) {
+    return result;
+  }
   return internal_failure("invalid_handler_result", "activity handler returned an invalid result");
 }
 
@@ -293,8 +296,15 @@ auto activity_registry::served() const -> std::vector<store::served_activity> {
   std::vector<store::served_activity> pairs;
   pairs.reserve(_registrations.size());
   for (auto const& [type, registration] : _registrations) {
-    pairs.push_back(store::served_activity{
-        .activity_type_ = type, .effect_ = registration.effect_, .max_running_ = registration.max_running_});
+    auto limit = registration.max_running_;
+    if (registration.capacity_) {
+      auto const capacity = registration.capacity_();
+      if (capacity == 0U) {
+        continue; // nothing can take it now: leave its activities pending
+      }
+      limit = limit ? std::min(*limit, capacity) : capacity;
+    }
+    pairs.push_back(store::served_activity{.activity_type_ = type, .effect_ = registration.effect_, .max_running_ = limit});
   }
   std::ranges::sort(pairs, {}, &store::served_activity::activity_type_);
   return pairs;
@@ -482,6 +492,22 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
   if (state->settled_->exchange(true)) {
     if (state->registration_)
       document_late_outcome(*_repository, state->claim_, result, _identifiers(), _clock());
+    co_return;
+  }
+  // ADR-0028: the handler gave the attempt up. Release the lease unsettled, so recovery decides by the effect class.
+  if (result.status_ == execution_status::abandoned && !cancellation.stop_requested() && !state->control_stop_.stop_requested()) {
+    if (auto released = _repository->release_lease(store::activity_heartbeat{
+            .activity_id_      = state->claim_.activity_.id_,
+            .attempt_id_       = state->claim_.attempt_.id_,
+            .worker_id_        = state->claim_.attempt_.worker_id_,
+            .lease_generation_ = state->claim_.activity_.lease_generation_,
+            .now_              = _clock(),
+            .lease_expires_at_ = _clock(),
+        });
+        !released) {
+      log::warn("could not release the lease of abandoned activity {}: {}", state->claim_.activity_.id_,
+                released.error().message());
+    }
     co_return;
   }
   if (cancellation.stop_requested() || state->control_stop_.stop_requested()) {
