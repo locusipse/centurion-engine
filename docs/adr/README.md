@@ -47,6 +47,9 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0025](0025-consumer-binaries-share-the-engine-commands.md) | Consumer binaries share the engine's commands | Accepted |
 | [0027](0027-own-uid-callers-are-principals-by-scope.md) | A daemon's own-uid callers are principals by scope | Accepted |
 | [0029](0029-lua-modules-frozen-with-the-run.md) | Workflows load Lua modules, frozen with the definition | Proposed |
+| [0030](0030-capabilities-and-grants-on-the-run.md) | Capabilities: a native interface the host implements, and grants on the run | Proposed |
+| [0031](0031-lua-activities-over-capabilities.md) | Lua activities over capabilities, retried call by call | Proposed |
+| [0032](0032-the-effect-log.md) | The effect log: every capability call, recorded beside the history | Proposed |
 
 The first consumer was called herdr-prompter until 2026-12-01 and is now
 [impulsor](https://github.com/locumipsum/impulsor) (binary
