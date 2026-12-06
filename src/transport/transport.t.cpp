@@ -125,7 +125,7 @@ public:
 };
 
 auto principal(std::string_view scope) -> std::string {
-  return std::format("unix:{}:{}", ::geteuid(), scope);
+  return std::string{scope}; // ADR-0027: the daemon's own uid is principals by scope
 }
 
 // A daemon over a file database: the lock, a started runtime and a server.

@@ -47,7 +47,7 @@ The first client frame must be `hello`:
 The daemon answers with the highest version both speak:
 
 ```json
-{"type":"welcome","protocol":1,"engine":"0.1.0","principal":"unix:501:app","ops":["run.get","run.list","run.follow","activity.pending"],"limits":{"max_frame_bytes":8388608,"max_in_flight":64}}
+{"type":"welcome","protocol":1,"engine":"0.1.0","principal":"app","ops":["bundle.list","run.start_bundle","run.start_script","run.get","run.list","run.follow","run.pause","run.resume","run.cancel","interaction.list","interaction.answer","activity.pending"],"limits":{"max_frame_bytes":8388608,"max_in_flight":64}}
 ```
 
 Or, when no version is shared, it sends this and closes:
@@ -58,8 +58,12 @@ Or, when no version is shared, it sends this and closes:
 
 Any other first frame closes the connection.
 
-**The principal** is `unix:<uid>:<scope>`. It comes from the socket's peer
-credentials and the scope in `hello`, never from a request. A principal sees
+**The principal** is the scope in `hello`, for a peer with the daemon's own
+uid, the only uid it admits
+([ADR-0027](adr/0027-own-uid-callers-are-principals-by-scope.md)). So scope
+`alice` is the same owner as `centurion-workflow --principal alice`, and
+`bundle.json` authorizes it by that name. It comes from the socket's peer
+credentials and `hello`, never from a request. A principal sees
 only the runs it owns. A run it doesn't own is `not_found`, the same answer
 as a run that doesn't exist.
 

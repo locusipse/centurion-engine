@@ -74,7 +74,7 @@ struct served_daemon {
                                                      .name_   = "waiter",
                                                      .engine_version_ = "lua-5.5-v9",
                                                      .input_json_     = "{}",
-                                                     .principal_      = std::format("unix:{}:{}", ::geteuid(), scope),
+                                                     .principal_      = std::string{scope},
                                                      .auto_resume_    = true,
                                                      .budget_         = {}});
     REQUIRE(run.has_value());
@@ -85,7 +85,7 @@ struct served_daemon {
     auto sent = caller_->signal(rt::signal_send{.run_id_       = run_id,
                                                 .name_         = "go",
                                                 .payload_json_ = R"({"done":true})",
-                                                .principal_    = std::format("unix:{}:{}", ::geteuid(), scope),
+                                                .principal_    = std::string{scope},
                                                 .lineage_ref_  = std::nullopt,
                                                 .request_key_  = {}});
     REQUIRE(sent.has_value());
@@ -107,7 +107,7 @@ TEST_CASE("the client connects, handshakes and calls operations", "[client]") {
   auto opened = client::connection::open(served.socket(), {.scope_ = "app", .client_ = "client-test", .timeout_ = 5s});
   REQUIRE(opened.has_value());
   CHECK(opened->welcome().protocol_ == wire::protocol_version);
-  CHECK(opened->welcome().principal_ == std::format("unix:{}:app", ::geteuid()));
+  CHECK(opened->welcome().principal_ == "app");
 
   auto listed = opened->call("run.list");
   REQUIRE(listed.has_value());

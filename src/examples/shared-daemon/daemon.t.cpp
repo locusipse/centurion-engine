@@ -7,6 +7,7 @@
 import centurion.engine.example.shared_daemon.daemon;
 import centurion.engine.example.support;
 import centurion.engine.client;
+import centurion.engine.json;
 import centurion.engine.transport;
 import centurion.engine.wire;
 import std;
@@ -135,7 +136,8 @@ TEST_CASE("shared-daemon picks up runs started while it was down", "[example][sh
   CHECK(daemon.stop() == 0);
 }
 
-TEST_CASE("shared-daemon lets a run's owner follow it over the socket, and no one else", "[example][shared_daemon][socket]") {
+TEST_CASE("shared-daemon starts and follows a bundle run over the socket, as the same principal as the CLI",
+          "[example][shared_daemon][socket]") {
   namespace client    = centurion::engine::client;
   namespace transport = centurion::engine::transport;
   namespace wire      = centurion::engine::wire;
@@ -148,30 +150,34 @@ TEST_CASE("shared-daemon lets a run's owner follow it over the socket, and no on
     auto daemon = support::background_process{EXAMPLE_BINARY, {database, "200"}};
     REQUIRE(daemon.started());
     REQUIRE(wait_for_file(example::ready_file(database)));
-
-    // Over the socket a caller is unix:<uid>:<scope>, so the run is started as that principal. A script run is owned by
-    // whoever starts it; the bundle's own Lua is the script.
-    auto const carol   = caller{database, std::format("unix:{}:carol", ::geteuid())};
-    auto const started = carol.run({"script", "run", std::string{EXAMPLE_DIR} + "/bundles/render/main.lua", "--engine-version",
-                                    "lua-5.5-v5", "--input", R"({"image":"lighthouse"})"});
-    INFO(started.out_);
-    REQUIRE(started.status_ == 0);
-    auto const run = support::member<std::string>(started.out_, "id");
-    REQUIRE(run.has_value());
-
     auto const socket = transport::socket_path(database);
-    auto       dave   = client::connection::open(
-        socket, {.scope_ = "dave", .client_ = "shared-daemon-test", .timeout_ = std::chrono::seconds{5}});
-    REQUIRE(dave.has_value());
-    auto refused = dave->follow(*run, 0, true, [](std::string_view) { return true; });
+    auto const open   = [&socket](std::string scope) {
+      auto opened = client::connection::open(
+          socket, {.scope_ = std::move(scope), .client_ = "shared-daemon-test", .timeout_ = std::chrono::seconds{5}});
+      REQUIRE(opened.has_value());
+      return std::move(*opened);
+    };
+
+    // Scope `alice` is the principal `alice` (ADR-0027), so bundle.json authorizes her and refuses carol.
+    auto carol   = open("carol");
+    auto refused = carol.call("run.start_bundle", R"({"bundle":"render","input":{"image":"lighthouse"},"request_key":"k1"})");
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().code() == client::error_code::not_found);
 
-    auto owner = client::connection::open(
-        socket, {.scope_ = "carol", .client_ = "shared-daemon-test", .timeout_ = std::chrono::seconds{5}});
-    REQUIRE(owner.has_value());
+    auto alice   = open("alice");
+    auto started = alice.call("run.start_bundle", R"({"bundle":"render","input":{"image":"lighthouse"},"request_key":"k1"})");
+    REQUIRE(started.has_value());
+    auto const document = centurion::engine::json::document::parse(*started);
+    REQUIRE(document.has_value());
+    auto const run = document->at_pointer("/run/id").and_then([](auto found) { return found.template get<std::string>(); });
+    REQUIRE(run.has_value());
+
+    auto followed = carol.follow(*run, 0, true, [](std::string_view) { return true; });
+    REQUIRE_FALSE(followed.has_value());
+    CHECK(followed.error().code() == client::error_code::not_found);
+
     auto types = std::vector<std::string>{};
-    auto ended = owner->follow(
+    auto ended = alice.follow(
         *run, 0, true,
         [&](std::string_view event) {
           types.push_back(support::member<std::string>(std::string{event}, "type").value_or(""));
@@ -181,10 +187,11 @@ TEST_CASE("shared-daemon lets a run's owner follow it over the socket, and no on
     REQUIRE(ended.has_value());
     CHECK(ended->reason_ == wire::end_reason::terminal);
     CHECK(std::ranges::contains(types, "workflow.completed"));
-    auto got = owner->call("run.get", std::format(R"({{"run_id":"{}"}})", *run));
-    REQUIRE(got.has_value());
-    CHECK(got->contains(R"("image":"lighthouse")"));
-    CHECK(got->contains("rendered_by"));
+
+    // The CLI, reading the file as --principal alice, sees the same run.
+    auto const shown = caller{database, "alice"}.run({"run", "show", *run}).out_;
+    CHECK(shown.find(R"("image":"lighthouse")") != std::string::npos);
+    CHECK(shown.find("rendered_by") != std::string::npos);
     CHECK(daemon.stop() == 0);
   }
   auto ignored = std::error_code{};

@@ -12,6 +12,7 @@ centurion_engine_add_example(shared-daemon
     centurion_engine::transport
   TEST_DEPS
     centurion_engine::client
+    centurion_engine::json
     centurion_engine::wire)
 
 # The tests' callers are the engine's own binary.
