@@ -15,6 +15,101 @@ namespace centurion::engine::store {
 using namespace detail;
 using namespace sqlite;
 
+namespace {
+
+// Fails every activity @p scan finds (id, run id, command key, run's last sequence; `?1` is now), from one of
+// @p statuses, with @p error_json, wakes its run and appends `activity.failed`. Used for activity timeouts and for
+// parks whose deadline passed (ADR-0031). Returns the runs and sequences to notify once committed.
+auto fail_due_activities(sqlite3* connection, std::string_view scan, std::string_view statuses, std::string_view error_json,
+                         timestamp now, const std::function<std::string()>& new_event_id)
+    -> std::expected<std::vector<std::pair<std::string, std::uint64_t>>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, scan); !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (sqlite3_bind_int64(query.get(), 1, to_milliseconds(now)) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind due activity scan time"));
+  }
+  struct expired {
+    std::string  id_;
+    std::string  run_id_;
+    std::string  command_key_;
+    std::int64_t sequence_;
+  };
+  std::vector<expired> due;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE)
+      break;
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read due activities"));
+    }
+    auto id      = required_text(query.get(), 0, "activities.id");
+    auto run_id  = required_text(query.get(), 1, "activities.run_id");
+    auto command = required_text(query.get(), 2, "activities.command_key");
+    if (!id || !run_id || !command) {
+      return std::unexpected(error(error_code::sqlite, "due activity row is malformed"));
+    }
+    due.push_back({std::move(*id), std::move(*run_id), std::move(*command), sqlite3_column_int64(query.get(), 3)});
+  }
+
+  const auto fail_activity =
+      std::format(R"sql(UPDATE activities SET status = 'failed', error_json = ?2, next_attempt_at = NULL, completed_at = ?3
+WHERE id = ?1 AND status IN ({}))sql",
+                  statuses);
+  std::vector<std::pair<std::string, std::uint64_t>> notified;
+  for (auto const& activity : due) {
+    for (auto const sql :
+         {std::string_view{
+              R"sql(UPDATE durable_timers SET status = 'cancelled' WHERE activity_id = ?1 AND status = 'pending')sql"},
+          std::string_view{fail_activity}, std::string_view{R"sql(UPDATE workflow_runs SET status = 'runnable', updated_at = ?3
+WHERE id = (SELECT run_id FROM activities WHERE id = ?1) AND status = 'waiting_activity' AND control_intent IS NULL)sql"}}) {
+      statement update;
+      if (auto prepared = update.prepare(connection, sql); !prepared) {
+        return std::unexpected(std::move(prepared.error()));
+      }
+      const auto parameters = sqlite3_bind_parameter_count(update.get());
+      if (auto bound = bind_text(connection, update.get(), 1, activity.id_, "bind due activity"); !bound) {
+        return std::unexpected(std::move(bound.error()));
+      }
+      if (parameters >= 2) {
+        if (auto bound = bind_text(connection, update.get(), 2, error_json, "bind due activity error"); !bound) {
+          return std::unexpected(std::move(bound.error()));
+        }
+      }
+      if (parameters >= 3 && sqlite3_bind_int64(update.get(), 3, to_milliseconds(now)) != SQLITE_OK) {
+        return std::unexpected(sqlite_error(connection, "bind due activity time"));
+      }
+      if (sqlite3_step(update.get()) != SQLITE_DONE) {
+        return std::unexpected(sqlite_error(connection, "fail a due activity"));
+      }
+      if (parameters >= 2 && sqlite3_changes(connection) != 1) {
+        return std::unexpected(error(error_code::conflict, "activity changed while it was failed for its deadline"));
+      }
+    }
+    auto event = workflow_event{
+        .id_                 = new_event_id(),
+        .run_id_             = activity.run_id_,
+        .sequence_           = static_cast<std::uint64_t>(activity.sequence_) + 1U,
+        .event_type_         = "activity.failed",
+        .command_key_        = activity.command_key_,
+        .activity_id_        = activity.id_,
+        .interaction_id_     = std::nullopt,
+        .causation_event_id_ = std::nullopt,
+        .correlation_id_     = activity.run_id_,
+        .payload_json_ = std::format(R"json({{"schema_version":1,"activity_id":"{}","error":{}}})json", activity.id_, error_json),
+        .created_at_   = now,
+    };
+    if (auto inserted = insert_event(connection, event); !inserted) {
+      return std::unexpected(std::move(inserted.error()));
+    }
+    notified.emplace_back(activity.run_id_, event.sequence_);
+  }
+  return notified;
+}
+
+} // namespace
+
 activity_repository::activity_repository(database& target, event_hook hook) noexcept
     : _database(std::addressof(target)), _hook(std::move(hook)) {
 }
@@ -987,6 +1082,47 @@ WHERE activity.id = ?1
                                                       .refusal_     = std::move(refusal)}};
 }
 
+auto activity_repository::missing_grants(std::string_view activity_id) const -> std::expected<std::vector<std::string>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read grants from a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT DISTINCT required.value
+FROM activities AS activity
+INNER JOIN activity_contracts AS contract ON contract.id = activity.contract_id,
+     json_each(contract.required_capabilities_json) AS required
+WHERE activity.id = ?1
+  AND NOT EXISTS (
+    SELECT 1 FROM run_capability_grants AS grant_row
+    WHERE grant_row.run_id = activity.run_id AND grant_row.capability = required.value
+  )
+ORDER BY required.value
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, activity_id, "bind activity for grants"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  std::vector<std::string> missing;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      return missing;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read missing grants"));
+    }
+    auto name = required_text(query.get(), 0, "required capability");
+    if (!name) {
+      return std::unexpected(std::move(name.error()));
+    }
+    missing.push_back(std::move(*name));
+  }
+}
+
 auto activity_repository::release_lease(const activity_heartbeat& request) -> std::expected<void, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot release an activity lease in a closed database"));
@@ -1620,14 +1756,14 @@ WHERE id = ?1 AND activity_id = ?2 AND worker_id = ?3
   // evidence resolve differently depending on whether the worker returned or its host died.
   // `not_dispatched` deliberately does not qualify: an admitted intent contradicts it, and it is
   // exactly the shape whose absence of proof must not be read as absence of effect.
-  const auto target_status = request.unresolved_ && !repetition_is_safe ? activity_status::reconciliation_required
-                             : request.retry_at_
-                                 ? (retry_safe ? activity_status::waiting_retry : activity_status::reconciliation_required)
-                                 : activity_status::failed;
-  const auto event_type    = target_status == activity_status::waiting_retry ? std::string_view("activity.retry_scheduled")
-                             : target_status == activity_status::reconciliation_required
-                                 ? std::string_view("activity.reconciliation_required")
-                                 : std::string_view("activity.failed");
+  const auto target_status =
+      request.park_ || (request.unresolved_ && !repetition_is_safe) ? activity_status::reconciliation_required
+      : request.retry_at_ ? (retry_safe ? activity_status::waiting_retry : activity_status::reconciliation_required)
+                          : activity_status::failed;
+  const auto event_type = target_status == activity_status::waiting_retry ? std::string_view("activity.retry_scheduled")
+                          : target_status == activity_status::reconciliation_required
+                              ? std::string_view("activity.reconciliation_required")
+                              : std::string_view("activity.failed");
   std::optional<timestamp> accepted_retry;
   if (target_status == activity_status::waiting_retry) {
     accepted_retry = request.retry_at_;
@@ -1799,6 +1935,31 @@ VALUES (?1, ?2, 'activity_retry', ?3, 'pending', ?4)
         sqlite3_bind_int64(insert_timer.get(), 4, to_milliseconds(request.failed_at_)) != SQLITE_OK ||
         sqlite3_step(insert_timer.get()) != SQLITE_DONE) {
       auto failure = constraint_error(connection, "insert durable retry timer");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+  }
+
+  if (target_status == activity_status::reconciliation_required && request.park_ && request.park_expires_at_) {
+    statement deadline;
+    if (auto prepared = deadline.prepare(connection, R"sql(
+INSERT INTO activity_park_deadlines (activity_id, attempt_id, expires_at) VALUES (?1, ?2, ?3)
+)sql");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, deadline.get(), 1, request.activity_id_, "bind park activity"); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (auto bound = bind_text(connection, deadline.get(), 2, request.attempt_id_, "bind park attempt"); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_bind_int64(deadline.get(), 3, to_milliseconds(*request.park_expires_at_)) != SQLITE_OK ||
+        sqlite3_step(deadline.get()) != SQLITE_DONE) {
+      auto failure = constraint_error(connection, "insert park deadline");
       rollback(connection);
       return std::unexpected(std::move(failure));
     }
@@ -2221,14 +2382,7 @@ WHERE id = ?1 AND status = 'waiting_retry' AND next_attempt_at = ?2
 
 auto activity_repository::expire_timed_out(timestamp now, const std::function<std::string()>& new_event_id)
     -> std::expected<std::size_t, error> {
-  if (!_database->is_open())
-    return std::unexpected(error(error_code::closed, "cannot expire activities in a closed database"));
-  auto* connection = _database->native_handle();
-  if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin activity timeout scan"); !begun)
-    return std::unexpected(std::move(begun.error()));
-  // The run filter is fire_due_timers' own: a paused or cancelling run's activities wait for its control to settle.
-  statement query;
-  if (auto prepared = query.prepare(connection, R"sql(
+  return expire_due(now, new_event_id, R"sql(
 SELECT activities.id, activities.run_id, activities.command_key, workflow_runs.last_event_sequence
 FROM activities
 INNER JOIN workflow_runs ON workflow_runs.id = activities.run_id
@@ -2238,102 +2392,46 @@ WHERE activities.status IN ('pending', 'waiting_retry') AND activities.timeout_a
   AND workflow_runs.control_intent IS NULL
   AND workflow_runs.cancellation_generation = activities.cancellation_generation
 ORDER BY activities.timeout_at, activities.id
-)sql");
-      !prepared) {
-    rollback(connection);
-    return std::unexpected(std::move(prepared.error()));
-  }
-  if (sqlite3_bind_int64(query.get(), 1, to_milliseconds(now)) != SQLITE_OK) {
-    rollback(connection);
-    return std::unexpected(sqlite_error(connection, "bind activity timeout scan time"));
-  }
-  struct expired {
-    std::string  id_;
-    std::string  run_id_;
-    std::string  command_key_;
-    std::int64_t sequence_;
-  };
-  std::vector<expired> due;
-  while (true) {
-    const auto step = sqlite3_step(query.get());
-    if (step == SQLITE_DONE)
-      break;
-    if (step != SQLITE_ROW) {
-      auto failure = sqlite_error(connection, "read timed-out activities");
-      rollback(connection);
-      return std::unexpected(std::move(failure));
-    }
-    auto id      = required_text(query.get(), 0, "activities.id");
-    auto run_id  = required_text(query.get(), 1, "activities.run_id");
-    auto command = required_text(query.get(), 2, "activities.command_key");
-    if (!id || !run_id || !command) {
-      rollback(connection);
-      return std::unexpected(error(error_code::sqlite, "timed-out activity row is malformed"));
-    }
-    due.push_back({std::move(*id), std::move(*run_id), std::move(*command), sqlite3_column_int64(query.get(), 3)});
-  }
+)sql",
+                    "'pending', 'waiting_retry'",
+                    R"json({"code":"activity_timed_out","message":"the activity's timeout passed","retryable":false})json");
+}
 
-  constexpr std::string_view error_json =
-      R"json({"code":"activity_timed_out","message":"the activity's timeout passed","retryable":false})json";
-  std::vector<std::pair<std::string, std::uint64_t>> notified;
-  for (auto const& activity : due) {
-    for (auto const* sql :
-         {R"sql(UPDATE durable_timers SET status = 'cancelled' WHERE activity_id = ?1 AND status = 'pending')sql",
-          R"sql(UPDATE activities SET status = 'failed', error_json = ?2, next_attempt_at = NULL, completed_at = ?3
-WHERE id = ?1 AND status IN ('pending', 'waiting_retry'))sql",
-          R"sql(UPDATE workflow_runs SET status = 'runnable', updated_at = ?3
-WHERE id = (SELECT run_id FROM activities WHERE id = ?1) AND status = 'waiting_activity' AND control_intent IS NULL)sql"}) {
-      statement update;
-      if (auto prepared = update.prepare(connection, sql); !prepared) {
-        rollback(connection);
-        return std::unexpected(std::move(prepared.error()));
-      }
-      const auto parameters = sqlite3_bind_parameter_count(update.get());
-      if (auto bound = bind_text(connection, update.get(), 1, activity.id_, "bind timed-out activity"); !bound) {
-        rollback(connection);
-        return std::unexpected(std::move(bound.error()));
-      }
-      if (parameters >= 2) {
-        if (auto bound = bind_text(connection, update.get(), 2, error_json, "bind timeout error"); !bound) {
-          rollback(connection);
-          return std::unexpected(std::move(bound.error()));
-        }
-      }
-      if (parameters >= 3 && sqlite3_bind_int64(update.get(), 3, to_milliseconds(now)) != SQLITE_OK) {
-        rollback(connection);
-        return std::unexpected(sqlite_error(connection, "bind timeout time"));
-      }
-      if (sqlite3_step(update.get()) != SQLITE_DONE) {
-        auto failure = sqlite_error(connection, "expire a timed-out activity");
-        rollback(connection);
-        return std::unexpected(std::move(failure));
-      }
-      if (parameters >= 2 && sqlite3_changes(connection) != 1) {
-        rollback(connection);
-        return std::unexpected(error(error_code::conflict, "activity changed while it timed out"));
-      }
-    }
-    auto event = workflow_event{
-        .id_                 = new_event_id(),
-        .run_id_             = activity.run_id_,
-        .sequence_           = static_cast<std::uint64_t>(activity.sequence_) + 1U,
-        .event_type_         = "activity.failed",
-        .command_key_        = activity.command_key_,
-        .activity_id_        = activity.id_,
-        .interaction_id_     = std::nullopt,
-        .causation_event_id_ = std::nullopt,
-        .correlation_id_     = activity.run_id_,
-        .payload_json_ = std::format(R"json({{"schema_version":1,"activity_id":"{}","error":{}}})json", activity.id_, error_json),
-        .created_at_   = now,
-    };
-    if (auto inserted = insert_event(connection, event); !inserted) {
-      auto failure = std::move(inserted.error());
-      rollback(connection);
-      return std::unexpected(std::move(failure));
-    }
-    notified.emplace_back(activity.run_id_, event.sequence_);
+auto activity_repository::expire_parks(timestamp now, const std::function<std::string()>& new_event_id)
+    -> std::expected<std::size_t, error> {
+  // ADR-0031: a park with a deadline that nobody reconciled by then becomes the failure it would have been.
+  return expire_due(
+      now, new_event_id, R"sql(
+SELECT activities.id, activities.run_id, activities.command_key, workflow_runs.last_event_sequence
+FROM activities
+INNER JOIN workflow_runs ON workflow_runs.id = activities.run_id
+WHERE activities.status = 'reconciliation_required'
+  AND EXISTS (SELECT 1 FROM activity_park_deadlines
+              WHERE activity_park_deadlines.activity_id = activities.id AND activity_park_deadlines.expires_at <= ?1)
+  AND workflow_runs.status = 'waiting_activity'
+  AND workflow_runs.control_intent IS NULL
+  AND workflow_runs.cancellation_generation = activities.cancellation_generation
+ORDER BY activities.id
+)sql",
+      "'reconciliation_required'",
+      R"json({"code":"effect_outcome_unknown","message":"a once call's outcome stayed unclear past the park timeout","retryable":false})json");
+}
+
+auto activity_repository::expire_due(timestamp now, const std::function<std::string()>& new_event_id, std::string_view scan,
+                                     std::string_view statuses, std::string_view error_json)
+    -> std::expected<std::size_t, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot expire activities in a closed database"));
+  auto* connection = _database->native_handle();
+  if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin activity deadline scan"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  // The run filter is fire_due_timers' own: a paused or cancelling run's activities wait for its control to settle.
+  auto notified = fail_due_activities(connection, scan, statuses, error_json, now, new_event_id);
+  if (!notified) {
+    rollback(connection);
+    return std::unexpected(std::move(notified.error()));
   }
-  if (auto committed = execute_sql(connection, "COMMIT", "commit activity timeouts"); !committed) {
+  if (auto committed = execute_sql(connection, "COMMIT", "commit activity deadlines"); !committed) {
     rollback(connection);
     return std::unexpected(std::move(committed.error()));
   }
@@ -2343,9 +2441,9 @@ WHERE id = (SELECT run_id FROM activities WHERE id = ?1) AND status = 'waiting_a
     snap = _hook;
   }
   if (snap)
-    for (auto const& [run_id, sequence] : notified)
+    for (auto const& [run_id, sequence] : *notified)
       snap(run_id, sequence);
-  return due.size();
+  return notified->size();
 }
 
 auto activity_repository::resource_budget(std::string_view root_run_id) const
@@ -2929,6 +3027,15 @@ SELECT min(deadline) FROM (
   FROM activities
   INNER JOIN workflow_runs ON workflow_runs.id = activities.run_id
   WHERE activities.status IN ('pending', 'waiting_retry') AND activities.timeout_at IS NOT NULL
+    AND workflow_runs.status = 'waiting_activity'
+    AND workflow_runs.control_intent IS NULL
+    AND workflow_runs.cancellation_generation = activities.cancellation_generation
+  UNION ALL
+  SELECT min(activity_park_deadlines.expires_at) AS deadline
+  FROM activity_park_deadlines
+  INNER JOIN activities ON activities.id = activity_park_deadlines.activity_id
+  INNER JOIN workflow_runs ON workflow_runs.id = activities.run_id
+  WHERE activities.status = 'reconciliation_required'
     AND workflow_runs.status = 'waiting_activity'
     AND workflow_runs.control_intent IS NULL
     AND workflow_runs.cancellation_generation = activities.cancellation_generation

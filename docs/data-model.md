@@ -14,15 +14,18 @@ same change.
 
 ## Overview
 
-Seventeen tables in five areas. Arrows point from a table to the table it
+Thirty tables in five areas. Arrows point from a table to the table it
 references.
 
 ```mermaid
 flowchart LR
   subgraph definitions [Definitions and bundles]
     workflow_definitions
+    workflow_definition_modules
+    lua_module_sources
     workflow_bundles
     workflow_bundle_lifecycle
+    workflow_bundle_grants
   end
   subgraph runs [Runs and history]
     workflow_runs
@@ -30,12 +33,20 @@ flowchart LR
     run_resource_budgets
     workflow_signals
     workflow_signal_waits
+    run_capability_grants
+    run_effect_settings
+    workflow_child_groups
+    workflow_child_items
   end
   subgraph activities [Activities]
     activities_t[activities]
     activity_attempts
     activity_contracts
     activity_effect_records
+    capability_calls
+    activity_lua_sources
+    activity_lua_modules
+    activity_park_deadlines
     durable_timers
     activity_attempt_resource_reservations
   end
@@ -50,7 +61,26 @@ flowchart LR
   end
 
   workflow_runs --> workflow_definitions
+  workflow_definition_modules --> workflow_definitions
+  workflow_definition_modules --> lua_module_sources
+  workflow_child_groups --> workflow_runs
+  workflow_child_items --> workflow_child_groups
+  workflow_child_items --> workflow_runs
   workflow_events --> workflow_runs
+  run_capability_grants --> workflow_runs
+  run_effect_settings --> workflow_runs
+  capability_calls --> activity_attempts
+  capability_calls --> capability_calls
+  activity_lua_sources --> activities_t
+  activity_lua_sources --> lua_module_sources
+  activity_lua_modules --> activity_lua_sources
+  activity_lua_modules --> lua_module_sources
+  activity_park_deadlines --> activities_t
+  activity_park_deadlines --> activity_attempts
+  workflow_bundle_grants --> workflow_bundles
+  workflow_child_groups --> workflow_runs
+  workflow_child_items --> workflow_child_groups
+  workflow_child_items --> workflow_runs
   workflow_events --> interactions
   run_resource_budgets --> workflow_runs
   workflow_signals --> workflow_runs
@@ -80,6 +110,8 @@ flowchart LR
 ```mermaid
 erDiagram
   workflow_definitions ||--o{ workflow_runs : "is run as"
+  workflow_definitions ||--o{ workflow_definition_modules : "freezes (ADR-0029)"
+  lua_module_sources ||--o{ workflow_definition_modules : "is named by"
   workflow_definitions ||--o| workflow_bundles : "is frozen into"
   workflow_bundles ||--|| workflow_bundle_lifecycle : "has admission state"
   workflow_runs ||--o{ workflow_runs : "parent, root, continuation, control origin"
@@ -90,6 +122,10 @@ erDiagram
   workflow_child_groups ||--|{ workflow_child_items : "holds, in order"
   workflow_child_items |o--o| workflow_runs : "started as child run"
   workflow_runs ||--o{ workflow_signals : "inbox (ADR-0022)"
+  workflow_runs ||--o{ run_capability_grants : "holds (ADR-0030)"
+  workflow_runs ||--o| run_effect_settings : "records calls as (ADR-0032)"
+  activity_attempts ||--o{ capability_calls : "made (ADR-0032)"
+  workflow_bundles ||--o{ workflow_bundle_grants : "requests for its runs"
   workflow_runs ||--o{ workflow_signal_waits : "receives"
   workflow_signals |o--o| workflow_signal_waits : "consumed by"
 
@@ -102,6 +138,15 @@ erDiagram
     text lua_version
     text engine_version "host surface, e.g. lua-5.5-v4"
     text origin "builtin, file, generated, imported"
+  }
+  workflow_definition_modules {
+    text definition_id PK "with name"
+    text name PK "dotted, e.g. lib.batch"
+    text source_sha256 FK
+  }
+  lua_module_sources {
+    text source_sha256 PK
+    text source "Lua"
   }
   workflow_runs {
     text id PK "UUIDv7"
@@ -200,13 +245,19 @@ erDiagram
 | Table | Holds | Key invariants |
 |---|---|---|
 | `workflow_definitions` | Immutable, versioned workflow source and the host surface it was frozen against | `(name, version)` unique; rows are never updated or deleted (schema triggers). Built-ins are reconciled, never rewritten ([ADR-0006](adr/0006-consumer-registered-builtin-workflows.md)) |
+| `workflow_definition_modules` | A definition's module map: each module name `require` resolves, and the digest of its source ([ADR-0029](adr/0029-lua-modules-frozen-with-the-run.md)) | `(definition_id, name)` unique; written with the definition and never changed (schema triggers). Only `lua-5.5-v10` and later definitions have one |
+| `lua_module_sources` | Module sources, stored once per digest however many definitions name them | Keyed by the source's SHA-256; never changed (schema triggers) |
 | `workflow_runs` | The current projection of each run: status, lineage, control intent and fences, counters | Status moves only along the [run state machine](#runs); a child or continuation shares its root's policy and budget |
 | `workflow_events` | The append-only history replay reads | `(run_id, sequence)` unique; each insert must take the next sequence, and events are never updated or deleted (schema triggers); the projection's `last_event_sequence` is the latest one |
 | `run_resource_budgets` | The frozen resource ceilings of a root run and what has been used | One row per root run, written at creation |
+| `run_effect_settings` | What a run records of its capability calls (capture, retention, byte ceiling) and what its unclear once calls do ([ADR-0032](adr/0032-the-effect-log.md), [ADR-0031](adr/0031-lua-activities-over-capabilities.md)) | One row per run, written at creation and fixed; only `bytes_recorded` grows. A descendant holds its lineage's settings; a run without a row has the defaults |
+| `capability_calls` | The effect log: one row per capability call, beside the history and never read by replay ([ADR-0032](adr/0032-the-effect-log.md)) | `(attempt_id, position)` unique; written `started` and settled once, or written `memoized` naming the row it reuses; payloads may later be dropped, nothing else changes, and no row is deleted (schema triggers) |
+| `run_capability_grants` | The capabilities a run may call, each with the limits the capability enforces ([ADR-0030](adr/0030-capabilities-and-grants-on-the-run.md)) | `(run_id, capability)` unique; written with the run and never changed (schema triggers). A child or a continuation holds at most its lineage's grants, with the same limits |
 | `workflow_signals` | A run's inbox: signals sent to it, outside its history ([ADR-0022](adr/0022-signals.md)) | `(run_id, ordinal)` unique; a send never changes the run's event sequence; at most 1,000 pending per run; a receive consumes the oldest pending of its name, once |
 | `workflow_signal_waits` | Each `workflow.receive` a run made, and how it settled | `(run_id, command_key)` unique; at most one `open` per run; `received` exactly when it names the signal it consumed |
 | `workflow_bundles` | A host-installed bundle: its frozen definition, input contract and authorized principals | Immutable once installed; reinstalling identical content is idempotent |
 | `workflow_bundle_lifecycle` | Whether new starts may use a bundle version | At most one `published` version per name; `retired` is terminal |
+| `workflow_bundle_grants` | The grants every run started through a bundle requests | `(bundle_id, capability)` unique; immutable, and part of the bundle's frozen identity |
 
 ## Activities
 
@@ -219,6 +270,10 @@ erDiagram
   activity_attempts ||--o| activity_attempt_resource_reservations : "reserves"
   activity_attempts ||--o{ activity_effect_records : "records evidence of"
   activities ||--o{ activity_effect_records : "owns evidence"
+  activities ||--o| activity_lua_sources : "runs pinned Lua (ADR-0031)"
+  activity_lua_sources ||--o{ activity_lua_modules : "may require"
+  activities ||--o{ activity_park_deadlines : "fails a park at"
+  activity_attempts ||--o{ activity_park_deadlines : "parked by"
 
   activities {
     text id PK
@@ -264,6 +319,22 @@ erDiagram
     integer fire_at
     text status "pending, fired, cancelled"
   }
+  activity_lua_sources {
+    text activity_id PK, FK
+    text surface "lua-5.5-activity-v1"
+    text source_sha256 FK "lua_module_sources"
+    integer pinned_at
+  }
+  activity_lua_modules {
+    text activity_id PK, FK
+    text name PK
+    text source_sha256 FK "lua_module_sources"
+  }
+  activity_park_deadlines {
+    text activity_id PK, FK
+    text attempt_id PK, FK
+    integer expires_at
+  }
   activity_attempt_resource_reservations {
     text attempt_id PK, FK
     text run_id FK
@@ -282,6 +353,8 @@ erDiagram
 | `activity_contracts` | The frozen contract an extension activity was registered with | Immutable; an activity pinned to a contract must agree with its effect class |
 | `activity_effect_records` | Evidence of external effects: the intent before an effect, checkpoints while it runs, and evidence of what happened (Centurion ADR-0045/0046) | One record per `(attempt_id, operation_key)`; repeating identical content is idempotent; changed content is refused |
 | `durable_timers` | Timers that survive restarts: an activity's retry, or a run's `workflow.sleep` ([ADR-0021](adr/0021-durable-timers.md)) | A retry timer names its activity, at most one pending per activity; a sleep names its run and command key, unique in the run |
+| `activity_lua_sources`, `activity_lua_modules` | The code a Lua activity's first attempt ran: its surface, source and modules ([ADR-0031](adr/0031-lua-activities-over-capabilities.md)) | Written once by the first attempt, then read by every retry, so memoization by position compares the same code; sources are stored once per digest in `lua_module_sources`; immutable and never deleted (schema triggers) |
+| `activity_park_deadlines` | When an activity parked for an unclear once call fails if nobody reconciles it ([ADR-0031](adr/0031-lua-activities-over-capabilities.md)) | Written with the park, from the run's `park_timeout_ms`; the scheduler fails a still-parked activity with `effect_outcome_unknown` once it passes; immutable and never deleted |
 | `activity_attempt_resource_reservations` | The bytes an attempt reserved against its root's budget, and how they settled | Settled exactly once; a completion whose result or evidence exceeds the reservation is refused, and the worker fails the activity with `result_exceeds_reservation`; an attempt whose usage is unknown stays `uncertain` until reconciled; a proven or reconciled outcome above its reservation settles in full and is marked `overran` ([ADR-0024](adr/0024-proven-overruns-settle-in-full.md)) |
 
 ## Requests, ownership, control and interactions
@@ -511,12 +584,14 @@ stateDiagram-v2
   running --> failed: non-retryable failure
   running --> waiting_retry: retryable failure, safe effect
   running --> reconciliation_required: unresolved failure, unsafe effect
+  running --> reconciliation_required: handler parks it, any effect (ADR-0031)
   running --> pending: lease expired or released, safe to repeat
   running --> reconciliation_required: lease expired or released, unsafe to repeat
   waiting_retry --> pending: retry timer fires
   pending --> failed: timeout_at passed (ADR-0020)
   waiting_retry --> failed: timeout_at passed (ADR-0020)
   reconciliation_required --> completed: reconciled outcome accepted
+  reconciliation_required --> failed: park deadline passed (ADR-0031)
   pending --> cancelled
   running --> cancelled
   waiting_retry --> cancelled
@@ -542,6 +617,12 @@ activity is scheduled:
 
 An `attempt_timeout_ms` fails only the attempt, as a retryable
 `attempt_timed_out`.
+
+A Lua activity whose once call's outcome is unclear parks, whatever its
+effect class ([ADR-0031](adr/0031-lua-activities-over-capabilities.md)). If
+its run sets `park_timeout_ms`, a scheduler pass fails it with
+`effect_outcome_unknown` once the deadline in `activity_park_deadlines`
+passes, unless the run's owner reconciled it first.
 
 ### Attempts, timers and reservations
 

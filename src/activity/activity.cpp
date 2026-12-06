@@ -94,6 +94,9 @@ auto validate_result(execution_result result) -> execution_result {
   if (result.status_ == execution_status::failed && !result.result_json_ && result.error_json_ && !result.error_class_.empty()) {
     return result;
   }
+  if (result.status_ == execution_status::abandoned) {
+    return result;
+  }
   return internal_failure("invalid_handler_result", "activity handler returned an invalid result");
 }
 
@@ -293,8 +296,15 @@ auto activity_registry::served() const -> std::vector<store::served_activity> {
   std::vector<store::served_activity> pairs;
   pairs.reserve(_registrations.size());
   for (auto const& [type, registration] : _registrations) {
-    pairs.push_back(store::served_activity{
-        .activity_type_ = type, .effect_ = registration.effect_, .max_running_ = registration.max_running_});
+    auto limit = registration.max_running_;
+    if (registration.capacity_) {
+      auto const capacity = registration.capacity_();
+      if (capacity == 0U) {
+        continue; // nothing can take it now: leave its activities pending
+      }
+      limit = limit ? std::min(*limit, capacity) : capacity;
+    }
+    pairs.push_back(store::served_activity{.activity_type_ = type, .effect_ = registration.effect_, .max_running_ = limit});
   }
   std::ranges::sort(pairs, {}, &store::served_activity::activity_type_);
   return pairs;
@@ -375,6 +385,32 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
       refusal_message = std::format("the call's {} attempts are used up", policy->max_attempts_);
       refusal_json    = std::format(R"json({{"code":"attempts_exhausted","limit":{},"message":"{}","retryable":false}})json",
                                     policy->max_attempts_, refusal_message);
+    }
+  }
+  // ADR-0030 §5: a contract's required capabilities are grants the run must hold. One it doesn't hold fails the attempt,
+  // not retryable, and the handler never runs, whether it is native or a proxy for a remote worker.
+  if (registration && refusal_json.empty()) {
+    auto missing = _repository->missing_grants((**claimed).activity_.id_);
+    if (!missing) {
+      return std::unexpected(error(error_code::store, std::string(missing.error().message())));
+    }
+    if (!missing->empty()) {
+      registration.reset();
+      auto names = std::string{};
+      for (auto const& name : *missing) {
+        names += names.empty() ? name : std::format(", {}", name);
+      }
+      refusal_class   = "capability_not_granted";
+      refusal_message = std::format("the run holds no grant for {}", names);
+      json::writer out;
+      out.begin_object().key("capabilities").begin_array();
+      for (auto const& name : *missing) {
+        out.value(name);
+      }
+      out.end_array();
+      out.key("code").value("capability_not_granted").key("message").value(refusal_message).key("retryable").value(false);
+      out.end_object();
+      refusal_json = out.finish().value_or(R"json({"code":"capability_not_granted","retryable":false})json");
     }
   }
   // ADR-0020: the attempt's deadline, the earlier of its call's attempt timeout and the activity's own.
@@ -484,6 +520,22 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
       document_late_outcome(*_repository, state->claim_, result, _identifiers(), _clock());
     co_return;
   }
+  // ADR-0028: the handler gave the attempt up. Release the lease unsettled, so recovery decides by the effect class.
+  if (result.status_ == execution_status::abandoned && !cancellation.stop_requested() && !state->control_stop_.stop_requested()) {
+    if (auto released = _repository->release_lease(store::activity_heartbeat{
+            .activity_id_      = state->claim_.activity_.id_,
+            .attempt_id_       = state->claim_.attempt_.id_,
+            .worker_id_        = state->claim_.attempt_.worker_id_,
+            .lease_generation_ = state->claim_.activity_.lease_generation_,
+            .now_              = _clock(),
+            .lease_expires_at_ = _clock(),
+        });
+        !released) {
+      log::warn("could not release the lease of abandoned activity {}: {}", state->claim_.activity_.id_,
+                released.error().message());
+    }
+    co_return;
+  }
   if (cancellation.stop_requested() || state->control_stop_.stop_requested()) {
     // The worker is losing the right to commit this result, but it may hold the only knowledge of
     // an effect that really ran. Record that before unwinding so an uncertain surviving effect
@@ -571,7 +623,7 @@ auto activity_worker::record_failure(execution_state& execution, const execution
   // this from the activity row and is authoritative; this only decides whether a timer is offered.
   const auto repetition_is_safe = state->claim_.activity_.effect_ == store::activity_effect::pure ||
                                   state->claim_.activity_.effect_ == store::activity_effect::idempotent;
-  const auto parked             = unresolved && !repetition_is_safe;
+  const auto parked             = result.park_ || (unresolved && !repetition_is_safe);
   const auto delay              = parked ? std::nullopt : retry_delay(state->claim_.activity_, result);
   const auto retry_at           = delay ? std::optional<store::timestamp>(finished_at + *delay) : std::nullopt;
   auto       failed             = _repository->fail(store::fail_activity_request{
@@ -589,6 +641,10 @@ auto activity_worker::record_failure(execution_state& execution, const execution
       .event_payload_json_ = failed_payload(state->claim_, result, retry_at),
       .failed_at_          = finished_at,
       .unresolved_         = unresolved,
+      .park_               = result.park_,
+      .park_expires_at_    = result.park_ && result.park_timeout_
+                                 ? std::optional<store::timestamp>(finished_at + *result.park_timeout_)
+                                 : std::nullopt,
   });
   if (!failed) {
     if (expected_control_fence(*_repository, state->claim_, failed.error()))

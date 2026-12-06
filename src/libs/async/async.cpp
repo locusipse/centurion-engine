@@ -454,7 +454,9 @@ task_scope::~task_scope() {
 }
 
 auto task_scope::child_completed(std::exception_ptr failure) -> void {
-  // Copied under the lock: once the count drops, a joiner may destroy this scope.
+  // Copied under the lock: once the count drops, a joiner may destroy this scope. The joiner is woken under the lock
+  // too: a joiner that wakes on its own and sees the count at zero may destroy the scope as soon as the lock is
+  // released, so nothing of it, not even its condition variable, may be touched after that.
   std::function<void()> observer;
   {
     std::scoped_lock lock(_mutex);
@@ -464,8 +466,8 @@ auto task_scope::child_completed(std::exception_ptr failure) -> void {
     }
     ++_completed_count;
     --_children;
+    _completed.notify_all();
   }
-  _completed.notify_all();
   if (observer) {
     observer();
   }

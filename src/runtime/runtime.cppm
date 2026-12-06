@@ -12,11 +12,14 @@ module;
 export module centurion.engine.runtime;
 
 import std;
+import centurion.engine.capability;
 import centurion.engine.error;
 import centurion.engine.extension;
+import centurion.engine.notify;
 import centurion.engine.store;
 import centurion.engine.workflow;
 import centurion.engine.activity;
+import centurion.engine.async;
 import centurion.engine.scheduler;
 
 namespace centurion::engine::runtime {
@@ -78,7 +81,40 @@ export struct run_budget {
   std::optional<std::uint64_t>             activity_concurrency_{}; ///< Live activity attempts.
   std::optional<std::uint64_t>             attempt_ceiling_{};      ///< Activity attempts admitted over the run's life.
   std::optional<std::chrono::milliseconds> run_deadline_{};         ///< How long after creation attempts are admitted.
+  /// Payload bytes the run's effect log may record (ADR-0032 §5); empty for `store::default_effect_log_bytes`. A call
+  /// whose payloads would pass it is recorded without them.
+  std::optional<std::uint64_t> effect_log_bytes_{};
 };
+
+/// What a run records of its capability calls, and how long (ADR-0032 §3–4), and what its unclear once calls do
+/// (ADR-0031 §3). Each value left empty takes the default: capture `full`, keep forever, park with no timeout.
+export struct run_effects {
+  std::optional<store::effect_capture>     capture_{};      ///< `full` or `metadata`.
+  std::optional<std::chrono::milliseconds> retention_{};    ///< When payloads may be pruned; empty keeps them.
+  std::optional<store::unclear_call>       unclear_{};      ///< `park` or `fail`.
+  std::optional<std::chrono::milliseconds> park_timeout_{}; ///< How long a park waits before it fails.
+};
+
+/// Resolves a root run's effect settings from its start.
+/// @param effects The start's effect settings.
+/// @param budget The start's budget, for its effect log ceiling.
+/// @return The settings, or `invalid` for a retention or park timeout that isn't positive.
+export [[nodiscard]] auto resolve_effects(run_effects const& effects, run_budget const& budget)
+    -> std::expected<store::effect_settings, error>;
+
+/// Parses effect settings in the protocol's shape: `{"capture": "full"|"metadata", "retention_ms": N, "unclear":
+/// "park"|"fail", "park_timeout_ms": N}`, every key optional.
+/// @param text The JSON object.
+/// @return The settings, or `invalid` naming what is wrong.
+export [[nodiscard]] auto parse_effects_json(std::string_view text) -> std::expected<run_effects, error>;
+
+/// Writes recorded capability calls as the protocol's `run.effects` and `run effects --json` give them: an array of
+/// objects with `id`, `activity_id`, `attempt_id`, `position`, `capability`, `capability_version`, `implementation`,
+/// `rule`, `state`, `capture`, `input_digest`, `started_at_ms`, and when present `finished_at_ms`, `reuses`, `input`,
+/// `output` and `failure`.
+/// @param calls The calls.
+/// @return The JSON array.
+export [[nodiscard]] auto effects_json(std::span<const store::capability_call> calls) -> std::string;
 
 /// Resolves a run's budget: each value from @p invocation, else @p profile, else the compiled default, with its
 /// provenance.
@@ -91,6 +127,17 @@ export auto resolve_budget(run_budget const& profile, run_budget const& invocati
 // ---------------------------------------------------------------------------
 // the runtime
 
+/// A Lua module a host ships to its workflows (ADR-0029).
+export struct lua_module {
+  std::string name_;   ///< Dotted name: `a-z`, `0-9`, `_` and `.`, 1 to 128 characters.
+  std::string source_; ///< The module's Lua source.
+};
+
+/// A host's ceiling on what a run may be granted (ADR-0030 §2): it sees who starts a root run and the grants requested,
+/// and may refuse with a reason. The engine has no grant policy of its own.
+export using grant_policy =
+    std::function<std::expected<void, std::string>(std::string_view principal, std::span<const store::capability_grant> grants)>;
+
 /// How a runtime is composed.
 export struct runtime_options {
   store::options                       database_{};                        ///< The database to own.
@@ -101,6 +148,12 @@ export struct runtime_options {
   std::chrono::milliseconds lease_duration_{std::chrono::seconds{30}};     ///< Activity lease length.
   std::chrono::milliseconds heartbeat_interval_{std::chrono::seconds{10}}; ///< Lease renewal delay.
   run_budget                budget_{}; ///< The budget of the root runs it starts, where a start sets none.
+  /// Host modules, frozen into every `lua-5.5-v10` or later definition installed through this runtime (ADR-0029).
+  std::vector<lua_module> lua_modules_{};
+  /// The capabilities this runtime serves (ADR-0030); a substitute registers under the name it stands in for.
+  std::vector<std::shared_ptr<capability::capability>> capabilities_{};
+  /// Refuses grants a root run's start requests, or allows them; none allows every grant.
+  grant_policy grant_policy_{};
 };
 
 /// Whether a run has stopped needing the engine: it is terminal, or waits on something outside it
@@ -121,6 +174,12 @@ export struct signal_send {
   std::string                principal_;          ///< Who sends it; must own the run.
   std::optional<std::string> lineage_ref_{};      ///< The lineage the principal acts through, or none (ADR-0003).
   std::string                request_key_{};      ///< Idempotency key, or empty for a new one.
+};
+
+/// What a runtime's workers serve, as `pending_activities` and claims see it (ADR-0010).
+export struct served_activities {
+  std::vector<store::served_activity> activities_; ///< Each registered type and effect class.
+  std::vector<std::string>            contracts_;  ///< The contract rows it resolves.
 };
 
 /// One process's engine: a database, its repositories, the evaluators, the workers and, once started,
@@ -164,6 +223,16 @@ public:
   /// Stops the scheduler and waits for it, within the time its work takes to observe it.
   /// @return Success, or a `shutdown` error naming the scheduler's failure.
   auto stop() -> std::expected<void, error>;
+
+  /// Runs @p job where it may use the runtime's connection (ADR-0014, "Threads"). While the scheduler runs, the job is
+  /// queued and runs on the scheduler's thread between passes, in the order jobs were posted, and a pass follows at
+  /// once. Otherwise it runs now, on the calling thread. Every job runs exactly once: one posted as the scheduler
+  /// stops runs after its last pass.
+  ///
+  /// A job must not block on anything the scheduler's thread would have to do, such as waiting for a pass: it runs
+  /// on that thread. It must not throw.
+  /// @param job The work, such as starting a run or applying a control.
+  auto post(std::function<void()> job) -> void;
 
   /// Returns whether the scheduler is running.
   /// @return Whether started and not stopped.
@@ -236,6 +305,18 @@ public:
   auto pending_activities(std::optional<std::string_view> run_id = std::nullopt)
       -> std::expected<std::vector<store::pending_activity_group>, error>;
 
+  /// Returns what this runtime's workers serve. It is fixed once the runtime is open, so a copy taken then stays
+  /// right for the runtime's life, and a reader on another connection passes it to
+  /// `store::activity_repository::pending_activities`.
+  /// @return The registrations and the contracts they resolve.
+  [[nodiscard]] auto served() const -> served_activities;
+
+  /// Returns the run notifier. Every history event this runtime commits is published on it as `(run_id, sequence)`,
+  /// on the committing thread, which is the scheduler's while it runs. Subscribers must not block (ADR-0014: the
+  /// transport wakes its followers from it).
+  /// @return The notifier; it lives as long as the runtime.
+  [[nodiscard]] auto notifier() noexcept -> notify::run_notifier&;
+
   /// Returns the evaluator registry.
   /// @return The registry.
   [[nodiscard]] auto evaluators() noexcept -> workflow::evaluator_registry&;
@@ -248,6 +329,33 @@ public:
   /// Returns the budget this runtime gives the root runs it starts (`runtime_options::budget_`).
   /// @return The profile budget.
   [[nodiscard]] auto budget() const noexcept -> run_budget const&;
+  /// Returns the host modules (`runtime_options::lua_modules_`), sorted by name.
+  /// @return The modules.
+  [[nodiscard]] auto lua_modules() const noexcept -> std::span<const lua_module>;
+  /// Returns the capabilities this runtime serves (`runtime_options::capabilities_`).
+  /// @return The registry.
+  [[nodiscard]] auto capabilities() const noexcept -> capability::registry const&;
+  /// Returns the effect log (ADR-0032).
+  /// @return The repository; valid for the runtime's lifetime.
+  [[nodiscard]] auto effects() noexcept -> store::effect_repository&;
+  /// Returns the executor the store is used from now: the scheduler's thread while it runs, else the executor
+  /// `drain` runs on the calling thread; none before either. Work that writes the store from another thread posts
+  /// there, so it never interleaves with the scheduler's transactions.
+  /// @return The executor, or null.
+  [[nodiscard]] auto store_executor() noexcept -> async::executor*;
+  /// Prepares a claimed attempt's capability calls, each recorded in the effect log: what a native handler uses to
+  /// call capabilities (ADR-0030, ADR-0032).
+  /// @param claim The attempt, as the handler received it.
+  /// @param cancellation The attempt's stop token.
+  /// @return The calls, holding the run's grants, or a `store` error when the grants can't be read.
+  [[nodiscard]] auto attempt_calls_for(store::activity_claim const& claim, std::stop_token cancellation)
+      -> std::expected<capability::attempt_calls, error>;
+  /// Applies `runtime_options::grant_policy_` to a root run's requested grants.
+  /// @param principal Who starts the run.
+  /// @param grants The grants requested.
+  /// @return Success, or a `refused` error whose message is `grant_refused` and the policy's reason.
+  [[nodiscard]] auto admit_grants(std::string_view principal, std::span<const store::capability_grant> grants) const
+      -> std::expected<void, error>;
 };
 
 // ---------------------------------------------------------------------------
@@ -255,20 +363,57 @@ public:
 
 /// A validated `bundle.json`, with the digests the host computes.
 export struct bundle_manifest {
-  std::string              name_;                  ///< Bundle name.
-  std::uint64_t            version_{};             ///< Version within the name; greater than zero.
-  std::string              entry_;                 ///< Lua entry file, relative to the bundle directory.
-  std::string              source_;                ///< The entry file's bytes.
-  std::string              source_sha256_;         ///< Digest of `source_`.
-  std::string              lua_version_;           ///< Lua runtime version.
-  std::string              engine_version_;        ///< Host surface, such as `lua-5.5-v4`.
-  std::string              input_contract_json_;   ///< Canonical input contract.
-  std::string              input_contract_sha256_; ///< Digest of the contract.
-  std::vector<std::string> authorized_principals_; ///< Who may start it; empty is inert.
+  std::string                           name_;                  ///< Bundle name.
+  std::uint64_t                         version_{};             ///< Version within the name; greater than zero.
+  std::string                           entry_;                 ///< Lua entry file, relative to the bundle directory.
+  std::string                           source_;                ///< The entry file's bytes.
+  std::string                           source_sha256_;         ///< Digest of `source_`.
+  std::string                           lua_version_;           ///< Lua runtime version.
+  std::string                           engine_version_;        ///< Host surface, such as `lua-5.5-v4`.
+  std::string                           input_contract_json_;   ///< Canonical input contract.
+  std::string                           input_contract_sha256_; ///< Digest of the contract.
+  std::vector<std::string>              authorized_principals_; ///< Who may start it; empty is inert.
+  std::vector<store::definition_module> modules_{};             ///< Its other `.lua` files, on `lua-5.5-v10` or later (ADR-0029).
+  std::vector<store::capability_grant>  grants_{};              ///< The grants every run started through it requests (ADR-0030).
 };
 
+// ---------------------------------------------------------------------------
+// Lua modules (ADR-0029)
+
+/// Whether an engine version loads Lua modules: `lua-5.5-v10` and later.
+/// @param engine_version A host surface, such as `lua-5.5-v9`.
+/// @return `true` from `lua-5.5-v10`.
+export [[nodiscard]] auto loads_modules(std::string_view engine_version) -> bool;
+
+/// Whether @p name is a valid module name: 1 to 128 characters of `a-z`, `0-9`, `_` and `.`.
+/// @param name The name.
+/// @return `true` when valid.
+export [[nodiscard]] auto valid_module_name(std::string_view name) -> bool;
+
+/// Reads every `.lua` file under @p directory, other than @p entry, as a module named by its relative path with `/`
+/// as `.` and without `.lua` (`lib/batch.lua` is `lib.batch`).
+/// @param directory The directory to read.
+/// @param entry The entry file to leave out, if any.
+/// @return The modules sorted by name, or an `invalid` error naming a file that can't be named or read.
+export [[nodiscard]] auto read_lua_modules(std::filesystem::path const& directory, std::optional<std::filesystem::path> entry)
+    -> std::expected<std::vector<store::definition_module>, error>;
+
+/// Adds the host's modules to a definition's own.
+/// @param own The definition's modules.
+/// @param host The host's modules.
+/// @return Both, sorted by name, or an `invalid` error when a name is in both.
+export [[nodiscard]] auto with_host_modules(std::vector<store::definition_module> own, std::span<const lua_module> host)
+    -> std::expected<std::vector<store::definition_module>, error>;
+
+/// Parses a list of grants: a JSON array of `{"capability": NAME, "limits": {…}}`, where `limits` is optional and
+/// defaults to `{}` (ADR-0030 §2). The same shape as a manifest's `grants` and the protocol's.
+/// @param text The JSON array.
+/// @return The grants, sorted by capability with canonical limits, or an `invalid` error: a bad name, limits that
+/// aren't an object, an unknown key, or a capability named twice.
+export [[nodiscard]] auto parse_grants_json(std::string_view text) -> std::expected<std::vector<store::capability_grant>, error>;
+
 /// Validates a manifest against the closed schema: `schema_version` 1, `name`, `version`,
-/// `entry`, `lua_version`, `engine_version`, `input_contract`, optional `authorized_principals`;
+/// `entry`, `lua_version`, `engine_version`, `input_contract`, optional `authorized_principals` and `grants`;
 /// unknown keys are refused. The digests are left empty.
 /// @param text The manifest JSON.
 /// @return The manifest, or an `invalid` error.
@@ -294,8 +439,10 @@ export struct installed_bundle_report {
 /// @param identifiers Identifier source.
 /// @param installed_at Installation time.
 /// @return One report per bundle in name order, or the first failure, naming its bundle.
+/// @param host_modules Host modules (ADR-0029), added to a `lua-5.5-v10` or later bundle's own.
 export auto install_bundles(store::bundle_repository& bundles, std::filesystem::path const& directory,
-                            const std::function<std::string()>& identifiers, store::timestamp installed_at)
+                            const std::function<std::string()>& identifiers, store::timestamp installed_at,
+                            std::span<const lua_module> host_modules = {})
     -> std::expected<std::vector<installed_bundle_report>, error>;
 
 /// A request to start a bundle run.
@@ -307,6 +454,7 @@ export struct bundle_start {
   std::string                  request_key_{};     ///< Idempotency key within the principal.
   bool                         auto_resume_{true}; ///< Resume automatically after a restart.
   run_budget                   budget_{};          ///< This run's budget, over the runtime's.
+  run_effects                  effects_{};         ///< What the run records of its capability calls (ADR-0032).
 };
 
 /// Starts a bundle run with Centurion's admission rules on engine types: an unknown, unauthorized or
@@ -328,13 +476,17 @@ auto make_child_resolver(store::bundle_repository& bundles, store::workflow_repo
 
 /// A request to run a Lua script directly, as a generated definition.
 export struct script_start {
-  std::string source_{};          ///< The script.
-  std::string name_{};            ///< Definition name, such as the file's stem.
-  std::string engine_version_{};  ///< Host surface, or empty for the runtime's default.
-  std::string input_json_{"{}"};  ///< Input JSON.
-  std::string principal_{};       ///< Owner of the run, so it can be controlled.
-  bool        auto_resume_{true}; ///< Resume automatically after a restart.
-  run_budget  budget_{};          ///< This run's budget, over the runtime's.
+  std::string                           source_{};          ///< The script.
+  std::string                           name_{};            ///< Definition name, such as the file's stem.
+  std::string                           engine_version_{};  ///< Host surface, or empty for the runtime's default.
+  std::string                           input_json_{"{}"};  ///< Input JSON.
+  std::string                           principal_{};       ///< Owner of the run, so it can be controlled.
+  bool                                  auto_resume_{true}; ///< Resume automatically after a restart.
+  run_budget                            budget_{};          ///< This run's budget, over the runtime's.
+  std::string                           request_key_{}; ///< Idempotency key within the principal, or empty for none (ADR-0002).
+  std::vector<store::definition_module> modules_{};     ///< The script's own modules; `lua-5.5-v10` or later (ADR-0029).
+  std::vector<store::capability_grant>  grants_{};      ///< The run's capability grants (ADR-0030).
+  run_effects                           effects_{};     ///< What the run records of its capability calls (ADR-0032).
 };
 
 /// Evaluates a script once against an empty history, storing nothing: what the first evaluation of a
@@ -344,14 +496,16 @@ export struct script_start {
 /// @param engine_version Host surface, or empty for the runtime's default.
 /// @param input_json Input JSON.
 /// @return The evaluation result, or an `invalid` error for an unknown engine version.
-export auto check_script(runtime& host, std::string_view source, std::string_view engine_version, std::string_view input_json)
-    -> std::expected<workflow::evaluation_result, error>;
+/// @param modules The script's own modules; `lua-5.5-v10` or later (ADR-0029). The host's are added.
+export auto check_script(runtime& host, std::string_view source, std::string_view engine_version, std::string_view input_json,
+                         std::vector<store::definition_module> modules = {}) -> std::expected<workflow::evaluation_result, error>;
 
 /// Installs a script as a generated definition (reusing one with the same name, source and engine
-/// version) and starts a run of it, owned directly by @p request's principal.
+/// version) and starts a run of it, owned directly by @p request's principal. With a request key, a retry of the
+/// same start returns the first run, and the key reused for a different start is `conflict` (ADR-0002).
 /// @param host The runtime.
 /// @param request The script and its input.
-/// @return The created run, or an error.
+/// @return The created (or replayed) run, or an error.
 export auto start_script_run(runtime& host, script_start const& request) -> std::expected<store::workflow_run, error>;
 
 } // namespace centurion::engine::runtime

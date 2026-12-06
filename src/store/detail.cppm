@@ -120,6 +120,16 @@ constexpr auto is_lowercase_sha256(std::string_view value) noexcept -> bool;
 auto           canonical_principals_json(std::vector<std::string> principals) -> std::string;
 auto           read_principals(sqlite3* connection, std::string_view canonical) -> std::expected<std::vector<std::string>, error>;
 auto           read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<workflow_bundle, error>;
+auto           sorted_grants(std::vector<capability_grant> grants) -> std::expected<std::vector<capability_grant>, error>;
+auto           insert_grants(sqlite3* connection, std::string_view table, std::string_view owner_column, std::string_view owner,
+                             const std::vector<capability_grant>& grants) -> std::expected<void, error>;
+auto           read_grants(sqlite3* connection, std::string_view table, std::string_view owner_column, std::string_view owner)
+    -> std::expected<std::vector<capability_grant>, error>;
+auto valid_effect_settings(effect_settings const& settings) -> std::expected<void, error>;
+auto insert_effect_settings(sqlite3* connection, std::string_view run_id, effect_settings const& settings)
+    -> std::expected<void, error>;
+auto read_effect_settings_row(sqlite3* connection, std::string_view run_id)
+    -> std::expected<std::optional<effect_settings>, error>;
 auto read_definition_by_id(sqlite3* connection, std::string_view id) -> std::expected<std::optional<workflow_definition>, error>;
 auto read_definition_by_name(sqlite3* connection, std::string_view name, std::int64_t version)
     -> std::expected<std::optional<workflow_definition>, error>;
@@ -143,6 +153,8 @@ auto authorized_control_target(sqlite3* connection, const run_control_request& r
 auto authorized_interaction(sqlite3* connection, std::string_view principal, const std::optional<std::string>& lineage_ref,
                             std::string_view interaction_id) -> std::expected<std::optional<interaction>, error>;
 auto same_definition_content(const workflow_definition& left, const workflow_definition& right) -> bool;
+auto insert_definition_modules(sqlite3* connection, const workflow_definition& definition) -> std::expected<void, error>;
+auto load_definition_modules(sqlite3* connection, workflow_definition& definition) -> std::expected<void, error>;
 auto find_request(sqlite3* connection, const request_identity& identity) -> std::expected<std::optional<recorded_request>, error>;
 auto record_completed_request(sqlite3* connection, const request_identity& identity, std::string_view operation,
                               std::string_view outcome_ref, timestamp at) -> std::expected<std::int64_t, error>;
@@ -1188,10 +1200,104 @@ auto validate_canonical_json_value(sqlite3* connection, std::string_view value, 
 // Compares two definitions on everything frozen about them except their minted
 // identity: used by built-in reconciliation (ADR-0006) and bundle installation.
 auto same_definition_content(const workflow_definition& left, const workflow_definition& right) -> bool {
+  // The module map is part of a definition's identity (ADR-0029): the same entry with a changed module is another
+  // definition. Names and digests decide; a digest names exactly one stored source.
+  const auto same_modules = std::ranges::equal(left.modules_, right.modules_, [](const auto& one, const auto& other) {
+    return one.name_ == other.name_ && one.source_sha256_ == other.source_sha256_;
+  });
   return left.name_ == right.name_ && left.version_ == right.version_ && left.source_sha256_ == right.source_sha256_ &&
          left.source_ == right.source_ && left.lua_version_ == right.lua_version_ &&
          left.engine_version_ == right.engine_version_ && left.capabilities_json_ == right.capabilities_json_ &&
-         left.default_policy_json_ == right.default_policy_json_ && left.origin_ == right.origin_;
+         left.default_policy_json_ == right.default_policy_json_ && left.origin_ == right.origin_ && same_modules;
+}
+
+// ---------------------------------------------------------------------------
+// workflow_definition_modules and lua_module_sources (ADR-0029)
+
+auto insert_definition_modules(sqlite3* connection, const workflow_definition& definition) -> std::expected<void, error> {
+  if (definition.modules_.empty()) {
+    return {};
+  }
+  statement source;
+  if (auto prepared = source.prepare(connection, R"sql(
+INSERT INTO lua_module_sources (source_sha256, source, created_at) VALUES (?1, ?2, ?3)
+ON CONFLICT (source_sha256) DO NOTHING
+)sql");
+      !prepared) {
+    return prepared;
+  }
+  statement entry;
+  if (auto prepared = entry.prepare(connection, R"sql(
+INSERT INTO workflow_definition_modules (definition_id, name, source_sha256) VALUES (?1, ?2, ?3)
+)sql");
+      !prepared) {
+    return prepared;
+  }
+  for (const auto& module : definition.modules_) {
+    if (module.source_sha256_ != crypto::sha256_hex(module.source_)) {
+      return std::unexpected(error(error_code::invalid_data, std::format("module {} does not match its digest", module.name_)));
+    }
+    sqlite3_reset(source.get());
+    if (auto bound = bind_text(connection, source.get(), 1, module.source_sha256_, "bind module digest"); !bound) {
+      return bound;
+    }
+    if (auto bound = bind_text(connection, source.get(), 2, module.source_, "bind module source"); !bound) {
+      return bound;
+    }
+    if (sqlite3_bind_int64(source.get(), 3, to_milliseconds(definition.created_at_)) != SQLITE_OK ||
+        sqlite3_step(source.get()) != SQLITE_DONE) {
+      return std::unexpected(constraint_error(connection, "insert module source"));
+    }
+    sqlite3_reset(entry.get());
+    if (auto bound = bind_text(connection, entry.get(), 1, definition.id_, "bind module definition"); !bound) {
+      return bound;
+    }
+    if (auto bound = bind_text(connection, entry.get(), 2, module.name_, "bind module name"); !bound) {
+      return bound;
+    }
+    if (auto bound = bind_text(connection, entry.get(), 3, module.source_sha256_, "bind module map digest"); !bound) {
+      return bound;
+    }
+    if (sqlite3_step(entry.get()) != SQLITE_DONE) {
+      return std::unexpected(constraint_error(connection, "insert definition module"));
+    }
+  }
+  return {};
+}
+
+auto load_definition_modules(sqlite3* connection, workflow_definition& definition) -> std::expected<void, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT m.name, m.source_sha256, s.source
+FROM workflow_definition_modules AS m
+JOIN lua_module_sources AS s ON s.source_sha256 = m.source_sha256
+WHERE m.definition_id = ?1
+ORDER BY m.name
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, definition.id_, "bind module map definition"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  definition.modules_.clear();
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      return {};
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read definition modules"));
+    }
+    auto name   = required_text(query.get(), 0, "workflow_definition_modules.name");
+    auto digest = required_text(query.get(), 1, "workflow_definition_modules.source_sha256");
+    auto source = required_text(query.get(), 2, "lua_module_sources.source");
+    if (!name || !digest || !source) {
+      return std::unexpected(error(error_code::invalid_data, "a definition module row is incomplete"));
+    }
+    definition.modules_.push_back(
+        definition_module{.name_ = std::move(*name), .source_sha256_ = std::move(*digest), .source_ = std::move(*source)});
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1906,6 +2012,77 @@ auto read_principals(sqlite3* connection, std::string_view canonical) -> std::ex
   return principals;
 }
 
+// ---------------------------------------------------------------------------
+// run_capability_grants and workflow_bundle_grants (ADR-0030)
+
+auto sorted_grants(std::vector<capability_grant> grants) -> std::expected<std::vector<capability_grant>, error> {
+  std::ranges::sort(grants, {}, &capability_grant::capability_);
+  if (auto const twice = std::ranges::adjacent_find(grants, {}, &capability_grant::capability_); twice != grants.end()) {
+    return std::unexpected(error(error_code::invalid_data, std::format("capability {} is granted twice", twice->capability_)));
+  }
+  return grants;
+}
+
+// `table` and `owner_column` are fixed names from this file, never caller input.
+auto insert_grants(sqlite3* connection, std::string_view table, std::string_view owner_column, std::string_view owner,
+                   const std::vector<capability_grant>& grants) -> std::expected<void, error> {
+  if (grants.empty()) {
+    return {};
+  }
+  statement insert;
+  if (auto prepared = insert.prepare(
+          connection, std::format("INSERT INTO {} ({}, capability, limits_json) VALUES (?1, ?2, ?3)", table, owner_column));
+      !prepared) {
+    return prepared;
+  }
+  for (auto const& grant : grants) {
+    sqlite3_reset(insert.get());
+    if (auto bound = bind_text(connection, insert.get(), 1, owner, "bind grant owner"); !bound) {
+      return bound;
+    }
+    if (auto bound = bind_text(connection, insert.get(), 2, grant.capability_, "bind grant capability"); !bound) {
+      return bound;
+    }
+    if (auto bound = bind_text(connection, insert.get(), 3, grant.limits_json_, "bind grant limits"); !bound) {
+      return bound;
+    }
+    if (sqlite3_step(insert.get()) != SQLITE_DONE) {
+      return std::unexpected(constraint_error(connection, std::format("insert grant of {}", grant.capability_)));
+    }
+  }
+  return {};
+}
+
+auto read_grants(sqlite3* connection, std::string_view table, std::string_view owner_column, std::string_view owner)
+    -> std::expected<std::vector<capability_grant>, error> {
+  statement query;
+  if (auto prepared =
+          query.prepare(connection, std::format("SELECT capability, limits_json FROM {} WHERE {} = ?1 ORDER BY capability", table,
+                                                owner_column));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, owner, "bind grant owner"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  std::vector<capability_grant> grants;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      return grants;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read grants"));
+    }
+    auto capability = required_text(query.get(), 0, "grant capability");
+    auto limits     = required_text(query.get(), 1, "grant limits_json");
+    if (!capability || !limits) {
+      return std::unexpected(error(error_code::sqlite, "a grant row is malformed"));
+    }
+    grants.push_back(capability_grant{.capability_ = std::move(*capability), .limits_json_ = std::move(*limits)});
+  }
+}
+
 auto read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<workflow_bundle, error> {
   auto id             = required_text(row, 0, "workflow_bundles.id");
   auto name           = required_text(row, 1, "workflow_bundles.bundle_name");
@@ -1921,6 +2098,10 @@ auto read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<wo
   if (!parsed_principals) {
     return std::unexpected(std::move(parsed_principals.error()));
   }
+  auto grants = read_grants(connection, "workflow_bundle_grants", "bundle_id", *id);
+  if (!grants) {
+    return std::unexpected(std::move(grants.error()));
+  }
   return workflow_bundle{
       .id_ = std::move(*id),
       .identity_ =
@@ -1930,6 +2111,7 @@ auto read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<wo
               .input_contract_json_   = std::move(*contract),
               .input_contract_sha256_ = std::move(*digest),
               .authorized_principals_ = std::move(*parsed_principals),
+              .grants_                = std::move(*grants),
           },
       .qualified_name_ = std::move(*qualified_name),
       .definition_id_  = std::move(*definition_id),
@@ -1962,6 +2144,10 @@ WHERE id = ?1
   if (!record) {
     return std::unexpected(std::move(record.error()));
   }
+  sqlite3_reset(query.get());
+  if (auto modules = load_definition_modules(connection, *record); !modules) {
+    return std::unexpected(std::move(modules.error()));
+  }
   return std::optional<workflow_definition>{std::move(*record)};
 }
 
@@ -1993,6 +2179,10 @@ WHERE name = ?1 AND version = ?2
   auto record = read_definition_row(query.get());
   if (!record) {
     return std::unexpected(std::move(record.error()));
+  }
+  sqlite3_reset(query.get());
+  if (auto modules = load_definition_modules(connection, *record); !modules) {
+    return std::unexpected(std::move(modules.error()));
   }
   return std::optional<workflow_definition>{std::move(*record)};
 }
@@ -2035,7 +2225,7 @@ INSERT INTO workflow_definitions (
       sqlite3_step(insert.get()) != SQLITE_DONE) {
     return std::unexpected(constraint_error(connection, "insert bundle workflow definition"));
   }
-  return {};
+  return insert_definition_modules(connection, definition);
 }
 
 /** Resolve one installed bundle by its `name`/`version` selector on an already-open connection. */

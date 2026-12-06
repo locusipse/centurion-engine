@@ -237,6 +237,239 @@ auto resolve_budget(run_budget const& profile, run_budget const& invocation) -> 
 // ---------------------------------------------------------------------------
 // manifests and installation
 
+// ---------------------------------------------------------------------------
+// grants (ADR-0030)
+
+namespace {
+
+auto parse_grants_value(json::value const& element) -> std::expected<std::vector<store::capability_grant>, error> {
+  auto list = element.get_array();
+  if (!list) {
+    return invalid("grants must be an array of {\"capability\": name, \"limits\": {…}}");
+  }
+  std::vector<store::capability_grant> grants;
+  for (auto const entry : *list) {
+    auto members = entry.get_object();
+    if (!members) {
+      return invalid("each grant must be an object with a capability and optional limits");
+    }
+    auto grant = store::capability_grant{};
+    for (auto const [key, value] : *members) {
+      if (key == "capability") {
+        auto name = value.get<std::string>();
+        if (!name || !capability::valid_name(*name)) {
+          return invalid("a grant's capability is 1 to 64 characters of a-z, 0-9, '_' and '.'");
+        }
+        grant.capability_ = std::move(*name);
+      } else if (key == "limits") {
+        if (value.type() != json::value_type::object) {
+          return invalid("a grant's limits must be a JSON object");
+        }
+        auto limits = json::minify(value);
+        if (!limits) {
+          return invalid(std::format("a grant's limits can't be canonicalized: {}", limits.error().message()));
+        }
+        grant.limits_json_ = std::move(*limits);
+      } else {
+        return invalid(std::format("unknown grant key '{}'", key));
+      }
+    }
+    if (grant.capability_.empty()) {
+      return invalid("each grant must name its capability");
+    }
+    grants.push_back(std::move(grant));
+  }
+  std::ranges::sort(grants, {}, &store::capability_grant::capability_);
+  if (auto const twice = std::ranges::adjacent_find(grants, {}, &store::capability_grant::capability_); twice != grants.end()) {
+    return invalid(std::format("capability {} is granted twice", twice->capability_));
+  }
+  return grants;
+}
+
+} // namespace
+
+auto resolve_effects(run_effects const& effects, run_budget const& budget) -> std::expected<store::effect_settings, error> {
+  if ((effects.retention_ && effects.retention_->count() <= 0) ||
+      (effects.park_timeout_ && effects.park_timeout_->count() <= 0)) {
+    return invalid("an effect retention or park timeout must be positive");
+  }
+  if (budget.effect_log_bytes_ &&
+      *budget.effect_log_bytes_ > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+    return invalid("the effect log ceiling is too large");
+  }
+  return store::effect_settings{
+      .capture_      = effects.capture_.value_or(store::effect_capture::full),
+      .retention_    = effects.retention_,
+      .byte_ceiling_ = budget.effect_log_bytes_.value_or(store::default_effect_log_bytes),
+      .unclear_      = effects.unclear_.value_or(store::unclear_call::park),
+      .park_timeout_ = effects.park_timeout_,
+  };
+}
+
+auto parse_effects_json(std::string_view text) -> std::expected<run_effects, error> {
+  auto document = json::document::parse(text);
+  if (!document) {
+    return invalid("effects is a JSON object");
+  }
+  auto members = document->root().get_object();
+  if (!members) {
+    return invalid("effects is a JSON object");
+  }
+  auto effects     = run_effects{};
+  auto positive_ms = [](json::value const& value, std::string_view key) -> std::expected<std::chrono::milliseconds, error> {
+    auto number = value.get<std::uint64_t>();
+    if (!number || *number == 0 || *number > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+      return invalid(std::format("effects.{} is a positive integer of milliseconds", key));
+    }
+    return std::chrono::milliseconds{static_cast<std::int64_t>(*number)};
+  };
+  for (auto const& member : *members) {
+    if (member.key_ == "capture") {
+      auto text_value = member.value_.get<std::string>();
+      auto capture    = text_value ? store::parse_effect_capture(*text_value) : std::nullopt;
+      if (!capture) {
+        return invalid("effects.capture is \"full\" or \"metadata\"");
+      }
+      effects.capture_ = capture;
+    } else if (member.key_ == "unclear") {
+      auto text_value = member.value_.get<std::string>();
+      auto unclear    = text_value ? store::parse_unclear_call(*text_value) : std::nullopt;
+      if (!unclear) {
+        return invalid("effects.unclear is \"park\" or \"fail\"");
+      }
+      effects.unclear_ = unclear;
+    } else if (member.key_ == "retention_ms") {
+      auto period = positive_ms(member.value_, "retention_ms");
+      if (!period) {
+        return std::unexpected(std::move(period.error()));
+      }
+      effects.retention_ = *period;
+    } else if (member.key_ == "park_timeout_ms") {
+      auto period = positive_ms(member.value_, "park_timeout_ms");
+      if (!period) {
+        return std::unexpected(std::move(period.error()));
+      }
+      effects.park_timeout_ = *period;
+    } else {
+      return invalid(std::format("effects has no key {}", member.key_));
+    }
+  }
+  return effects;
+}
+
+auto effects_json(std::span<const store::capability_call> calls) -> std::string {
+  auto out = json::writer{};
+  out.begin_array();
+  auto embed = [&out](std::string_view key, std::optional<std::string> const& text) {
+    if (!text) {
+      return;
+    }
+    auto document = json::document::parse(*text);
+    if (document) {
+      out.key(key).value(document->root());
+    }
+  };
+  for (auto const& call : calls) {
+    out.begin_object()
+        .key("id")
+        .value(call.id_)
+        .key("activity_id")
+        .value(std::string_view{call.activity_id_})
+        .key("attempt_id")
+        .value(std::string_view{call.attempt_id_})
+        .key("position")
+        .value(call.position_)
+        .key("capability")
+        .value(std::string_view{call.capability_})
+        .key("capability_version")
+        .value(static_cast<std::uint64_t>(call.capability_version_))
+        .key("implementation")
+        .value(std::string_view{call.implementation_})
+        .key("rule")
+        .value(store::to_string(call.rule_))
+        .key("state")
+        .value(store::to_string(call.state_))
+        .key("capture")
+        .value(store::to_string(call.capture_))
+        .key("input_digest")
+        .value(std::string_view{call.input_digest_})
+        .key("started_at_ms")
+        .value(call.started_at_.time_since_epoch().count());
+    if (call.finished_at_) {
+      out.key("finished_at_ms").value(call.finished_at_->time_since_epoch().count());
+    }
+    if (call.reuses_) {
+      out.key("reuses").value(*call.reuses_);
+    }
+    embed("input", call.input_json_);
+    embed("output", call.output_json_);
+    embed("failure", call.failure_json_);
+    out.end_object();
+  }
+  out.end_array();
+  return out.finish().value_or("[]");
+}
+
+namespace {
+
+// What a start's request digest adds for its effect settings: nothing for the defaults, so older keys keep matching.
+auto effects_digest_line(store::effect_settings const& settings) -> std::string {
+  if (settings == store::effect_settings{}) {
+    return {};
+  }
+  return std::format("\neffects {} {} {} {} {}", store::to_string(settings.capture_),
+                     settings.retention_ ? settings.retention_->count() : 0, settings.byte_ceiling_,
+                     store::to_string(settings.unclear_), settings.park_timeout_ ? settings.park_timeout_->count() : 0);
+}
+
+} // namespace
+
+auto parse_grants_json(std::string_view text) -> std::expected<std::vector<store::capability_grant>, error> {
+  auto document = json::document::parse(text);
+  if (!document) {
+    return invalid(std::format("grants are not JSON: {}", document.error().message()));
+  }
+  return parse_grants_value(document->root());
+}
+
+namespace {
+
+// Grants built in code, checked and put in the canonical form a manifest's are parsed into.
+auto normalized_grants(std::vector<store::capability_grant> grants)
+    -> std::expected<std::vector<store::capability_grant>, error> {
+  for (auto& grant : grants) {
+    if (!capability::valid_name(grant.capability_)) {
+      return invalid(std::format("'{}' can't name a capability: 1 to 64 characters of a-z, 0-9, '_' and '.'", grant.capability_));
+    }
+    auto limits = json::document::parse(grant.limits_json_);
+    if (!limits || limits->root().type() != json::value_type::object) {
+      return invalid(std::format("the grant of {} has limits that aren't a JSON object", grant.capability_));
+    }
+    auto compact = json::minify(limits->root());
+    if (!compact) {
+      return invalid(std::format("the grant of {} has limits that can't be canonicalized", grant.capability_));
+    }
+    grant.limits_json_ = std::move(*compact);
+  }
+  std::ranges::sort(grants, {}, &store::capability_grant::capability_);
+  if (auto const twice = std::ranges::adjacent_find(grants, {}, &store::capability_grant::capability_); twice != grants.end()) {
+    return invalid(std::format("capability {} is granted twice", twice->capability_));
+  }
+  return grants;
+}
+
+// The grants as one line for a request digest: empty without grants, so a start without them keeps the digest it
+// always had.
+auto grants_digest_line(std::span<const store::capability_grant> grants) -> std::string {
+  auto line = std::string{};
+  for (auto const& grant : grants) {
+    line += std::format("{}={};", grant.capability_, grant.limits_json_);
+  }
+  return line;
+}
+
+} // namespace
+
 auto parse_bundle_manifest(std::string_view text) -> std::expected<bundle_manifest, error> {
   auto document = json::document::parse(text);
   if (!document) {
@@ -319,6 +552,12 @@ auto parse_bundle_manifest(std::string_view text) -> std::expected<bundle_manife
         }
         manifest.authorized_principals_.push_back(std::move(*value));
       }
+    } else if (key == "grants") {
+      auto grants = parse_grants_value(element);
+      if (!grants) {
+        return std::unexpected(std::move(grants.error()));
+      }
+      manifest.grants_ = std::move(*grants);
     } else {
       return invalid(std::format("unknown manifest key '{}'", key));
     }
@@ -346,6 +585,101 @@ auto parse_bundle_manifest(std::string_view text) -> std::expected<bundle_manife
   return manifest;
 }
 
+// ---------------------------------------------------------------------------
+// Lua modules (ADR-0029)
+
+auto loads_modules(std::string_view engine_version) -> bool {
+  constexpr auto prefix = std::string_view{"lua-5.5-v"};
+  if (!engine_version.starts_with(prefix)) {
+    return false;
+  }
+  auto const    digits      = engine_version.substr(prefix.size());
+  std::uint64_t number      = 0;
+  auto const [end, failure] = std::from_chars(digits.data(), digits.data() + digits.size(), number);
+  return failure == std::errc{} && end == digits.data() + digits.size() && number >= 10U;
+}
+
+auto valid_module_name(std::string_view name) -> bool {
+  return !name.empty() && name.size() <= 128U && std::ranges::all_of(name, [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.';
+  });
+}
+
+auto read_lua_modules(std::filesystem::path const& directory, std::optional<std::filesystem::path> entry)
+    -> std::expected<std::vector<store::definition_module>, error> {
+  std::error_code failure;
+  if (!std::filesystem::is_directory(directory, failure)) {
+    return std::unexpected(error(error_code::not_found, std::format("{} is not a directory", directory.string())));
+  }
+  auto const root     = std::filesystem::weakly_canonical(directory, failure);
+  auto const excluded = entry ? std::optional{std::filesystem::weakly_canonical(*entry, failure)} : std::nullopt;
+  std::vector<store::definition_module> modules;
+  auto                                  walk = std::filesystem::recursive_directory_iterator(root, failure);
+  for (; !failure && walk != std::filesystem::recursive_directory_iterator(); walk.increment(failure)) {
+    auto const& file = *walk;
+    if (!file.is_regular_file(failure) || file.path().extension() != ".lua") {
+      continue;
+    }
+    auto const path = std::filesystem::weakly_canonical(file.path(), failure);
+    if (excluded && path == *excluded) {
+      continue;
+    }
+    if (!stays_within(root, path)) {
+      return invalid(std::format("module file '{}' resolves outside {}", file.path().string(), directory.string()));
+    }
+    // `lib/batch.lua` is `lib.batch`.
+    auto relative = path.lexically_relative(root);
+    relative.replace_extension();
+    std::string name;
+    for (auto const& part : relative) {
+      name += name.empty() ? part.string() : "." + part.string();
+    }
+    if (!valid_module_name(name)) {
+      return invalid(std::format("'{}' can't be a module: a module name is 1 to 128 characters of a-z, 0-9, '_' and '.'",
+                                 path.lexically_relative(root).string()));
+    }
+    auto source = read_file(path);
+    if (!source) {
+      return std::unexpected(std::move(source.error()));
+    }
+    if (source->empty()) {
+      return invalid(std::format("module '{}' is empty", name));
+    }
+    auto digest = crypto::sha256_hex(*source);
+    modules.push_back(
+        store::definition_module{.name_ = std::move(name), .source_sha256_ = std::move(digest), .source_ = std::move(*source)});
+  }
+  if (failure) {
+    return std::unexpected(
+        error(error_code::not_found, std::format("cannot read {}: {}", directory.string(), failure.message())));
+  }
+  std::ranges::sort(modules, {}, &store::definition_module::name_);
+  if (auto const twice = std::ranges::adjacent_find(modules, {}, &store::definition_module::name_); twice != modules.end()) {
+    return invalid(std::format("two files are both module '{}'", twice->name_));
+  }
+  return modules;
+}
+
+auto with_host_modules(std::vector<store::definition_module> own, std::span<const lua_module> host)
+    -> std::expected<std::vector<store::definition_module>, error> {
+  for (auto const& module : host) {
+    if (std::ranges::contains(own, module.name_, &store::definition_module::name_)) {
+      return invalid(
+          std::format("module '{}' is both the workflow's own and a host module; a name means one thing", module.name_));
+    }
+    own.push_back(store::definition_module{
+        .name_ = module.name_, .source_sha256_ = crypto::sha256_hex(module.source_), .source_ = module.source_});
+  }
+  std::ranges::sort(own, {}, &store::definition_module::name_);
+  for (auto const& module : own) {
+    if (!valid_module_name(module.name_) || module.source_.empty() ||
+        module.source_sha256_ != crypto::sha256_hex(module.source_)) {
+      return invalid(std::format("module '{}' needs a valid name, a source and its digest", module.name_));
+    }
+  }
+  return own;
+}
+
 auto read_bundle(std::filesystem::path const& directory) -> std::expected<bundle_manifest, error> {
   auto text = read_file(directory / manifest_file);
   if (!text) {
@@ -366,12 +700,21 @@ auto read_bundle(std::filesystem::path const& directory) -> std::expected<bundle
   manifest->source_                = std::move(*source);
   manifest->source_sha256_         = crypto::sha256_hex(manifest->source_);
   manifest->input_contract_sha256_ = crypto::sha256_hex(manifest->input_contract_json_);
+  // ADR-0029: on `lua-5.5-v10` and later, every other `.lua` file is a module. Older bundles are read as before, so a
+  // bundle that already carries other Lua files keeps meaning what it meant.
+  if (loads_modules(manifest->engine_version_)) {
+    auto modules = read_lua_modules(directory, entry);
+    if (!modules) {
+      return std::unexpected(std::move(modules.error()));
+    }
+    manifest->modules_ = std::move(*modules);
+  }
   return manifest;
 }
 
 auto install_bundles(store::bundle_repository& bundles, std::filesystem::path const& directory,
-                     const std::function<std::string()>& identifiers, store::timestamp installed_at)
-    -> std::expected<std::vector<installed_bundle_report>, error> {
+                     const std::function<std::string()>& identifiers, store::timestamp installed_at,
+                     std::span<const lua_module> host_modules) -> std::expected<std::vector<installed_bundle_report>, error> {
   std::error_code failure;
   if (!std::filesystem::is_directory(directory, failure)) {
     return std::unexpected(error(error_code::not_found, std::format("{} is not a directory", directory.string())));
@@ -403,13 +746,21 @@ auto install_bundles(store::bundle_repository& bundles, std::filesystem::path co
     if (!manifest) {
       return named(manifest.error());
     }
+    if (loads_modules(manifest->engine_version_)) {
+      auto modules = with_host_modules(std::move(manifest->modules_), host_modules);
+      if (!modules) {
+        return named(modules.error());
+      }
+      manifest->modules_ = std::move(*modules);
+    }
     auto installed = bundles.install(store::install_workflow_bundle_request{
         .id_           = identifiers(),
         .identity_     = store::workflow_bundle_identity{.name_                  = manifest->name_,
                                                          .version_               = manifest->version_,
                                                          .input_contract_json_   = manifest->input_contract_json_,
                                                          .input_contract_sha256_ = manifest->input_contract_sha256_,
-                                                         .authorized_principals_ = manifest->authorized_principals_},
+                                                         .authorized_principals_ = manifest->authorized_principals_,
+                                                         .grants_                = manifest->grants_},
         .definition_   = store::workflow_definition{.id_                    = identifiers(),
                                                     .name_                  = manifest->name_,
                                                     .version_               = manifest->version_,
@@ -421,7 +772,8 @@ auto install_bundles(store::bundle_repository& bundles, std::filesystem::path co
                                                     .default_policy_json_   = "{}",
                                                     .origin_                = store::workflow_origin::file,
                                                     .created_by_session_id_ = std::nullopt,
-                                                    .created_at_            = installed_at},
+                                                    .created_at_            = installed_at,
+                                                    .modules_               = manifest->modules_},
         .installed_at_ = installed_at,
     });
     if (!installed) {
@@ -501,10 +853,14 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
     return invalid("a bundle start needs a bundle name, a principal and a request key");
   }
   auto const canonical_input = canonical(request.input_json_);
+  auto const effects = resolve_effects(request.effects_, request.budget_.effect_log_bytes_ ? request.budget_ : host.budget());
+  if (!effects) {
+    return std::unexpected(effects.error());
+  }
   // The digest covers the whole request, so reusing the key for a different start conflicts.
-  auto const digest = crypto::sha256_hex(std::format("bundle.start\n{}\n{}\n{}\n{}", request.name_,
-                                                     request.version_ ? std::to_string(*request.version_) : "published",
-                                                     canonical_input.value_or(request.input_json_), request.auto_resume_));
+  auto const digest = crypto::sha256_hex(std::format(
+      "bundle.start\n{}\n{}\n{}\n{}{}", request.name_, request.version_ ? std::to_string(*request.version_) : "published",
+      canonical_input.value_or(request.input_json_), request.auto_resume_, effects_digest_line(*effects)));
   auto const identity =
       store::request_identity{.scope_ = request.principal_, .key_ = request.request_key_, .operation_digest_ = digest};
   auto const refuse = [&](std::string_view code, std::string message) -> std::expected<store::workflow_run, error> {
@@ -569,6 +925,11 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
     return refuse("resource_exhausted", "input exceeds the admitted input byte ceiling");
   }
 
+  // ADR-0030: a start through the bundle requests exactly the bundle's grants, subject to the host's policy.
+  if (auto admitted_grants = host.admit_grants(request.principal_, bundle.identity_.grants_); !admitted_grants) {
+    return std::unexpected(std::move(admitted_grants.error()));
+  }
+
   auto const run_id  = host.new_identifier();
   auto       created = host.workflows().create_run(
       store::new_workflow_run{.id_                    = run_id,
@@ -585,7 +946,9 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
                               .event_id_              = host.new_identifier(),
                               .correlation_id_        = run_id,
                               .started_payload_json_  = {},
-                              .created_at_            = utc_now()},
+                              .created_at_            = utc_now(),
+                              .grants_                = bundle.identity_.grants_,
+                              .effects_               = *effects},
       identity,
       [&canonical_input](store::workflow_definition const& definition) -> std::expected<std::string, store::error> {
         return started_payload(definition, *canonical_input);
@@ -605,12 +968,51 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
   if (!canonical_input) {
     return invalid(canonical_input.error());
   }
+  auto const effects = resolve_effects(request.effects_, request.budget_.effect_log_bytes_ ? request.budget_ : host.budget());
+  if (!effects) {
+    return std::unexpected(effects.error());
+  }
   auto const engine_version = request.engine_version_.empty() ? host.default_engine_version() : request.engine_version_;
   if (!host.evaluators().find(engine_version)) {
     return invalid(std::format("this runtime serves no engine version {}", engine_version));
   }
   auto const source_sha256 = crypto::sha256_hex(request.source_);
   auto const name          = std::format("script:{}", request.name_);
+  auto       grants        = normalized_grants(request.grants_);
+  if (!grants) {
+    return std::unexpected(std::move(grants.error()));
+  }
+  if (auto admitted_grants = host.admit_grants(request.principal_, *grants); !admitted_grants) {
+    return std::unexpected(std::move(admitted_grants.error()));
+  }
+  auto const grants_line = grants_digest_line(*grants);
+
+  // ADR-0029: modules load from `lua-5.5-v10`, with the host's added to the script's own.
+  auto modules = std::vector<store::definition_module>{};
+  if (loads_modules(engine_version)) {
+    auto merged = with_host_modules(request.modules_, host.lua_modules());
+    if (!merged) {
+      return std::unexpected(std::move(merged.error()));
+    }
+    modules = std::move(*merged);
+  } else if (!request.modules_.empty()) {
+    return invalid(std::format("modules need lua-5.5-v10 or later, not {}", engine_version));
+  }
+  // The module map's names and digests, as one digest; empty without modules, so a start without them keeps the
+  // request digest it always had.
+  auto modules_digest = std::string{};
+  if (!modules.empty()) {
+    auto listing = std::string{};
+    for (auto const& module : modules) {
+      listing += std::format("{}\n{}\n", module.name_, module.source_sha256_);
+    }
+    modules_digest = crypto::sha256_hex(listing);
+  }
+  auto const same_modules = [&modules](store::workflow_definition const& stored) {
+    return std::ranges::equal(stored.modules_, modules, [](auto const& one, auto const& other) {
+      return one.name_ == other.name_ && one.source_sha256_ == other.source_sha256_;
+    });
+  };
 
   auto admitted = resolve_budget(host.budget(), request.budget_);
   if (!admitted) {
@@ -642,7 +1044,11 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
       }
       next_version = std::max(next_version, summary.version_ + 1);
       if (summary.source_sha256_ == source_sha256 && summary.engine_version_ == engine_version) {
-        definition_id = summary.id_;
+        if (modules.empty()) {
+          definition_id = summary.id_;
+        } else if (auto stored = host.workflows().definition(summary.id_); stored && *stored && same_modules(**stored)) {
+          definition_id = summary.id_;
+        }
       }
     }
     if (page->size() < 101) {
@@ -664,7 +1070,8 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
                                                                                   .default_policy_json_ = "{}",
                                                                                   .origin_ = store::workflow_origin::generated,
                                                                                   .created_by_session_id_ = std::nullopt,
-                                                                                  .created_at_            = now});
+                                                                                  .created_at_            = now,
+                                                                                  .modules_               = modules});
     if (!inserted) {
       return std::unexpected(from_store(inserted.error()));
     }
@@ -675,6 +1082,19 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
     return std::unexpected(error(error_code::store, "the script's definition cannot be read back"));
   }
 
+  // With a key, the start goes through the request ledger: a retry of the same start returns the first run, and the
+  // key reused for another start is a conflict. The digest covers what the start decides, as a bundle start's does.
+  auto identity = std::optional<store::request_identity>{};
+  if (!request.request_key_.empty()) {
+    identity = store::request_identity{
+        .scope_            = request.principal_,
+        .key_              = request.request_key_,
+        .operation_digest_ = crypto::sha256_hex(std::format("run.start\n{}\n{}\n{}\n{}\n{}{}{}", request.name_, source_sha256,
+                                                            engine_version, *canonical_input, request.auto_resume_,
+                                                            modules_digest.empty() ? std::string{} : "\n" + modules_digest,
+                                                            grants_line.empty() ? std::string{} : "\ngrants " + grants_line) +
+                                                effects_digest_line(*effects))};
+  }
   auto const run_id  = host.new_identifier();
   auto       created = host.workflows().create_run(
       store::new_workflow_run{.id_                    = run_id,
@@ -691,9 +1111,19 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
                               .event_id_              = host.new_identifier(),
                               .correlation_id_        = run_id,
                               .started_payload_json_  = started_payload(**definition, *canonical_input),
-                              .created_at_            = now});
+                              .created_at_            = now,
+                              .grants_                = std::move(*grants),
+                              .effects_               = *effects},
+      identity);
   if (!created) {
     return std::unexpected(from_store(created.error()));
+  }
+  if (created->id_ != run_id) {
+    // A replay: the first start added the owner.
+    if (auto committed = transaction.commit("commit script run replay"); !committed) {
+      return std::unexpected(from_store(committed.error()));
+    }
+    return std::move(*created);
   }
   if (auto owned = host.controls().add_owner(store::new_run_owner{.run_id_       = run_id,
                                                                   .principal_    = request.principal_,
@@ -709,12 +1139,21 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
   return std::move(*created);
 }
 
-auto check_script(runtime& host, std::string_view source, std::string_view engine_version, std::string_view input_json)
-    -> std::expected<workflow::evaluation_result, error> {
+auto check_script(runtime& host, std::string_view source, std::string_view engine_version, std::string_view input_json,
+                  std::vector<store::definition_module> modules) -> std::expected<workflow::evaluation_result, error> {
   auto const version      = engine_version.empty() ? host.default_engine_version() : std::string{engine_version};
   auto const registration = host.evaluators().find(version);
   if (!registration) {
     return invalid(std::format("this runtime serves no engine version {}", version));
+  }
+  if (loads_modules(version)) {
+    auto merged = with_host_modules(std::move(modules), host.lua_modules());
+    if (!merged) {
+      return std::unexpected(std::move(merged.error()));
+    }
+    modules = std::move(*merged);
+  } else if (!modules.empty()) {
+    return invalid(std::format("modules need lua-5.5-v10 or later, not {}", version));
   }
   auto const now     = utc_now();
   auto const context = workflow::evaluation_context{
@@ -729,7 +1168,8 @@ auto check_script(runtime& host, std::string_view source, std::string_view engin
                                                 .default_policy_json_   = "{}",
                                                 .origin_                = store::workflow_origin::generated,
                                                 .created_by_session_id_ = std::nullopt,
-                                                .created_at_            = now},
+                                                .created_at_            = now,
+                                                .modules_               = std::move(modules)},
       .run_        = store::workflow_run{.id_                      = "00000000-0000-7000-8000-000000000001",
                                          .definition_id_           = "00000000-0000-7000-8000-000000000000",
                                          .parent_run_id_           = std::nullopt,

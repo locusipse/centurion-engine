@@ -1,0 +1,403 @@
+# The daemon protocol
+
+The contract between the engine daemon and its callers
+([ADR-0014](adr/0014-shared-engine-daemon.md)). Callers in any language
+implement it from this page. The golden frames in
+[`src/libs/wire/testdata/golden/`](../src/libs/wire/testdata/golden/) pin the
+encoding, and a client should check itself against them.
+
+**Status, 2026-12-05.** The framing, handshake and envelope are built in
+`centurion.engine.wire`. `centurion-workflow serve`
+(`centurion.engine.transport`) serves every operation below: reads, follows,
+and the mutations of rollout phase 2 (starts, run control and answers).
+`centurion.engine.client` is the C++ client, and the shared-daemon example
+follows runs with it. `centurion-workflow` starts runs through a daemon when
+one serves the database (client mode, [CLI](cli.md#client-mode)). With
+`serve --remote-contracts`, the daemon also serves the remote-worker
+operations of phase 3 ([below](#remote-workers)), and `client::worker` is
+the C++ worker; the remote-worker example runs one. The swift-caller example
+is a Swift client and worker written from this page, checked against the
+golden frames.
+
+## Connecting
+
+The daemon listens on a Unix domain socket, `<database>.sock` by default. The
+socket is owner-only: a peer whose uid isn't the daemon's is closed before a
+byte is read.
+
+## Frames
+
+Each frame is a 4-byte unsigned big-endian length, then that many bytes of
+one UTF-8 JSON object.
+
+- A frame is at most 8 MiB by default. The daemon announces its limit in
+  `welcome`, and it can be configured up to 64 MiB.
+- An oversized or unparsable frame ends the connection. The daemon sends a
+  final `error` frame of code `protocol` first.
+
+## Handshake
+
+The first client frame must be `hello`:
+
+```json
+{"type":"hello","protocols":[1],"client":"mediavault/3.2","scope":"app"}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `protocols` | yes | the versions the client speaks |
+| `client` | no | the client's name and version, for logs |
+| `scope` | no, default `default` | 1 to 64 of `a-z`, `0-9`, `.`, `_` and `-` |
+
+The daemon answers with the highest version both speak:
+
+```json
+{"type":"welcome","protocol":1,"engine":"0.1.0","principal":"app","ops":["bundle.list","run.start_bundle","run.start_script","run.get","run.list","run.follow","run.pause","run.resume","run.cancel","interaction.list","interaction.answer","activity.pending"],"limits":{"max_frame_bytes":8388608,"max_in_flight":64}}
+```
+
+Or, when no version is shared, it sends this and closes:
+
+```json
+{"type":"error","code":"unsupported_protocol","message":"no common protocol version","details":{},"supported":[1]}
+```
+
+Any other first frame closes the connection.
+
+**The principal** is the scope in `hello`, for a peer with the daemon's own
+uid, the only uid it admits
+([ADR-0027](adr/0027-own-uid-callers-are-principals-by-scope.md)). So scope
+`alice` is the same owner as `centurion-workflow --principal alice`, and
+`bundle.json` authorizes it by that name. It comes from the socket's peer
+credentials and `hello`, never from a request. A principal sees
+only the runs it owns. A run it doesn't own is `not_found`, the same answer
+as a run that doesn't exist.
+
+## Messages
+
+After the handshake, every frame has a `type`:
+
+| Type | From | Fields | Meaning |
+|---|---|---|---|
+| `request` | client | `id`, `op`, `args` | one operation; `id` is an unsigned integer the client chooses, unique among its open requests; `args` is an object, `{}` when omitted |
+| `response` | daemon | `id`, then `result` or `error` | the answer to a unary request |
+| `event` | daemon | `id`, `data` | one item of a stream opened by request `id` |
+| `end` | daemon | `id`, `reason`, `cursor` | a stream ended: `terminal`, `cancelled`, `lagging` or `shutdown`, with the cursor to resume from |
+| `cancel` | client | `id` | stop the stream or long poll opened by request `id` |
+| `error` | daemon | `code`, `message`, `details` | a connection error; the daemon closes after it |
+
+Requests are multiplexed. A connection may have up to `max_in_flight` open at
+once, and responses may come back in any order.
+
+An `error`, in a response or as a frame, is
+`{"code", "message", "details"}`. `details` is an object. The codes are:
+
+| Code | Meaning |
+|---|---|
+| `invalid` | the request is malformed: an unknown op, an unknown or missing arg, a bad value |
+| `not_found` | the thing named doesn't exist, or the principal may not see it |
+| `conflict` | a request key was reused for another request, or state changed underneath it |
+| `fenced` | a worker's lease is no longer current |
+| `resource_exhausted` | a limit was reached, such as too many requests in flight |
+| `unavailable` | the daemon can't serve now, such as while it is stopping |
+| `unsupported` | the operation exists in the protocol but not in this daemon |
+| `protocol` | the connection broke the protocol; it is closed |
+| `internal` | the daemon failed |
+| `unsupported_protocol` | no version in `hello` is one the daemon speaks |
+
+A client reads a code it doesn't know as `internal`.
+
+## Evolution
+
+- Within protocol 1, either side may add fields to the messages it sends. A
+  receiver ignores fields it doesn't know.
+- A request's `args` are closed: each operation refuses an unknown arg as
+  `invalid`, so a typo is never silently ignored.
+- A new operation is additive. A client discovers it from `ops` in
+  `welcome`.
+- Anything else is protocol 2, offered alongside 1 for at least one release.
+
+## Operations
+
+Each operation's args are closed: an arg not listed is `invalid`. Runs,
+events and activity groups are encoded as below.
+
+**A run:**
+
+```json
+{"id":"…","definition_id":"…","root_run_id":"…","parent_run_id":null,"status":"waiting_signal",
+ "last_event_sequence":4,"input":{},"result":null,"error":null,
+ "created_at":"2026-12-05T21:39:19.771Z","updated_at":"2026-12-05T21:39:19.902Z"}
+```
+
+`status` is one of `pending`, `runnable`, `running`, `waiting_activity`,
+`waiting_retry`, `waiting_user`, `waiting_children`, `waiting_timer`,
+`waiting_signal`, `paused`, `suspended`, `completed`, `failed`, `cancelled`
+and `nondeterministic`. `input`, `result` and `error` are JSON values.
+
+**An event:** `sequence`, `id`, `type` (such as `workflow.completed`),
+`command_key`, `activity_id`, `interaction_id`, `causation_event_id`,
+`correlation_id`, `payload` (a JSON value) and `created_at`.
+
+**An interaction:** `id`, `run_id`, `type` (`question`, `approval` or
+`choice`), `prompt`, `options` (a choice's array, else null), `requested_at`
+and `expires_at` (or null).
+
+**An activity group:** `type`, `effect`, `contract_id`, `served` (whether
+this daemon can run them now), `served_by` (`in_process`, `worker` for a
+remote contract while a worker asks for work, or null when nothing serves
+them), `activities`, `runs` and `oldest_created_at`.
+
+### `run.get`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `run_id` | yes | the run |
+
+Result: `{"run": <run>, "activities": [<group>…], "interactions":
+[<interaction>…]}`, the run, its pending activities and its pending
+interactions. A run the principal doesn't own is `not_found`.
+
+### `run.list`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `status` | no | `all` (the default), `live` (not ended), or one run status |
+| `after` | no | the `next` of the previous page |
+| `limit` | no, default 100 | 1 to 1,000 |
+
+Result: `{"runs": [<run>…], "next": <run id or null>}`, the principal's runs,
+newest first. `next` is set when the page is full. An `after` that isn't one
+of the principal's runs is `invalid`.
+
+### `run.follow`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `run_id` | yes | the run |
+| `after_sequence` | no, default 0 | the cursor: events after this sequence |
+| `until_settled` | no, default true | end the stream once the run is settled |
+
+A stream. The daemon sends each event after the cursor as an `event`, in
+sequence order, then each new event as it commits. A run the principal
+doesn't own is a `not_found` response, and no stream opens.
+
+The stream ends with an `end` whose `cursor` is the last sequence sent:
+
+| `reason` | When |
+|---|---|
+| `terminal` | with `until_settled`, the run is settled: ended, or waiting on something outside the engine (an answer, a resume) |
+| `cancelled` | the client sent `cancel` |
+| `lagging` | more than 1,024 events were queued for a client that isn't reading |
+| `shutdown` | the daemon is stopping |
+
+To resume, follow again with `after_sequence` set to the cursor. Nothing is
+lost.
+
+### `activity.pending`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `run_id` | no | only this run's activities |
+
+Result: `{"groups": [<group>…]}`, pending and retry-waiting activities
+grouped by type, effect and contract, unserved first. With `run_id`, a run
+the principal doesn't own is `not_found`. Without it, the groups count every
+run's activities, and name no run.
+
+### `run.effects`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `run_id` | yes | the run |
+| `activity_id` | no | only this activity's calls |
+
+Result: `{"calls": [<call>…]}`, the run's capability calls from its
+[effect log](cli.md#the-effect-log)
+([ADR-0032](adr/0032-the-effect-log.md)), oldest first. A run the principal
+doesn't own is `not_found`, as for `run.get`. A call has `id`,
+`activity_id`, `attempt_id`, `position`, `capability`,
+`capability_version`, `implementation`, `rule`, `state`, `capture`,
+`input_digest` and `started_at_ms`, and when present `finished_at_ms`,
+`reuses`, `input`, `output` and `failure`.
+
+### `bundle.list`
+
+No args. Result: `{"bundles": [{"name", "version", "published",
+"input_contract"}…]}`, the bundles the principal may start, by name and
+version. `published` marks the version a start without `version` selects.
+Retired versions aren't listed.
+
+### `interaction.list`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `run_id` | no | only this run's interactions |
+
+Result: `{"interactions": [<interaction>…]}`, the pending interactions of the
+runs the principal owns, oldest first. With `run_id`, a run the principal
+doesn't own is `not_found`.
+
+### Mutations
+
+Every mutation takes a `request_key`, 1 to 128 bytes, and goes through the
+engine's request ledger ([ADR-0002](adr/0002-engine-owned-request-idempotency.md)):
+a retry with the same principal, key and request returns the first outcome,
+and the same key with a different request is `conflict`. A refusal is
+recorded too, and a retry gets the same refusal.
+
+Mutations run on the daemon's scheduler thread, between passes, in the order
+they arrive, and a pass follows at once: a start is picked up without
+waiting for the fallback scan.
+
+### `run.start_bundle`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `bundle` | yes | the bundle's name |
+| `version` | no | a version; without it, the published one |
+| `input` | no, default `{}` | the input, a JSON object checked against the bundle's input contract |
+| `request_key` | yes | |
+| `budget` | no | the run's budget: any of `input_bytes`, `result_bytes`, `evidence_bytes`, `activity_concurrency`, `attempt_ceiling`, `run_deadline_ms` and `effect_log_bytes` |
+| `auto_resume` | no, default true | resume the run after a restart |
+| `effects` | no | what the run's [effect log](cli.md#the-effect-log) records: any of `capture` (`full` or `metadata`), `retention_ms`, `unclear` (`park` or `fail`) and `park_timeout_ms` |
+
+Result: `{"run": <run>}`. The run holds the bundle's grants. A bundle that doesn't exist, that the principal
+isn't authorized for, or that is retired is `not_found`. An input the
+contract refuses is `invalid`, and one over the input byte ceiling is
+`resource_exhausted`.
+
+### `run.start_script`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `name` | yes | the definition's name: the run's definition is `script:<name>` |
+| `source` | yes | the Lua source |
+| `engine_version` | no | the host surface, such as `lua-5.5-v9`; without it, the daemon's default |
+| `modules` | no | an object from module name to Lua source: the script's own modules, on `lua-5.5-v10` and later ([ADR-0029](adr/0029-lua-modules-frozen-with-the-run.md)); the daemon adds its host modules |
+| `grants` | no | the run's [capability grants](cli.md#capabilities-and-grants): an array of `{"capability": NAME, "limits": {…}}` ([ADR-0030](adr/0030-capabilities-and-grants-on-the-run.md)) |
+| `input`, `request_key`, `budget`, `auto_resume`, `effects` | | as for `run.start_bundle` |
+
+Result: `{"run": <run>}`. The principal owns the run. A script with the same
+name, source, engine version and modules reuses its definition. Grants the daemon's
+grant policy refuses are `invalid`, with the policy's reason.
+
+### `run.pause`, `run.resume`, `run.cancel`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `run_id` | yes | the run |
+| `request_key` | yes | |
+| `expected_sequence` | no | apply only if the run's `last_event_sequence` is still this |
+| `reason` | no | recorded with the control |
+
+Result: `{"run": <run>, "replayed": <bool>, "achieved": <bool>}`, the run as
+the control left it. `achieved` is true when the run was already where the
+control would take it. A run the principal doesn't own is `not_found`. A run
+that has moved past `expected_sequence` is `conflict`, with
+`{"sequence": <current>}` in `details`. Without `expected_sequence`, the
+control applies to the run as the daemon reads it just before.
+
+### `interaction.answer`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `interaction_id` | yes | the interaction |
+| `answer` | yes | the answer, a JSON value: `"approve"` or `"reject"` for an approval, one of the options for a choice, a string for a question |
+| `request_key` | yes | |
+
+Result: `{"id", "run_id", "outcome", "replayed", "released"}`. `outcome` is
+`answered`, or `achieved` when the same answer was already given. `released`
+is true when the answer made the run runnable. An interaction of a run the
+principal doesn't own is refused.
+
+### Remote workers
+
+A worker in another process serves activity contracts over the socket
+([ADR-0014](adr/0014-shared-engine-daemon.md#remote-activity-workers),
+[ADR-0028](adr/0028-remote-workers-through-proxy-handlers.md)). The daemon
+accepts the contracts named in its `--remote-contracts` file
+([CLI](cli.md#commands)); without one, these operations are `unsupported` and
+`welcome` doesn't list them. Each contract is a proxy inside the daemon: the
+daemon claims, budgets, retries, times out and settles the attempt as it does
+an in-process one, and the worker only runs it.
+
+A contract is served only while a worker has asked for work. With no worker
+waiting, its activities stay pending and their group says `served: false`.
+
+**A fence** names the attempt a worker holds: `activity_id`, `attempt_id` and
+`lease_generation`, as the claim gave them. A call with a fence the worker
+doesn't hold (settled, stopped, lost, or another worker's) is `fenced`, and
+the worker drops the attempt.
+
+#### `worker.register`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `worker` | yes | a name for logs |
+| `contracts` | yes | the contracts it serves, `namespace.name@version`, each one the daemon accepts |
+
+Once per connection, before the other worker operations. Result:
+`{"contracts", "lease_ms"}`. `lease_ms` is how long the worker may go without
+a heartbeat before it loses an attempt.
+
+#### `activity.claim`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `max` | no | the most attempts to take, 1 to 64, default 1 |
+| `wait_ms` | no | how long to wait for work, at most 30000, default 0 |
+
+A long poll: it answers as soon as it has an attempt, or empty when `wait_ms`
+passes. While it waits, the daemon claims up to `max` activities of the
+worker's contracts for it. Result: `{"attempts": [...]}`, each attempt with
+its fence, `lease_expires_at` (the deadline for the first heartbeat),
+`contract`, `run_id`, `attempt` (1 for the first), `input` (a JSON value) and
+`evidence`: what earlier attempts of the activity published, each
+`{"attempt_id", "kind", "operation_key", "content", "terminal"}`, oldest
+first. A worker resuming an effect reads it to decide what is already done.
+
+#### `activity.heartbeat`
+
+Args: the fence's three members. Result: `{"stop": false}`, or
+`{"stop": true, "reason": "control"}` when a pause or cancel stopped the
+attempt; the worker stops, and anything it sends for the attempt after that
+is `fenced`. A worker heartbeats within every `lease_ms`.
+
+#### `activity.evidence`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `fence` | yes | the attempt |
+| `kind` | yes | `intent`, `checkpoint` or `evidence` |
+| `operation_key` | yes | the record's key, unique within the attempt |
+| `content` | yes | a JSON value, with nothing secret in it |
+| `terminal` | no | for `evidence`: whether it proves the effect's final outcome |
+
+Publishes a durable record for the attempt
+([ADR-0019](adr/0019-intent-gates-dispatch.md)) and answers once it has
+committed, `{"repeated"}`. An intent comes first: it is what lets recovery
+know that an effect never started. An attempt admits one operation, so a
+second intent under another key, or a key republished with other content, is
+`conflict`.
+
+#### `activity.complete` and `activity.fail`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `fence` | yes | the attempt |
+| `result` | `complete` | the result, a JSON value matching the contract |
+| `error_class` | `fail` | a short class, such as `not_found` |
+| `message` | `fail` | for people |
+| `retryable` | no | `fail`: whether the call's retry policy may retry it, default false |
+| `error` | no | `fail`: the error a workflow sees, an object; default `{"code": error_class, "message", "retryable"}` |
+
+Settles the attempt with the worker's outcome. Result: `{"repeated"}`. The
+same call repeated after a lost response is acknowledged with `repeated:
+true`; a different one is `fenced`.
+
+**Losing an attempt.** A worker whose connection closes, or that misses a
+heartbeat, loses what it holds. The daemon gives the attempt up as it would
+an expired lease: an effect safe to repeat is retried, and an unsafe one
+waits for reconciliation. An attempt the daemon had picked for a claim but
+not yet sent goes to the next claim instead. One race remains: a claim
+answer in flight when the connection closes is lost with it.

@@ -3,15 +3,19 @@
 // waiting run, export a run, and the exit codes scripts branch on.
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
+#include <unistd.h>
 
 import centurion.engine.cmd.centurion_workflow.application;
-import centurion.engine.cmd.centurion_workflow.context;
+import centurion.engine.commands;
 import centurion.engine.runtime;
+import centurion.engine.store;
+import centurion.engine.transport;
 import std;
 
 namespace {
 
-namespace cw = centurion::engine::cmd::centurion_workflow;
+namespace cw     = centurion::engine::cmd::centurion_workflow;
+namespace cmdlib = centurion::engine::commands;
 
 class workspace {
   std::filesystem::path _path;
@@ -104,7 +108,7 @@ TEST_CASE("the command set installs, runs, replays and exports a bundle", "[cli]
   space.write("bundles/greet/bundle.json", manifest);
   space.write("bundles/greet/main.lua", "return workflow.complete(workflow.input())\n");
 
-  CHECK(invoke(space, {"db", "migrate"}).out_.starts_with("applied 7 migration(s)"));
+  CHECK(invoke(space, {"db", "migrate"}).out_.starts_with("applied 11 migration(s)"));
   CHECK(invoke(space, {"db", "status"}).out_.find("applied") != std::string::npos);
   auto installed = invoke(space, {"bundle", "install", space.path("bundles")});
   REQUIRE(installed.code_ == 0);
@@ -113,7 +117,7 @@ TEST_CASE("the command set installs, runs, replays and exports a bundle", "[cli]
   CHECK(invoke(space, {"bundle", "list"}).out_.find("greet@1  (published)") != std::string::npos);
 
   auto refused = invoke(space, {"run", "start", "greet", "--input", "{}"});
-  CHECK(refused.code_ == static_cast<int>(cw::exit_code::failure));
+  CHECK(refused.code_ == static_cast<int>(cmdlib::exit_code::failure));
   CHECK(refused.err_ == "error: invalid_argument: input is missing required field who\n");
 
   auto ran = invoke(space, {"run", "start", "greet", "--input", R"({"who":"x"})", "--wait", "--timeout", "20"});
@@ -130,7 +134,7 @@ TEST_CASE("the command set installs, runs, replays and exports a bundle", "[cli]
 
   space.write("edited.lua", "return workflow.complete('{\"who\":\"y\"}')\n");
   auto diverged = invoke(space, {"run", "replay", run_id, "--source", space.path("edited.lua")});
-  CHECK(diverged.code_ == static_cast<int>(cw::exit_code::diverged));
+  CHECK(diverged.code_ == static_cast<int>(cmdlib::exit_code::diverged));
   CHECK(diverged.out_.starts_with("nondeterministic: "));
 
   auto exported = invoke(space, {"run", "export", run_id});
@@ -150,7 +154,7 @@ TEST_CASE("a script waiting on an answer exits as waiting and can be cancelled",
       R"lua(return workflow.complete(workflow.interact("approve", [[{"version":1,"prompt":"Go?","type":"approval"}]])))lua");
   CHECK(invoke(space, {"script", "check", space.path("ask.lua")}).out_.starts_with("first evaluation: request_interaction"));
   auto waiting = invoke(space, {"script", "run", space.path("ask.lua"), "--wait", "--timeout", "20"});
-  CHECK(waiting.code_ == static_cast<int>(cw::exit_code::run_waiting));
+  CHECK(waiting.code_ == static_cast<int>(cmdlib::exit_code::run_waiting));
   CHECK(waiting.out_.find("waiting_user") != std::string::npos);
 
   auto const run_id    = first_run_id(space);
@@ -168,7 +172,8 @@ return workflow.complete(result))lua");
   auto const began   = std::chrono::steady_clock::now();
   auto       blocked = invoke(space, {"script", "run", space.path("act.lua"), "--wait", "--timeout", "60"});
   CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds{30});
-  CHECK(blocked.code_ == static_cast<int>(cw::exit_code::run_waiting));
+  INFO(blocked.out_ << blocked.err_);
+  CHECK(blocked.code_ == static_cast<int>(cmdlib::exit_code::run_waiting));
   CHECK(blocked.out_.find("waiting_activity") != std::string::npos);
   CHECK(blocked.err_.find("blocked: it waits on activity type unserved.type (pure)") != std::string::npos);
 
@@ -178,10 +183,10 @@ return workflow.complete(result))lua");
 
 TEST_CASE("usage errors exit with the usage code", "[cli]") {
   workspace space;
-  CHECK(invoke(space, {}).code_ == static_cast<int>(cw::exit_code::usage));
-  CHECK(invoke(space, {"run"}).code_ == static_cast<int>(cw::exit_code::usage));
-  CHECK(invoke(space, {"run", "show"}).code_ == static_cast<int>(cw::exit_code::usage));
-  CHECK(invoke(space, {"bundle", "publish", "greet"}).code_ == static_cast<int>(cw::exit_code::usage));
+  CHECK(invoke(space, {}).code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(invoke(space, {"run"}).code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(invoke(space, {"run", "show"}).code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(invoke(space, {"bundle", "publish", "greet"}).code_ == static_cast<int>(cmdlib::exit_code::usage));
   CHECK(invoke(space, {"--help"}).code_ == 0);
 }
 
@@ -193,7 +198,7 @@ TEST_CASE("run control retries a run that moved since it was read", "[cli][e2e][
       "ask.lua",
       R"lua(return workflow.complete(workflow.interact("approve", [[{"version":1,"prompt":"Go?","type":"approval"}]])))lua");
   REQUIRE(invoke(space, {"script", "run", space.path("ask.lua"), "--wait", "--timeout", "20"}).code_ ==
-          static_cast<int>(cw::exit_code::run_waiting));
+          static_cast<int>(cmdlib::exit_code::run_waiting));
   auto const run_id = first_run_id(space);
 
   move_run_once_under_next_control(space, run_id);
@@ -211,7 +216,7 @@ TEST_CASE("run control with a caller's key doesn't retry a conflict", "[cli][e2e
       "ask.lua",
       R"lua(return workflow.complete(workflow.interact("approve", [[{"version":1,"prompt":"Go?","type":"approval"}]])))lua");
   REQUIRE(invoke(space, {"script", "run", space.path("ask.lua"), "--wait", "--timeout", "20"}).code_ ==
-          static_cast<int>(cw::exit_code::run_waiting));
+          static_cast<int>(cmdlib::exit_code::run_waiting));
   auto const run_id = first_run_id(space);
 
   move_run_once_under_next_control(space, run_id);
@@ -227,13 +232,13 @@ TEST_CASE("run signal delivers to a run waiting on a receive, and refuses bad na
             .out_.starts_with("first evaluation: receive_signal"));
   auto waiting =
       invoke(space, {"script", "run", space.path("wait.lua"), "--engine-version", "lua-5.5-v9", "--wait", "--timeout", "20"});
-  CHECK(waiting.code_ == static_cast<int>(cw::exit_code::run_waiting));
+  CHECK(waiting.code_ == static_cast<int>(cmdlib::exit_code::run_waiting));
   CHECK(waiting.out_.find("waiting_signal") != std::string::npos);
   CHECK(waiting.err_.find("it waits for a signal") != std::string::npos);
 
   auto const run_id = first_run_id(space);
   auto       bad    = invoke(space, {"run", "signal", run_id, "no spaces"});
-  CHECK(bad.code_ == static_cast<int>(cw::exit_code::usage));
+  CHECK(bad.code_ == static_cast<int>(cmdlib::exit_code::usage));
   auto sent = invoke(space, {"run", "signal", run_id, "proceed", "--payload", R"({"ok":true})", "--key", "s-1"});
   INFO(sent.err_);
   CHECK(sent.code_ == 0);
@@ -250,7 +255,7 @@ TEST_CASE("interaction list and answer release a run waiting on an approval (S9)
       "ask.lua",
       R"lua(return workflow.complete(workflow.interact("approve", [[{"version":1,"prompt":"Ship it?","type":"approval"}]])))lua");
   auto waiting = invoke(space, {"script", "run", space.path("ask.lua"), "--wait", "--timeout", "20"});
-  REQUIRE(waiting.code_ == static_cast<int>(cw::exit_code::run_waiting));
+  REQUIRE(waiting.code_ == static_cast<int>(cmdlib::exit_code::run_waiting));
   auto const run_id = first_run_id(space);
 
   auto listed = invoke(space, {"interaction", "list"});
@@ -261,7 +266,7 @@ TEST_CASE("interaction list and answer release a run waiting on an approval (S9)
   auto const interaction_id = listed.out_.substr(0, listed.out_.find(' '));
 
   // An answer the interaction doesn't take is a usage error, and leaves it pending.
-  CHECK(invoke(space, {"interaction", "answer", interaction_id, "maybe"}).code_ == static_cast<int>(cw::exit_code::usage));
+  CHECK(invoke(space, {"interaction", "answer", interaction_id, "maybe"}).code_ == static_cast<int>(cmdlib::exit_code::usage));
   auto answered = invoke(space, {"interaction", "answer", interaction_id, "approve", "--key", "a-1"});
   INFO(answered.err_);
   REQUIRE(answered.code_ == 0);
@@ -273,5 +278,224 @@ TEST_CASE("interaction list and answer release a run waiting on an approval (S9)
   CHECK(invoke(space, {"interaction", "list"}).out_.empty());
   auto history = invoke(space, {"interaction", "list", "--status", "answered", "--json"});
   CHECK(history.out_.find(R"("response":"approve")") != std::string::npos);
-  CHECK(invoke(space, {"interaction", "list", "--status", "done"}).code_ == static_cast<int>(cw::exit_code::usage));
+  CHECK(invoke(space, {"interaction", "list", "--status", "done"}).code_ == static_cast<int>(cmdlib::exit_code::usage));
+}
+
+TEST_CASE("run list shows only the runs the principal owns (ADR-0014)", "[cli][e2e][principal]") {
+  workspace space;
+  space.write("done.lua", "return workflow.complete(workflow.input())\n");
+  space.write(
+      "ask.lua",
+      R"lua(return workflow.complete(workflow.interact("approve", [[{"version":1,"prompt":"Go?","type":"approval"}]])))lua");
+  auto const waiting = static_cast<int>(cmdlib::exit_code::run_waiting);
+  REQUIRE(invoke(space, {"--principal", "alice", "script", "run", space.path("done.lua"), "--wait", "--timeout", "20"}).code_ ==
+          0);
+  REQUIRE(invoke(space, {"--principal", "alice", "script", "run", space.path("ask.lua"), "--wait", "--timeout", "20"}).code_ ==
+          waiting);
+  REQUIRE(invoke(space, {"--principal", "bob", "script", "run", space.path("ask.lua"), "--wait", "--timeout", "20"}).code_ ==
+          waiting);
+
+  // Counts the runs a `run list --json` prints: one `definition_id` per run.
+  auto const runs = [&](std::string const& principal, bool all) {
+    auto words = std::vector<std::string>{"--principal", principal, "run", "list", "--json"};
+    if (all) {
+      words.emplace_back("--all");
+    }
+    auto const listed = invoke(space, words);
+    REQUIRE(listed.code_ == 0);
+    auto count = 0;
+    for (auto at = listed.out_.find("\"definition_id\""); at != std::string::npos;
+         at      = listed.out_.find("\"definition_id\"", at + 1)) {
+      ++count;
+    }
+    return count;
+  };
+  CHECK(runs("alice", true) == 2);
+  CHECK(runs("alice", false) == 1);
+  CHECK(runs("bob", true) == 1);
+  CHECK(runs("carol", true) == 0);
+}
+
+TEST_CASE("serve refuses a database another daemon holds (ADR-0014)", "[cli][serve]") {
+  workspace space;
+  auto      held = centurion::engine::transport::daemon_lock::acquire(space.path("engine.db"));
+  REQUIRE(held.has_value());
+  auto const refused = invoke(space, {"serve"});
+  CHECK(refused.code_ == static_cast<int>(cmdlib::exit_code::failure));
+  CHECK(refused.err_ == std::format("error: conflict: database is served by pid {}\n", ::getpid()));
+}
+
+TEST_CASE("while a daemon serves the database, starts go through it, and --local is refused (ADR-0014)", "[cli][client]") {
+  namespace rt        = centurion::engine::runtime;
+  namespace transport = centurion::engine::transport;
+  workspace space;
+  space.write("echo.lua", "return workflow.complete(workflow.input())");
+  space.write("act.lua", R"lua(return workflow.complete(workflow.activity("a", "unserved.type", [[{"v":1}]])))lua");
+  auto lock = transport::daemon_lock::acquire(space.path("engine.db"));
+  REQUIRE(lock.has_value());
+  auto host = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = space.path("engine.db")}});
+  REQUIRE(host.has_value());
+  REQUIRE(host->recover().has_value());
+  REQUIRE(host->start().has_value());
+  auto server = transport::server::start(*host, *lock, {});
+  REQUIRE(server.has_value());
+
+  auto const script = [&](std::vector<std::string> extra) {
+    auto words = std::vector<std::string>{"--principal",      "alice",      "script",  "run",       space.path("echo.lua"),
+                                          "--engine-version", "lua-5.5-v9", "--input", R"({"n":1})"};
+    words.insert(words.end(), extra.begin(), extra.end());
+    return invoke(space, std::move(words));
+  };
+  auto waited = script({"--wait", "--timeout", "20"});
+  INFO(waited.err_);
+  CHECK(waited.code_ == 0);
+  CHECK(waited.out_.find("completed") != std::string::npos);
+  CHECK(waited.out_.find(R"(result: {"n":1})") != std::string::npos);
+
+  // The daemon's principal is the CLI's (ADR-0027): reading the file as alice lists the run.
+  auto const listed = invoke(space, {"--principal", "alice", "run", "list", "--all"});
+  CHECK(listed.out_.find(waited.out_.substr(0, waited.out_.find(' '))) != std::string::npos);
+
+  auto started = script({});
+  CHECK(started.code_ == 0);
+
+  auto local = script({"--local"});
+  CHECK(local.code_ == static_cast<int>(cmdlib::exit_code::failure));
+  CHECK(local.err_.find("--local is refused while a daemon serves it") != std::string::npos);
+
+  auto unnamed = invoke(space, {"--principal", "Alice Smith", "script", "run", space.path("echo.lua")});
+  CHECK(unnamed.code_ == static_cast<int>(cmdlib::exit_code::usage));
+
+  // On the default engine version an activity nothing serves stays pending (ADR-0010), and --wait says so at once.
+  auto const began = std::chrono::steady_clock::now();
+  auto blocked     = invoke(space, {"--principal", "alice", "script", "run", space.path("act.lua"), "--wait", "--timeout", "60"});
+  INFO(blocked.out_ << blocked.err_);
+  CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds{30});
+  CHECK(blocked.code_ == static_cast<int>(cmdlib::exit_code::run_waiting));
+  CHECK(blocked.err_.find("blocked: it waits on activity type unserved.type (pure), which the daemon doesn't serve") !=
+        std::string::npos);
+
+  server->stop();
+  REQUIRE(host->stop().has_value());
+}
+
+TEST_CASE("script run --modules freezes a modules directory, and definition modules lists it (ADR-0029)", "[cli][e2e][modules]") {
+  workspace space;
+  space.write("sum/main.lua", R"lua(workflow.complete(json.encode({ total = require("lib.batch").total(2, 3) })))lua");
+  space.write("sum/lib/batch.lua", "return { total = function(a, b) return a + b end }");
+
+  auto checked = invoke(
+      space, {"script", "check", space.path("sum/main.lua"), "--engine-version", "lua-5.5-v10", "--modules", space.path("sum")});
+  INFO(checked.out_ << checked.err_);
+  CHECK(checked.code_ == 0);
+  CHECK(checked.out_.find(R"(result: {"total":5})") != std::string::npos);
+
+  auto ran = invoke(space, {"script", "run", space.path("sum/main.lua"), "--engine-version", "lua-5.5-v10", "--modules",
+                            space.path("sum"), "--wait", "--timeout", "20"});
+  INFO(ran.out_ << ran.err_);
+  REQUIRE(ran.code_ == 0);
+  CHECK(ran.out_.find(R"(result: {"total":5})") != std::string::npos);
+
+  auto const shown = invoke(space, {"--json", "run", "show", first_run_id(space)});
+  auto const key   = std::string{R"("definition_id":")"};
+  auto const at    = shown.out_.find(key);
+  REQUIRE(at != std::string::npos);
+  auto const definition = shown.out_.substr(at + key.size(), 36);
+
+  auto listed = invoke(space, {"definition", "modules", definition});
+  CHECK(listed.code_ == 0);
+  CHECK(listed.out_.ends_with("  lib.batch\n"));
+  auto source = invoke(space, {"definition", "modules", definition, "--source", "lib.batch"});
+  CHECK(source.out_ == "return { total = function(a, b) return a + b end }");
+  auto missing = invoke(space, {"definition", "modules", definition, "--source", "nope"});
+  CHECK(missing.code_ == static_cast<int>(cmdlib::exit_code::failure));
+
+  auto older = invoke(
+      space, {"script", "run", space.path("sum/main.lua"), "--engine-version", "lua-5.5-v9", "--modules", space.path("sum")});
+  CHECK(older.code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(older.err_.find("modules need lua-5.5-v10 or later") != std::string::npos);
+}
+
+TEST_CASE("script run --modules goes through a daemon with its modules (ADR-0029)", "[cli][client][modules]") {
+  namespace rt        = centurion::engine::runtime;
+  namespace transport = centurion::engine::transport;
+  workspace space;
+  space.write("sum/main.lua", R"lua(workflow.complete(json.encode({ total = require("lib.batch").total(2, 3) })))lua");
+  space.write("sum/lib/batch.lua", "return { total = function(a, b) return a + b end }");
+  auto lock = transport::daemon_lock::acquire(space.path("engine.db"));
+  REQUIRE(lock.has_value());
+  auto host = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = space.path("engine.db")}});
+  REQUIRE(host.has_value());
+  REQUIRE(host->recover().has_value());
+  REQUIRE(host->start().has_value());
+  auto server = transport::server::start(*host, *lock, {});
+  REQUIRE(server.has_value());
+
+  auto ran = invoke(space, {"script", "run", space.path("sum/main.lua"), "--engine-version", "lua-5.5-v10", "--modules",
+                            space.path("sum"), "--wait", "--timeout", "20"});
+  INFO(ran.out_ << ran.err_);
+  CHECK(ran.code_ == 0);
+  CHECK(ran.out_.find(R"(result: {"total":5})") != std::string::npos);
+
+  server->stop();
+  REQUIRE(host->stop().has_value());
+}
+
+TEST_CASE("script run --grants starts a run holding them, locally and through a daemon (ADR-0030)", "[cli][e2e][grant]") {
+  namespace rt        = centurion::engine::runtime;
+  namespace transport = centurion::engine::transport;
+  workspace space;
+  space.write("done.lua", "workflow.complete('{}')");
+  auto const grants = std::string{R"([{"capability":"kv.lookup","limits":{"keys":["a"]}},{"capability":"clock"}])"};
+
+  auto ran = invoke(space, {"script", "run", space.path("done.lua"), "--grants", grants, "--wait", "--timeout", "20"});
+  INFO(ran.out_ << ran.err_);
+  REQUIRE(ran.code_ == 0);
+  auto shown = invoke(space, {"run", "show", first_run_id(space)});
+  CHECK(shown.out_.find("  grant: clock\n  grant: kv.lookup {\"keys\":[\"a\"]}\n") != std::string::npos);
+
+  auto bad = invoke(space, {"script", "run", space.path("done.lua"), "--grants", R"([{"capability":"Bad"}])"});
+  CHECK(bad.code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(bad.err_.starts_with("error: --grants: "));
+
+  auto lock = transport::daemon_lock::acquire(space.path("engine.db"));
+  REQUIRE(lock.has_value());
+  auto host = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = space.path("engine.db")}});
+  REQUIRE(host.has_value());
+  REQUIRE(host->recover().has_value());
+  REQUIRE(host->start().has_value());
+  auto server = transport::server::start(*host, *lock, {});
+  REQUIRE(server.has_value());
+  auto through = invoke(
+      space, {"script", "run", space.path("done.lua"), "--grants", R"([{"capability":"clock"}])", "--wait", "--timeout", "20"});
+  INFO(through.out_ << through.err_);
+  CHECK(through.code_ == 0);
+  auto const run_id = through.out_.substr(0, through.out_.find(' '));
+  server->stop();
+  REQUIRE(host->stop().has_value());
+  CHECK(host->workflows().grants(run_id).value() ==
+        std::vector<centurion::engine::store::capability_grant>{{.capability_ = "clock", .limits_json_ = "{}"}});
+}
+
+TEST_CASE("run effects lists a run's capability calls, and --effects sets what it records (ADR-0032)", "[cli][e2e][effects]") {
+  workspace space;
+  space.write("done.lua", "workflow.complete('{}')");
+  auto ran = invoke(space, {"script", "run", space.path("done.lua"), "--effects",
+                            R"({"capture":"metadata","retention_ms":60000})", "--wait", "--timeout", "20"});
+  INFO(ran.out_ << ran.err_);
+  REQUIRE(ran.code_ == 0);
+  auto const run_id = first_run_id(space);
+
+  auto listed = invoke(space, {"run", "effects", run_id});
+  CHECK(listed.code_ == 0);
+  CHECK(listed.out_.empty());
+  auto as_json = invoke(space, {"--json", "run", "effects", run_id, "--activity", run_id});
+  CHECK(as_json.out_ == "[]\n");
+  auto pruned = invoke(space, {"run", "prune-effects"});
+  CHECK(pruned.code_ == 0);
+  CHECK(pruned.out_ == "pruned the payloads of 0 call(s)\n");
+
+  auto bad = invoke(space, {"script", "run", space.path("done.lua"), "--effects", R"({"capture":"some"})"});
+  CHECK(bad.code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(bad.err_.starts_with("error: --effects: "));
 }

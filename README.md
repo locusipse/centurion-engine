@@ -128,11 +128,11 @@ What a consumer may and may not do with the engine's tables is in
 
 The engine is built and in use. Its consumers:
 
-- [impulsor](https://github.com/locumipsum/impulsor), the first,
+- [impulsor](https://github.com/locusipse/impulsor), the first,
   in use: it drives live chats with coding agents from Lua scenarios.
 - Centurion, from which the engine was extracted, planned: a harness
   substrate whose loops are Lua workflows over native activities
-  ([direction](https://github.com/locumipsum/centurion/blob/main/docs/direction.md)).
+  ([direction](https://github.com/locusipse/centurion/blob/main/docs/direction.md)).
 - media-vault, planned: a Swift macOS app with no AI in it.
 
 Not built yet: the daemon transport

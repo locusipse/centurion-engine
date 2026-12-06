@@ -85,7 +85,7 @@ INSERT INTO workflow_definitions (
   if (sqlite3_step(value) != SQLITE_DONE) {
     return std::unexpected(constraint_error(connection, "insert workflow definition"));
   }
-  return {};
+  return insert_definition_modules(connection, definition);
 }
 
 auto workflow_repository::definition(std::string_view id) const -> std::expected<std::optional<workflow_definition>, error> {
@@ -124,6 +124,10 @@ WHERE id = ?1
   auto record = read_definition_row(query.get());
   if (!record) {
     return std::unexpected(std::move(record.error()));
+  }
+  sqlite3_reset(query.get());
+  if (auto modules = load_definition_modules(connection, *record); !modules) {
+    return std::unexpected(std::move(modules.error()));
   }
   return std::optional<workflow_definition>{std::move(*record)};
 }
@@ -406,6 +410,51 @@ auto workflow_repository::create_run(const new_workflow_run& request, std::optio
     budget_snapshot     = defaults.second;
   }
 
+  // ADR-0030: a root run holds what it was started with; a child or a continuation holds at most its lineage's
+  // grants, and by default exactly them.
+  auto grants = std::vector<capability_grant>{};
+  if (lineage_id) {
+    auto inherited = read_grants(connection, "run_capability_grants", "run_id", *lineage_id);
+    if (!inherited) {
+      return std::unexpected(std::move(inherited.error()));
+    }
+    grants = std::move(*inherited);
+    if (request.grants_) {
+      for (auto const& grant : *request.grants_) {
+        if (!std::ranges::contains(grants, grant)) {
+          return std::unexpected(
+              error(error_code::invalid_data, std::format("a descendant run can't hold a grant of {} its lineage doesn't hold, "
+                                                          "or hold it with other limits",
+                                                          grant.capability_)));
+        }
+      }
+      grants = *request.grants_;
+    }
+  } else if (request.grants_) {
+    grants = *request.grants_;
+  }
+  auto sorted = sorted_grants(std::move(grants));
+  if (!sorted) {
+    return std::unexpected(std::move(sorted.error()));
+  }
+
+  // ADR-0032: a root run's effect settings are its own; a descendant's are its lineage's.
+  auto effects = request.effects_.value_or(effect_settings{});
+  if (lineage_id) {
+    auto inherited = read_effect_settings_row(connection, *lineage_id);
+    if (!inherited) {
+      return std::unexpected(std::move(inherited.error()));
+    }
+    auto const lineage = inherited->value_or(effect_settings{});
+    if (request.effects_ && *request.effects_ != lineage) {
+      return std::unexpected(error(error_code::invalid_data, "a descendant run holds its lineage's effect settings"));
+    }
+    effects = lineage;
+  }
+  if (auto valid = valid_effect_settings(effects); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+
   statement insert;
   if (auto prepared = insert.prepare(connection, R"sql(
 INSERT INTO workflow_runs (
@@ -447,6 +496,12 @@ INSERT INTO workflow_runs (
   }
   if (sqlite3_step(value) != SQLITE_DONE) {
     return std::unexpected(constraint_error(connection, "insert workflow run"));
+  }
+  if (auto granted = insert_grants(connection, "run_capability_grants", "run_id", request.id_, *sorted); !granted) {
+    return std::unexpected(std::move(granted.error()));
+  }
+  if (auto stored = insert_effect_settings(connection, request.id_, effects); !stored) {
+    return std::unexpected(std::move(stored.error()));
   }
   if (root_run_id == request.id_) {
     if (auto budget = insert_run_resource_budget(connection, request.id_, policy_snapshot, budget_snapshot); !budget) {
@@ -833,6 +888,13 @@ auto workflow_repository::append_run_event(const run_event_append& request) -> s
   return std::move(**updated);
 }
 
+auto workflow_repository::grants(std::string_view run_id) const -> std::expected<std::vector<capability_grant>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read grants from a closed database"));
+  }
+  return read_grants(_database->native_handle(), "run_capability_grants", "run_id", run_id);
+}
+
 auto workflow_repository::run(std::string_view id) const -> std::expected<std::optional<workflow_run>, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot read a workflow run from a closed database"));
@@ -959,6 +1021,70 @@ LIMIT ?2
   }
 }
 
+auto workflow_repository::owned_runs_page(std::string_view principal, run_filter const& filter,
+                                          std::optional<std::string_view> before_id, std::size_t limit) const
+    -> std::expected<std::vector<workflow_run>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot page workflow runs in a closed database"));
+  }
+  if (limit == 0U || limit > 1000U) {
+    return std::unexpected(error(error_code::invalid_data, "workflow run page limit must be from 1 through 1000"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT id, definition_id, parent_run_id, root_run_id, continued_from_run_id,
+       history_generation, parent_command_key, status, input_json, result_json,
+       error_json, policy_snapshot_json, budget_snapshot_json, auto_resume,
+       control_intent, control_generation, control_origin_run_id,
+       control_requested_at, cancellation_generation, replay_count, resume_count,
+       last_event_sequence, started_at, suspended_at,
+       completed_at, created_at, updated_at, evaluation_owner, evaluation_lease_expires_at
+FROM workflow_runs
+WHERE EXISTS (SELECT 1 FROM run_owners WHERE run_owners.run_id = workflow_runs.id AND run_owners.principal = ?3)
+  AND (?4 = 0 OR status NOT IN ('completed', 'failed', 'cancelled', 'nondeterministic'))
+  AND (?5 IS NULL OR status = ?5)
+  AND (?1 IS NULL
+   OR (created_at, id) < ((SELECT created_at FROM workflow_runs WHERE id = ?1), ?1))
+ORDER BY created_at DESC, id DESC
+LIMIT ?2
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  auto const cursor = before_id ? std::optional<std::string>{std::string{*before_id}} : std::nullopt;
+  if (auto bound = bind_optional_text(connection, query.get(), 1, cursor, "bind run page cursor"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(query.get(), 2, static_cast<std::int64_t>(limit)) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind run page limit"));
+  }
+  if (auto bound = bind_text(connection, query.get(), 3, principal, "bind run page principal"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int(query.get(), 4, filter.live_only_ ? 1 : 0) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind run page filter"));
+  }
+  auto const status = filter.status_ ? std::optional<std::string>{std::string{status_name(*filter.status_)}} : std::nullopt;
+  if (auto bound = bind_optional_text(connection, query.get(), 5, status, "bind run page status"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  std::vector<workflow_run> result;
+  while (true) {
+    auto const step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      return result;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "page owned workflow runs"));
+    }
+    auto record = read_run_row(query.get());
+    if (!record) {
+      return std::unexpected(std::move(record.error()));
+    }
+    result.push_back(std::move(*record));
+  }
+}
 auto workflow_repository::renew_evaluation_lease(std::string_view run_id, std::string_view owner, timestamp now,
                                                  timestamp expires_at) -> std::expected<bool, error> {
   if (!_database->is_open()) {

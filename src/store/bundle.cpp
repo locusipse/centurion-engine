@@ -56,7 +56,11 @@ auto bundle_repository::install(const install_workflow_bundle_request& request)
     return std::unexpected(std::move(definition_version.error()));
   }
   const auto principals_json = canonical_principals_json(identity.authorized_principals_);
-  const auto qualified_name  = std::format("{}@{}", identity.name_, identity.version_);
+  auto       bundle_grants   = sorted_grants(identity.grants_);
+  if (!bundle_grants) {
+    return std::unexpected(std::move(bundle_grants.error()));
+  }
+  const auto qualified_name = std::format("{}@{}", identity.name_, identity.version_);
 
   auto* connection = _database->native_handle();
   if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin workflow bundle installation"); !begun) {
@@ -103,6 +107,7 @@ auto bundle_repository::install(const install_workflow_bundle_request& request)
       const auto unchanged = installed->identity_.input_contract_json_ == identity.input_contract_json_ &&
                              installed->identity_.input_contract_sha256_ == identity.input_contract_sha256_ &&
                              canonical_principals_json(installed->identity_.authorized_principals_) == principals_json &&
+                             installed->identity_.grants_ == *bundle_grants &&
                              same_definition_content(**installed_definition, request.definition_);
       if (!unchanged) {
         rollback(connection);
@@ -177,6 +182,10 @@ INSERT INTO workflow_bundles (
     rollback(connection);
     return std::unexpected(std::move(failure));
   }
+  if (auto granted = insert_grants(connection, "workflow_bundle_grants", "bundle_id", request.id_, *bundle_grants); !granted) {
+    rollback(connection);
+    return std::unexpected(std::move(granted.error()));
+  }
 
   // Every installed bundle gets its lifecycle row in the installing transaction,
   // so a bundle can never exist in a state where nothing decides whether it
@@ -223,6 +232,7 @@ VALUES (?1, ?2, ?3, 'installed', ?4)
   std::ranges::sort(installed.identity_.authorized_principals_);
   const auto duplicates = std::ranges::unique(installed.identity_.authorized_principals_);
   installed.identity_.authorized_principals_.erase(duplicates.begin(), duplicates.end());
+  installed.identity_.grants_ = std::move(*bundle_grants);
   if (auto committed = execute_sql(connection, "COMMIT", "commit workflow bundle installation"); !committed) {
     rollback(connection);
     return std::unexpected(std::move(committed.error()));

@@ -70,6 +70,7 @@ export struct pass_report {
   std::size_t                     sleeps_fired_{};          ///< Durable timers from `workflow.sleep` fired (ADR-0021).
   std::size_t                     signal_waits_settled_{};  ///< Receives given a signal or timed out (ADR-0022).
   std::size_t                     activities_timed_out_{};  ///< Pending or retrying activities past their timeout (ADR-0020).
+  std::size_t                     parks_expired_{};         ///< Parked activities failed at their park deadline (ADR-0031).
   std::size_t                     admitted_{};              ///< Pending runs admitted as runnable.
   std::size_t                     children_started_{};      ///< Owned child runs started or refused (ADR-0015).
   std::size_t                     child_groups_resolved_{}; ///< Child groups resolved, their parents woken.

@@ -772,6 +772,10 @@ auto workflow_repository::start_detached(const start_detached_request& request) 
       return std::unexpected(std::move(root.error()));
     if (!*root)
       return std::unexpected(error(error_code::sqlite, "the parent's root run cannot be read"));
+    // ADR-0030: a detached run is a new root, and holds what the run that started it holds.
+    auto inherited = grants(request.run_id_);
+    if (!inherited)
+      return std::unexpected(std::move(inherited.error()));
     auto created = create_run(new_workflow_run{
         .id_                    = request.child_run_id_,
         .definition_id_         = *request.definition_id_,
@@ -790,6 +794,7 @@ auto workflow_repository::start_detached(const start_detached_request& request) 
             std::format(R"json({{"schema_version":1,"started_by_command_key":{},"started_by_run_id":{}}})json",
                         json_string(request.command_key_), json_string(request.run_id_)),
         .created_at_ = request.created_at_,
+        .grants_     = std::move(*inherited),
     });
     if (!created)
       return std::unexpected(std::move(created.error()));

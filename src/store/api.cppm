@@ -59,20 +59,28 @@ export enum class run_control_intent {
   cancel, /**< Fence owned work and converge the owned tree to cancellation. */
 };
 
+/** @brief One Lua module frozen into a workflow definition's module map (ADR-0029). */
+export struct definition_module {
+  std::string name_;          /**< Dotted module name: `a-z`, `0-9`, `_` and `.`, 1 to 128 characters. */
+  std::string source_sha256_; /**< Lowercase hexadecimal SHA-256 of `source_`. */
+  std::string source_;        /**< Exact frozen module source, as stored content-addressed. */
+};
+
 /** @brief Immutable workflow definition persisted for deterministic replay. */
 export struct workflow_definition {
-  std::string                id_;                    /**< Definition-version identifier. */
-  std::string                name_;                  /**< Human-readable workflow name. */
-  std::uint64_t              version_;               /**< Monotonic version within the name. */
-  std::string                source_;                /**< Exact frozen Lua source. */
-  std::string                source_sha256_;         /**< Lowercase hexadecimal source digest. */
-  std::string                lua_version_;           /**< Compatible Lua runtime version. */
-  std::string                engine_version_;        /**< Compatible engine replay version. */
-  std::string                capabilities_json_;     /**< Declared host capabilities as JSON. */
-  std::string                default_policy_json_;   /**< Definition-owned policy defaults as JSON. */
-  workflow_origin            origin_;                /**< Definition provenance. */
-  std::optional<std::string> created_by_session_id_; /**< Optional authoring session identifier. */
-  timestamp                  created_at_;            /**< Definition creation time. */
+  std::string                    id_;                    /**< Definition-version identifier. */
+  std::string                    name_;                  /**< Human-readable workflow name. */
+  std::uint64_t                  version_;               /**< Monotonic version within the name. */
+  std::string                    source_;                /**< Exact frozen Lua source. */
+  std::string                    source_sha256_;         /**< Lowercase hexadecimal source digest. */
+  std::string                    lua_version_;           /**< Compatible Lua runtime version. */
+  std::string                    engine_version_;        /**< Compatible engine replay version. */
+  std::string                    capabilities_json_;     /**< Declared host capabilities as JSON. */
+  std::string                    default_policy_json_;   /**< Definition-owned policy defaults as JSON. */
+  workflow_origin                origin_;                /**< Definition provenance. */
+  std::optional<std::string>     created_by_session_id_; /**< Optional authoring session identifier. */
+  timestamp                      created_at_;            /**< Definition creation time. */
+  std::vector<definition_module> modules_{}; /**< Frozen module map, sorted by name; empty before `lua-5.5-v10` (ADR-0029). */
 };
 
 /** @brief Bounded workflow-definition metadata safe for discovery pages. */
@@ -121,6 +129,87 @@ export enum class builtin_reconciliation {
 /** @brief Non-suspending builder for the first event payload of a run created under a request identity. */
 export using started_payload_factory = std::function<std::expected<std::string, error>(const workflow_definition& definition)>;
 
+/**
+ * @brief The right to call one capability, with the limits the capability enforces (ADR-0030).
+ *
+ * The engine checks only the name; `limits_json_` is opaque to it and passed to the capability, which enforces it.
+ */
+export struct capability_grant {
+  std::string capability_;        /**< Capability name: 1 to 64 characters of `a-z`, `0-9`, `_` and `.`. */
+  std::string limits_json_{"{}"}; /**< Canonical JSON object of limits; `{}` for none. */
+
+  /** @brief Compare name and limits. @param other Grant to compare against. @return True when both are equal. */
+  [[nodiscard]] auto operator==(const capability_grant& other) const -> bool = default;
+};
+
+// ---------------------------------------------------------------------------
+// The effect log (ADR-0032) and the run settings Lua activities read (ADR-0031)
+
+/** @brief How a capability call behaves on a retry of its activity (ADR-0031 §3), as resolved for the call. */
+export enum class call_rule : std::uint8_t {
+  run_again, /**< Memoized once finished; run again when an earlier attempt left it unfinished. */
+  fresh,     /**< Run again on every retry, finished or not. */
+  once,      /**< Memoized once finished; never run again blindly when an earlier attempt left it unfinished. */
+};
+
+/** @brief Where a recorded capability call stands. */
+export enum class call_state : std::uint8_t {
+  started,  /**< Written before the capability was called; no result yet. */
+  finished, /**< The capability returned a value. */
+  failed,   /**< The capability returned a failure. */
+  memoized, /**< Answered from an earlier attempt's finished call, without calling the capability. */
+};
+
+/** @brief What a run records of each call's payloads (ADR-0032 §3). */
+export enum class effect_capture : std::uint8_t {
+  full,     /**< Inputs and outputs, in the capability's record form. */
+  metadata, /**< Everything but the inputs and outputs. */
+};
+
+/** @brief Whether one recorded call kept its payloads, and if not, why. */
+export enum class payload_capture : std::uint8_t {
+  full,     /**< Its input, and its output once finished, are recorded. */
+  metadata, /**< The run captures metadata only. */
+  ceiling,  /**< Recording them would have passed the run's effect log ceiling (ADR-0032 §5). */
+  pruned,   /**< Retention dropped them (ADR-0032 §4). */
+};
+
+/** @brief What an unclear once call does without a check (ADR-0031 §3, rule 4). */
+export enum class unclear_call : std::uint8_t {
+  park, /**< The activity waits in `reconciliation_required` for the run's owner. */
+  fail, /**< The activity fails with `effect_outcome_unknown`, not retryable. */
+};
+
+/** @brief The effect log ceiling a run gets when its start names none: 64 MiB of recorded payloads. */
+export inline constexpr std::uint64_t default_effect_log_bytes = 64ULL * 1024ULL * 1024ULL;
+
+/** @brief A run's effect log and retry settings, fixed at its start. A run that started without them has the defaults. */
+export struct effect_settings {
+  effect_capture                           capture_{effect_capture::full}; /**< What calls record. */
+  std::optional<std::chrono::milliseconds> retention_{};                   /**< When payloads may go; empty keeps them. */
+  std::uint64_t                            byte_ceiling_{default_effect_log_bytes}; /**< Payload bytes the run may record. */
+  unclear_call                             unclear_{unclear_call::park}; /**< The run's default for unclear once calls. */
+  std::optional<std::chrono::milliseconds> park_timeout_{}; /**< How long a park waits before it fails; empty waits. */
+
+  /** @brief Compare every setting. @param other Settings to compare against. @return True when all are equal. */
+  [[nodiscard]] auto operator==(const effect_settings& other) const -> bool = default;
+};
+
+/** @brief Names a call rule as stored. @param value The rule. @return `run_again`, `fresh` or `once`. */
+export [[nodiscard]] auto to_string(call_rule value) noexcept -> std::string_view;
+/** @brief Names a call state as stored. @param value The state. @return `started`, `finished`, `failed` or `memoized`. */
+export [[nodiscard]] auto to_string(call_state value) noexcept -> std::string_view;
+/** @brief Names a run's capture setting. @param value The setting. @return `full` or `metadata`. */
+export [[nodiscard]] auto to_string(effect_capture value) noexcept -> std::string_view;
+/** @brief Names a call's payload capture. @param value The capture. @return `full`, `metadata`, `ceiling` or `pruned`. */
+export [[nodiscard]] auto to_string(payload_capture value) noexcept -> std::string_view;
+/** @brief Names an unclear-call setting. @param value The setting. @return `park` or `fail`. */
+export [[nodiscard]] auto to_string(unclear_call value) noexcept -> std::string_view;
+/** @brief Parses a capture setting. @param text `full` or `metadata`. @return The setting, or empty when unknown. */
+export [[nodiscard]] auto parse_effect_capture(std::string_view text) -> std::optional<effect_capture>;
+/** @brief Parses an unclear-call setting. @param text `park` or `fail`. @return The setting, or empty when unknown. */
+export [[nodiscard]] auto parse_unclear_call(std::string_view text) -> std::optional<unclear_call>;
+
 /** @brief Input for atomically creating a run and its first history event. */
 export struct new_workflow_run {
   std::string                id_;                    /**< New run identifier. */
@@ -138,6 +227,16 @@ export struct new_workflow_run {
   std::string                correlation_id_;        /**< Cross-run correlation identifier. */
   std::string                started_payload_json_;  /**< Versioned initial event payload as JSON. */
   timestamp                  created_at_;            /**< Shared run and initial-event creation time. */
+  /**
+   * The run's capability grants (ADR-0030), frozen with it. Empty for a root run means none. For a child or a
+   * continuation, empty means its lineage's grants; a value must be a subset of them, each with the same limits.
+   */
+  std::optional<std::vector<capability_grant>> grants_{};
+  /**
+   * The run's effect settings (ADR-0032, ADR-0031), fixed with it. Empty for a root run means the defaults; a child
+   * or a continuation always holds its lineage's, and a value given for one must equal them.
+   */
+  std::optional<effect_settings> effects_{};
 };
 
 /** @brief Current durable projection of one workflow run. */
@@ -448,6 +547,12 @@ export using event_hook = std::function<void(std::string_view run_id, std::uint6
 /** @brief Observation hook invoked whenever a workflow definition lookup is performed. */
 export using definition_lookup_hook = std::function<void()>;
 
+/** @brief Which of a principal's runs `workflow_repository::owned_runs_page` reads. Both conditions apply when both are set. */
+export struct run_filter {
+  bool live_only_{}; /**< Only runs that haven't ended: not `completed`, `failed`, `cancelled` or `nondeterministic`. */
+  std::optional<run_status> status_{}; /**< Only runs in this status. */
+};
+
 /** @brief Typed access to workflow definitions, run projections, and history. */
 export class workflow_repository {
   database*              _database;
@@ -549,6 +654,12 @@ public:
    * @return Matching projection, empty when absent, or a classified store error.
    */
   [[nodiscard]] auto run(std::string_view id) const -> std::expected<std::optional<workflow_run>, error>;
+  /**
+   * @brief Read the capability grants a run holds (ADR-0030).
+   * @param run_id Run identifier.
+   * @return Its grants sorted by capability, empty when it holds none or doesn't exist, or a store error.
+   */
+  [[nodiscard]] auto grants(std::string_view run_id) const -> std::expected<std::vector<capability_grant>, error>;
 
   /**
    * @brief List every non-terminal workflow projection for startup recovery.
@@ -563,6 +674,21 @@ public:
    * @return Runs ordered by creation time and identifier, descending, or a store error.
    */
   [[nodiscard]] auto runs_page(std::optional<std::string_view> before_id, std::size_t limit) const
+      -> std::expected<std::vector<workflow_run>, error>;
+
+  /**
+   * @brief Read a bounded stable page of the runs one principal owns, newest first (ADR-0003, ADR-0014).
+   *
+   * A run is the principal's when `run_owners` names it as an owner, through any lineage. Runs it doesn't own are
+   * absent, as if they didn't exist.
+   * @param principal The owning principal.
+   * @param filter Which of its runs: every one, those that haven't ended, or those in one status.
+   * @param before_id Optional exclusive cursor: the last run of the previous page.
+   * @param limit Maximum rows, from one through 1000.
+   * @return Runs ordered by creation time and identifier, descending, or a store error.
+   */
+  [[nodiscard]] auto owned_runs_page(std::string_view principal, run_filter const& filter,
+                                     std::optional<std::string_view> before_id, std::size_t limit) const
       -> std::expected<std::vector<workflow_run>, error>;
 
   /**
@@ -1178,6 +1304,13 @@ export struct fail_activity_request {
    * the worker returned or its host died.
    */
   bool unresolved_{};
+  /**
+   * Park the activity in `reconciliation_required` whatever its effect class: the handler knows an effect's outcome
+   * is unclear and must not be repeated blindly. A Lua activity sets it for a once call it can't settle (ADR-0031).
+   */
+  bool park_{};
+  /** With `park_`, when an unreconciled park fails with `effect_outcome_unknown` (`expire_parks`); none waits. */
+  std::optional<timestamp> park_expires_at_{};
 };
 
 /** @brief Authoritative request to cancel a non-terminal activity. */
@@ -1341,6 +1474,9 @@ export class activity_repository {
   mutable std::mutex _hook_mutex;
   event_hook         _hook;
 
+  auto expire_due(timestamp now, const std::function<std::string()>& new_event_id, std::string_view scan,
+                  std::string_view statuses, std::string_view error_json) -> std::expected<std::size_t, error>;
+
 public:
   /**
    * @brief Attach an activity repository to an open database.
@@ -1411,6 +1547,13 @@ public:
   auto claim_next(const claim_activity_request& request) -> std::expected<std::optional<activity_claim>, error>;
 
   /**
+   * @brief Name the capabilities an activity's contract requires that its run holds no grant for (ADR-0030 §5).
+   * @param activity_id Activity identifier.
+   * @return The missing names, sorted; empty when it pinned no contract or its run holds every grant.
+   */
+  [[nodiscard]] auto missing_grants(std::string_view activity_id) const -> std::expected<std::vector<std::string>, error>;
+
+  /**
    * @brief Extend a running attempt lease under worker and generation fencing.
    * @param request Current ownership proof and new lease deadline.
    * @return Updated activity projection or a stale-ownership conflict.
@@ -1474,6 +1617,18 @@ public:
    * @return Number of activities expired.
    */
   auto expire_timed_out(timestamp now, const std::function<std::string()>& new_event_id) -> std::expected<std::size_t, error>;
+
+  /**
+   * @brief Fail every parked activity whose park deadline has passed (ADR-0031).
+   *
+   * A Lua activity parks when a once call's outcome is unclear; its run's park timeout sets the deadline. Each fails
+   * with `effect_outcome_unknown`, which isn't retryable, as `expire_timed_out` fails a timed-out one. A run with a
+   * control intent is left for its control to settle. A park the run's owner reconciled first is not touched.
+   * @param now Scan time.
+   * @param new_event_id Returns a new event identifier, once per expired activity.
+   * @return Number of activities failed.
+   */
+  auto expire_parks(timestamp now, const std::function<std::string()>& new_event_id) -> std::expected<std::size_t, error>;
 
   /**
    * @brief Reconcile all expired running leases according to effect class.
@@ -1975,11 +2130,12 @@ export struct bundle_run_admission {
  * different order install the same bundle rather than colliding.
  */
 export struct workflow_bundle_identity {
-  std::string              name_;                  /**< Host-chosen bundle name. */
-  std::uint64_t            version_{};             /**< Monotonic version within the name; greater than zero. */
-  std::string              input_contract_json_;   /**< Canonical bounded declared input contract as a JSON object. */
-  std::string              input_contract_sha256_; /**< Lowercase hexadecimal digest of `input_contract_json_`. */
-  std::vector<std::string> authorized_principals_; /**< Exactly the principals allowed to start this bundle. */
+  std::string                   name_;                  /**< Host-chosen bundle name. */
+  std::uint64_t                 version_{};             /**< Monotonic version within the name; greater than zero. */
+  std::string                   input_contract_json_;   /**< Canonical bounded declared input contract as a JSON object. */
+  std::string                   input_contract_sha256_; /**< Lowercase hexadecimal digest of `input_contract_json_`. */
+  std::vector<std::string>      authorized_principals_; /**< Exactly the principals allowed to start this bundle. */
+  std::vector<capability_grant> grants_{};              /**< The grants every run started through it requests (ADR-0030). */
 
   /** @brief Compare two frozen identities field by field. @param other Identity to compare against. @return True when every
    * frozen field is equal. */
@@ -2191,6 +2347,154 @@ public:
    * @return The admission, empty when the run was not bundle-admitted, or a classified store error.
    */
   [[nodiscard]] auto admission(std::string_view run_id) const -> std::expected<std::optional<bundle_run_admission>, error>;
+};
+
+/** @brief One capability call about to be made, as the engine records it before calling. */
+export struct capability_call_start {
+  std::string   run_id_;                     /**< The run whose grant allows the call. */
+  std::string   activity_id_;                /**< The activity making it. */
+  std::string   attempt_id_;                 /**< The attempt making it. */
+  std::uint64_t position_{};                 /**< Its index in the attempt's call order, from 0. */
+  std::string   capability_;                 /**< The capability's name. */
+  std::uint32_t capability_version_{1};      /**< Its contract version. */
+  std::string   implementation_;             /**< The host's label for the implementation that answers, such as `real`. */
+  call_rule     rule_{call_rule::run_again}; /**< The rule resolved for the call. */
+  std::string   input_json_;                 /**< The input, minified; recorded when the run captures payloads. */
+  std::string   input_digest_;               /**< SHA-256 of `input_json_`, lowercase hex: what memoization matches. */
+  timestamp     started_at_;                 /**< When the call starts. */
+};
+
+/** @brief A Lua activity's code: what its attempts run (ADR-0031). */
+export struct lua_activity_code {
+  std::string                    surface_; /**< The activity surface it was written for, such as `lua-5.5-activity-v1`. */
+  std::string                    source_;  /**< The activity's source. */
+  std::vector<definition_module> modules_; /**< What it may `require`, each with its digest. */
+};
+
+/** @brief One recorded capability call. */
+export struct capability_call {
+  std::int64_t                id_{};                 /**< Its place in the log; increases with time. */
+  std::string                 run_id_;               /**< The run. */
+  std::string                 activity_id_;          /**< The activity. */
+  std::string                 attempt_id_;           /**< The attempt. */
+  std::uint64_t               position_{};           /**< Index in the attempt's call order. */
+  std::string                 capability_;           /**< The capability's name. */
+  std::uint32_t               capability_version_{}; /**< Its contract version. */
+  std::string                 implementation_;       /**< What answered: a substitute never passes for the real one. */
+  call_rule                   rule_{};               /**< The rule resolved for the call. */
+  std::string                 input_digest_;         /**< SHA-256 of the input. */
+  std::optional<std::string>  input_json_;           /**< The recorded input, when kept. */
+  std::optional<std::string>  output_json_;          /**< The recorded output of a finished call, when kept. */
+  payload_capture             capture_{};            /**< Whether the payloads were kept. */
+  call_state                  state_{};              /**< Where the call stands. */
+  std::optional<std::int64_t> reuses_;               /**< For `memoized`, the call whose value was returned. */
+  timestamp                   started_at_;           /**< When it started. */
+  std::optional<timestamp>    finished_at_;          /**< When it finished or failed. */
+  std::optional<std::string>  failure_json_;         /**< For `failed`, the failure value. */
+  bool output_is_value_{}; /**< The recorded output is the value the activity got, nothing redacted: a retry may reuse it. */
+};
+
+/**
+ * @brief The effect log: every capability call, written around the call by the engine (ADR-0032).
+ *
+ * Calls may come from any thread an activity runs on. Replay never reads the log.
+ */
+export class effect_repository {
+  database* _database;
+
+public:
+  /** @brief Attach the repository to an open database. @param target Database that must outlive this repository. */
+  explicit effect_repository(database& target) noexcept;
+
+  /**
+   * @brief Record a call as started, before the capability is called.
+   * @param request The call. Its input is kept only when the run captures payloads and it fits under the ceiling.
+   * @return The row, or a store error (`conflict` when the attempt already recorded this position).
+   */
+  auto start(const capability_call_start& request) -> std::expected<capability_call, error>;
+
+  /**
+   * @brief Record that a started call returned a value.
+   * @param id The started row.
+   * @param output_json The capability's record form of the value. Kept when the row kept its input and it fits under
+   * the ceiling; otherwise both payloads go and the row says `ceiling`.
+   * @param finished_at When it returned.
+   * @param output_is_value Whether @p output_json is the value itself, with nothing redacted, so a retry may reuse it
+   * (ADR-0031). Recorded only when the output is kept.
+   * @return The settled row, or a store error (`invalid_state` when the row isn't `started`).
+   */
+  auto finish(std::int64_t id, std::string_view output_json, timestamp finished_at, bool output_is_value = false)
+      -> std::expected<capability_call, error>;
+
+  /**
+   * @brief Record that a started call failed.
+   * @param id The started row.
+   * @param failure_json The failure value.
+   * @param failed_at When it failed.
+   * @return The settled row, or a store error.
+   */
+  auto fail(std::int64_t id, std::string_view failure_json, timestamp failed_at) -> std::expected<capability_call, error>;
+
+  /**
+   * @brief Record a call answered from an earlier attempt's finished call, without calling the capability.
+   * @param request The call, as it would have started.
+   * @param reuses The finished call whose value was returned; it belongs to the same activity.
+   * @return The `memoized` row, or a store error.
+   */
+  auto memoize(const capability_call_start& request, std::int64_t reuses) -> std::expected<capability_call, error>;
+
+  /**
+   * @brief Read one recorded call.
+   * @param id Its place in the log.
+   * @return The call, empty when absent, or a store error.
+   */
+  [[nodiscard]] auto find(std::int64_t id) const -> std::expected<std::optional<capability_call>, error>;
+
+  /**
+   * @brief Read a run's calls in the order they were made.
+   * @param run_id The run.
+   * @param activity_id Only this activity's calls, when given.
+   * @return The calls, oldest first, or a store error.
+   */
+  [[nodiscard]] auto calls(std::string_view run_id, std::optional<std::string_view> activity_id = std::nullopt) const
+      -> std::expected<std::vector<capability_call>, error>;
+
+  /**
+   * @brief Read an activity's calls from attempts other than one, for memoization (ADR-0031 §3).
+   * @param activity_id The activity.
+   * @param except_attempt_id The attempt asking.
+   * @return The calls, oldest first, or a store error.
+   */
+  [[nodiscard]] auto earlier_calls(std::string_view activity_id, std::string_view except_attempt_id) const
+      -> std::expected<std::vector<capability_call>, error>;
+
+  /**
+   * @brief Read a run's effect settings.
+   * @param run_id The run.
+   * @return Its settings, the defaults for a run that started without them, or a store error.
+   */
+  [[nodiscard]] auto settings(std::string_view run_id) const -> std::expected<effect_settings, error>;
+
+  /**
+   * @brief Drop the payloads retention allows (ADR-0032 §4): those of settled calls whose run keeps them for a period
+   * that has passed since the call settled, and whose activity can no longer be retried.
+   * @param now The time to measure retention against.
+   * @return How many calls lost their payloads, or a store error.
+   */
+  auto prune(timestamp now) -> std::expected<std::uint64_t, error>;
+
+  /**
+   * @brief Pin a Lua activity's code at its first attempt, or read the code already pinned (ADR-0031 §3).
+   *
+   * Memoization matches calls by position, so every attempt of an activity runs the same code. The first call stores
+   * @p offered; every later one returns what was stored, whatever it offers.
+   * @param activity_id The activity.
+   * @param offered The code the host serves now: its surface, source and modules.
+   * @param at When it is pinned.
+   * @return The pinned code, its modules sorted by name, or a store error.
+   */
+  auto pin_lua_code(std::string_view activity_id, const lua_activity_code& offered, timestamp at)
+      -> std::expected<lua_activity_code, error>;
 };
 
 } // namespace centurion::engine::store

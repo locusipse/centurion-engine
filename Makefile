@@ -32,6 +32,7 @@ build: $(BUILD_DIR)/build.ninja
 test: build
 	ctest --preset $(PRESET) -L unit
 	scripts/check-test-discovery.sh $(PRESET)
+	ctest --preset $(PRESET) -L swift --no-tests=ignore
 
 # Integration suites are labelled "integration"; add their run here once the
 # first suite exists so the full gate covers them.

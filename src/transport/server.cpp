@@ -1,0 +1,2173 @@
+/// @file
+/// @brief The transport's server: the listener, the I/O thread, sessions, the read pool, and the operations: reads on
+/// the pool, mutations posted to the runtime's scheduler thread.
+module;
+
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+module centurion.engine.transport;
+
+import std;
+import centurion.engine.activity;
+import centurion.engine.crypto;
+import centurion.engine.extension;
+import centurion.engine.json;
+import centurion.engine.notify;
+import centurion.engine.runtime;
+import centurion.engine.store;
+import centurion.engine.version;
+import centurion.engine.wire;
+import :hub;
+
+namespace centurion::engine::transport {
+
+namespace {
+
+constexpr std::array operation_names{
+    std::string_view{"bundle.list"},      std::string_view{"run.start_bundle"},   std::string_view{"run.start_script"},
+    std::string_view{"run.get"},          std::string_view{"run.list"},           std::string_view{"run.follow"},
+    std::string_view{"run.pause"},        std::string_view{"run.resume"},         std::string_view{"run.cancel"},
+    std::string_view{"interaction.list"}, std::string_view{"interaction.answer"}, std::string_view{"activity.pending"},
+    std::string_view{"run.effects"},
+};
+
+// The worker operations, served when the daemon has remote contracts (ADR-0014 phase 3).
+constexpr std::array worker_operation_names{
+    std::string_view{"worker.register"},   std::string_view{"activity.claim"},    std::string_view{"activity.heartbeat"},
+    std::string_view{"activity.evidence"}, std::string_view{"activity.complete"}, std::string_view{"activity.fail"},
+};
+
+// The longest an `activity.claim` waits, and the most attempts it takes at once.
+constexpr std::uint64_t max_claim_wait_ms  = 30'000;
+constexpr std::uint64_t max_claim_attempts = 64;
+
+// The longest request key a mutation accepts, in bytes (ADR-0014).
+constexpr std::size_t max_request_key_bytes = 128;
+// Interactions read per page.
+constexpr std::size_t interaction_page = 100;
+
+constexpr std::array<std::uint32_t, 1> supported_protocols{wire::protocol_version};
+
+// Events a follow job reads at most before it hands the batch back to the I/O thread.
+constexpr std::size_t follow_batch = 256;
+// The largest page `run.list` returns.
+constexpr std::uint64_t max_list_limit = 1000;
+
+// ---------------------------------------------------------------------------
+// JSON for store values
+
+auto timestamp_text(store::timestamp value) -> std::string {
+  return std::format("{:%FT%T}Z", value);
+}
+
+auto run_status_name(store::run_status status) -> std::string_view {
+  using enum store::run_status;
+  switch (status) {
+  case pending:
+    return "pending";
+  case runnable:
+    return "runnable";
+  case running:
+    return "running";
+  case waiting_activity:
+    return "waiting_activity";
+  case waiting_retry:
+    return "waiting_retry";
+  case waiting_user:
+    return "waiting_user";
+  case paused:
+    return "paused";
+  case suspended:
+    return "suspended";
+  case completed:
+    return "completed";
+  case failed:
+    return "failed";
+  case cancelled:
+    return "cancelled";
+  case nondeterministic:
+    return "nondeterministic";
+  case waiting_children:
+    return "waiting_children";
+  case waiting_timer:
+    return "waiting_timer";
+  case waiting_signal:
+    return "waiting_signal";
+  }
+  return "unknown";
+}
+
+auto parse_run_status(std::string_view name) -> std::optional<store::run_status> {
+  for (auto status = 0; status <= static_cast<int>(store::run_status::waiting_signal); ++status) {
+    if (run_status_name(static_cast<store::run_status>(status)) == name) {
+      return static_cast<store::run_status>(status);
+    }
+  }
+  return std::nullopt;
+}
+
+// Writes JSON text as a value; text that isn't JSON (never expected from the store) is written as a string.
+auto embed(json::writer& out, std::optional<std::string> const& text) -> void {
+  if (!text) {
+    out.null();
+    return;
+  }
+  if (auto document = json::document::parse(*text)) {
+    out.value(document->root());
+  } else {
+    out.value(std::string_view{*text});
+  }
+}
+
+auto optional_text(json::writer& out, std::optional<std::string> const& text) -> void {
+  if (text) {
+    out.value(std::string_view{*text});
+  } else {
+    out.null();
+  }
+}
+
+auto write_run(json::writer& out, store::workflow_run const& run) -> void {
+  out.begin_object();
+  out.key("id").value(run.id_);
+  out.key("definition_id").value(run.definition_id_);
+  out.key("root_run_id").value(run.root_run_id_);
+  out.key("parent_run_id");
+  optional_text(out, run.parent_run_id_);
+  out.key("status").value(run_status_name(run.status_));
+  out.key("last_event_sequence").value(run.last_event_sequence_);
+  out.key("input");
+  embed(out, run.input_json_);
+  out.key("result");
+  embed(out, run.result_json_);
+  out.key("error");
+  embed(out, run.error_json_);
+  out.key("created_at").value(timestamp_text(run.created_at_));
+  out.key("updated_at").value(timestamp_text(run.updated_at_));
+  out.end_object();
+}
+
+auto write_event(json::writer& out, store::workflow_event const& event) -> void {
+  out.begin_object();
+  out.key("sequence").value(event.sequence_);
+  out.key("id").value(event.id_);
+  out.key("type").value(event.event_type_);
+  out.key("command_key");
+  optional_text(out, event.command_key_);
+  out.key("activity_id");
+  optional_text(out, event.activity_id_);
+  out.key("interaction_id");
+  optional_text(out, event.interaction_id_);
+  out.key("causation_event_id");
+  optional_text(out, event.causation_event_id_);
+  out.key("correlation_id").value(event.correlation_id_);
+  out.key("payload");
+  embed(out, event.payload_json_);
+  out.key("created_at").value(timestamp_text(event.created_at_));
+  out.end_object();
+}
+
+auto write_groups(json::writer& out, std::vector<store::pending_activity_group> const& groups, detail::hub const* workers)
+    -> void {
+  out.begin_array();
+  for (auto const& group : groups) {
+    out.begin_object();
+    out.key("type").value(group.activity_type_);
+    out.key("effect").value(store::activity_effect_name(group.effect_));
+    out.key("contract_id");
+    optional_text(out, group.contract_id_);
+    out.key("served").value(group.served_);
+    // A remote contract is served while a worker has asked for work (ADR-0028).
+    out.key("served_by");
+    if (group.served_) {
+      out.value(workers != nullptr && workers->knows(group.activity_type_) ? "worker" : "in_process");
+    } else {
+      out.null();
+    }
+    out.key("activities").value(static_cast<std::uint64_t>(group.activities_));
+    out.key("runs").value(static_cast<std::uint64_t>(group.runs_));
+    out.key("oldest_created_at").value(timestamp_text(group.oldest_created_at_));
+    out.end_object();
+  }
+  out.end_array();
+}
+
+auto finished(json::writer& out) -> std::string {
+  return out.finish().value_or("null");
+}
+
+// ---------------------------------------------------------------------------
+// operation arguments
+
+using failure = wire::failure;
+
+auto invalid(std::string message) -> failure {
+  return failure{.code_ = wire::status::invalid, .message_ = std::move(message), .details_json_ = "{}"};
+}
+
+auto not_found_message(std::string message) -> failure {
+  return failure{.code_ = wire::status::not_found, .message_ = std::move(message), .details_json_ = "{}"};
+}
+
+auto not_found(std::string_view what) -> failure {
+  return failure{.code_ = wire::status::not_found, .message_ = std::format("{} does not exist", what), .details_json_ = "{}"};
+}
+
+auto internal(std::string_view message) -> failure {
+  return failure{.code_ = wire::status::internal, .message_ = std::string{message}, .details_json_ = "{}"};
+}
+
+// A request's args, parsed, with the names an operation accepts. Unknown names are refused (protocol.md, "Evolution").
+class arguments {
+  json::document _document;
+
+  explicit arguments(json::document document) : _document(std::move(document)) {
+  }
+
+public:
+  static auto parse(std::string_view text, std::initializer_list<std::string_view> accepted)
+      -> std::expected<arguments, failure> {
+    auto document = json::document::parse(text);
+    if (!document) {
+      return std::unexpected(invalid("args are not JSON"));
+    }
+    auto members = document->root().get_object();
+    if (!members) {
+      return std::unexpected(invalid("args are not an object"));
+    }
+    for (auto const& member : *members) {
+      if (!std::ranges::contains(accepted, member.key_)) {
+        return std::unexpected(invalid(std::format("unknown arg \"{}\"", member.key_)));
+      }
+    }
+    return arguments{std::move(*document)};
+  }
+
+  [[nodiscard]] auto text(std::string_view name, bool required) const -> std::expected<std::optional<std::string>, failure> {
+    auto found = _document.at_key(name);
+    if (!found || found->type() == json::value_type::null) {
+      if (required) {
+        return std::unexpected(invalid(std::format("missing arg \"{}\"", name)));
+      }
+      return std::optional<std::string>{};
+    }
+    auto value = found->get<std::string>();
+    if (!value || value->empty()) {
+      return std::unexpected(invalid(std::format("arg \"{}\" is not a non-empty string", name)));
+    }
+    return std::optional{std::move(*value)};
+  }
+
+  [[nodiscard]] auto number(std::string_view name, std::uint64_t fallback) const -> std::expected<std::uint64_t, failure> {
+    auto found = _document.at_key(name);
+    if (!found) {
+      return fallback;
+    }
+    auto value = found->get<std::uint64_t>();
+    if (!value) {
+      return std::unexpected(invalid(std::format("arg \"{}\" is not an unsigned integer", name)));
+    }
+    return *value;
+  }
+
+  // A JSON value, as compact text; @p fallback when absent.
+  [[nodiscard]] auto value(std::string_view name, std::string_view fallback) const -> std::expected<std::string, failure> {
+    auto found = _document.at_key(name);
+    if (!found) {
+      return std::string{fallback};
+    }
+    auto text = json::minify(*found);
+    if (!text) {
+      return std::unexpected(invalid(std::format("arg \"{}\" cannot be encoded", name)));
+    }
+    return std::move(*text);
+  }
+
+  // The mutation's `request_key`: required, 1 to 128 bytes.
+  [[nodiscard]] auto request_key() const -> std::expected<std::string, failure> {
+    auto key = text("request_key", true);
+    if (!key) {
+      return std::unexpected(key.error());
+    }
+    if ((*key)->size() > max_request_key_bytes) {
+      return std::unexpected(invalid(std::format("arg \"request_key\" is longer than {} bytes", max_request_key_bytes)));
+    }
+    return std::move(**key);
+  }
+
+  [[nodiscard]] auto has(std::string_view name) const -> bool {
+    auto found = _document.at_key(name);
+    return found && found->type() != json::value_type::null;
+  }
+
+  [[nodiscard]] auto flag(std::string_view name, bool fallback) const -> std::expected<bool, failure> {
+    auto found = _document.at_key(name);
+    if (!found) {
+      return fallback;
+    }
+    auto value = found->get<bool>();
+    if (!value) {
+      return std::unexpected(invalid(std::format("arg \"{}\" is not a boolean", name)));
+    }
+    return *value;
+  }
+};
+
+// ---------------------------------------------------------------------------
+// the read side: one connection per pool thread
+
+struct reader {
+  store::database               database_;
+  store::workflow_repository    workflows_;
+  store::activity_repository    activities_;
+  store::interaction_repository interactions_;
+  store::bundle_repository      bundles_;
+  store::effect_repository      effects_;
+  runtime::runtime*             host_;
+  detail::hub const*            workers_;
+
+  reader(store::database opened, runtime::runtime* host, detail::hub const* workers)
+      : database_(std::move(opened)), workflows_(database_), activities_(database_), interactions_(database_),
+        bundles_(database_), effects_(database_), host_(host), workers_(workers) {
+  }
+  reader(reader const&)                    = delete;
+  auto operator=(reader const&) -> reader& = delete;
+};
+
+// The run, when @p principal owns it; otherwise `not_found`, the same answer as for a run that doesn't exist.
+auto owned_run(reader& from, std::string_view principal, std::string_view run_id) -> std::expected<store::workflow_run, failure> {
+  auto run = from.workflows_.run(run_id);
+  if (!run) {
+    return std::unexpected(internal(run.error().message()));
+  }
+  if (!*run) {
+    return std::unexpected(not_found("workflow run"));
+  }
+  auto owners = from.workflows_.run_principals(run_id);
+  if (!owners) {
+    return std::unexpected(internal(owners.error().message()));
+  }
+  if (!std::ranges::contains(*owners, principal)) {
+    return std::unexpected(not_found("workflow run"));
+  }
+  return std::move(**run);
+}
+
+auto interaction_type_name(store::interaction_type type) -> std::string_view {
+  switch (type) {
+  case store::interaction_type::question:
+    return "question";
+  case store::interaction_type::approval:
+    return "approval";
+  case store::interaction_type::choice:
+    return "choice";
+  }
+  return "unknown";
+}
+
+auto write_interaction(json::writer& out, store::interaction_summary const& item) -> void {
+  out.begin_object().key("id").value(item.id_).key("run_id").value(item.run_id_);
+  out.key("type").value(interaction_type_name(item.type_)).key("prompt").value(item.prompt_).key("options");
+  embed(out, item.options_json_);
+  out.key("requested_at").value(timestamp_text(item.requested_at_)).key("expires_at");
+  if (item.expires_at_) {
+    out.value(timestamp_text(*item.expires_at_));
+  } else {
+    out.null();
+  }
+  out.end_object();
+}
+
+// The pending interactions of the runs @p principal owns, oldest first; with @p run_id, only that run's.
+auto pending_interactions(reader& from, std::string_view principal, std::optional<std::string_view> run_id)
+    -> std::expected<std::vector<store::interaction_summary>, failure> {
+  auto found = std::vector<store::interaction_summary>{};
+  auto after = std::optional<store::interaction_cursor>{};
+  while (true) {
+    auto page = from.interactions_.page(store::interaction_page_request{.principal_   = std::string{principal},
+                                                                        .lineage_ref_ = std::nullopt,
+                                                                        .status_      = store::interaction_status::pending,
+                                                                        .after_       = after,
+                                                                        .limit_       = interaction_page});
+    if (!page) {
+      return std::unexpected(internal(page.error().message()));
+    }
+    auto const full = page->size() == interaction_page;
+    if (!page->empty()) {
+      after = store::interaction_cursor{.requested_at_ = page->back().requested_at_, .id_ = page->back().id_};
+    }
+    for (auto& item : *page) {
+      if (!run_id || item.run_id_ == *run_id) {
+        found.push_back(std::move(item));
+      }
+    }
+    if (!full) {
+      return found;
+    }
+  }
+}
+
+auto run_get(reader& from, std::string_view principal, std::string_view args_json) -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"run_id"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto run_id = args->text("run_id", true);
+  if (!run_id) {
+    return std::unexpected(run_id.error());
+  }
+  auto run = owned_run(from, principal, **run_id);
+  if (!run) {
+    return std::unexpected(run.error());
+  }
+  // What is served changes as workers ask for work (ADR-0028), so it is read now.
+  auto const served = from.host_->served();
+  auto       groups = from.activities_.pending_activities(served.activities_, served.contracts_, run->id_);
+  if (!groups) {
+    return std::unexpected(internal(groups.error().message()));
+  }
+  auto interactions = pending_interactions(from, principal, run->id_);
+  if (!interactions) {
+    return std::unexpected(interactions.error());
+  }
+  auto out = json::writer{};
+  out.begin_object().key("run");
+  write_run(out, *run);
+  out.key("activities");
+  write_groups(out, *groups, from.workers_);
+  out.key("interactions").begin_array();
+  for (auto const& item : *interactions) {
+    write_interaction(out, item);
+  }
+  out.end_array().end_object();
+  return finished(out);
+}
+
+// ADR-0032: a run's capability calls, under the same authorization as `run.get`.
+auto run_effects(reader& from, std::string_view principal, std::string_view args_json) -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"run_id", "activity_id"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto run_id   = args->text("run_id", true);
+  auto activity = args->text("activity_id", false);
+  if (!run_id) {
+    return std::unexpected(run_id.error());
+  }
+  if (!activity) {
+    return std::unexpected(activity.error());
+  }
+  auto run = owned_run(from, principal, **run_id);
+  if (!run) {
+    return std::unexpected(run.error());
+  }
+  auto calls = from.effects_.calls(run->id_, *activity ? std::optional<std::string_view>{**activity} : std::nullopt);
+  if (!calls) {
+    return std::unexpected(internal(calls.error().message()));
+  }
+  return std::format(R"({{"calls":{}}})", runtime::effects_json(*calls));
+}
+
+auto interaction_list(reader& from, std::string_view principal, std::string_view args_json)
+    -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"run_id"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto run_id = args->text("run_id", false);
+  if (!run_id) {
+    return std::unexpected(run_id.error());
+  }
+  if (*run_id) {
+    if (auto owned = owned_run(from, principal, **run_id); !owned) {
+      return std::unexpected(owned.error());
+    }
+  }
+  auto found = pending_interactions(from, principal, *run_id ? std::optional<std::string_view>{**run_id} : std::nullopt);
+  if (!found) {
+    return std::unexpected(found.error());
+  }
+  auto out = json::writer{};
+  out.begin_object().key("interactions").begin_array();
+  for (auto const& item : *found) {
+    write_interaction(out, item);
+  }
+  out.end_array().end_object();
+  return finished(out);
+}
+
+auto bundle_list(reader& from, std::string_view principal, std::string_view args_json) -> std::expected<std::string, failure> {
+  if (auto args = arguments::parse(args_json, {}); !args) {
+    return std::unexpected(args.error());
+  }
+  constexpr std::size_t page_size = 101;
+  auto                  out       = json::writer{};
+  auto                  cursor    = std::optional<std::string>{};
+  out.begin_object().key("bundles").begin_array();
+  while (true) {
+    auto page = from.bundles_.authorized_bundles(principal, cursor, page_size);
+    if (!page) {
+      return std::unexpected(internal(page.error().message()));
+    }
+    for (auto const& entry : *page) {
+      out.begin_object().key("name").value(entry.bundle_.identity_.name_).key("version").value(entry.bundle_.identity_.version_);
+      out.key("published").value(entry.state_ == store::bundle_admission_state::published).key("input_contract");
+      embed(out, entry.bundle_.identity_.input_contract_json_);
+      out.end_object();
+    }
+    if (page->size() < page_size) {
+      break;
+    }
+    cursor = page->back().bundle_.id_;
+  }
+  out.end_array().end_object();
+  return finished(out);
+}
+
+auto run_list(reader& from, std::string_view principal, std::string_view args_json) -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"status", "after", "limit"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto status = args->text("status", false);
+  auto after  = args->text("after", false);
+  auto limit  = args->number("limit", 100);
+  if (!status || !after || !limit) {
+    return std::unexpected(!status ? status.error() : !after ? after.error() : limit.error());
+  }
+  if (*limit == 0 || *limit > max_list_limit) {
+    return std::unexpected(invalid(std::format("arg \"limit\" must be from 1 through {}", max_list_limit)));
+  }
+  auto filter = store::run_filter{};
+  if (*status && **status == "live") {
+    filter.live_only_ = true;
+  } else if (*status && **status != "all") {
+    filter.status_ = parse_run_status(**status);
+    if (!filter.status_) {
+      return std::unexpected(invalid(std::format("arg \"status\" is not live, all or a run status: \"{}\"", **status)));
+    }
+  }
+  if (*after) {
+    // A cursor names a run the principal owns; anything else is as unknown as a run that doesn't exist.
+    if (auto owned = owned_run(from, principal, **after); !owned) {
+      return std::unexpected(owned.error().code_ == wire::status::not_found ? invalid("arg \"after\" is not a run in this list")
+                                                                            : owned.error());
+    }
+  }
+  auto runs = from.workflows_.owned_runs_page(principal, filter, *after, static_cast<std::size_t>(*limit));
+  if (!runs) {
+    return std::unexpected(internal(runs.error().message()));
+  }
+  auto out = json::writer{};
+  out.begin_object().key("runs").begin_array();
+  for (auto const& run : *runs) {
+    write_run(out, run);
+  }
+  out.end_array().key("next");
+  if (runs->size() == *limit) {
+    out.value(runs->back().id_);
+  } else {
+    out.null();
+  }
+  out.end_object();
+  return finished(out);
+}
+
+auto activity_pending(reader& from, std::string_view principal, std::string_view args_json)
+    -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"run_id"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto run_id = args->text("run_id", false);
+  if (!run_id) {
+    return std::unexpected(run_id.error());
+  }
+  if (*run_id) {
+    if (auto owned = owned_run(from, principal, **run_id); !owned) {
+      return std::unexpected(owned.error());
+    }
+  }
+  auto const served = from.host_->served();
+  auto       groups = from.activities_.pending_activities(served.activities_, served.contracts_, *run_id);
+  if (!groups) {
+    return std::unexpected(internal(groups.error().message()));
+  }
+  auto out = json::writer{};
+  out.begin_object().key("groups");
+  write_groups(out, *groups, from.workers_);
+  out.end_object();
+  return finished(out);
+}
+
+// ---------------------------------------------------------------------------
+// following
+
+// ---------------------------------------------------------------------------
+// mutations: run on the scheduler's thread, on the runtime's connection (`runtime::post`)
+
+auto from_runtime(runtime::error const& failed) -> failure {
+  auto const message = std::string{failed.message()};
+  switch (failed.code()) {
+  case runtime::error_code::not_found:
+    return not_found_message(message);
+  case runtime::error_code::invalid:
+    return invalid(message);
+  case runtime::error_code::conflict:
+    return failure{.code_ = wire::status::conflict, .message_ = message, .details_json_ = "{}"};
+  case runtime::error_code::refused: {
+    // A durable refusal: "<code>\n<message>", replayed the same on a retry.
+    auto const split  = message.find('\n');
+    auto const code   = message.substr(0, split);
+    auto const reason = split == std::string::npos ? message : message.substr(split + 1);
+    if (code == "not_found") {
+      return not_found_message(reason);
+    }
+    if (code == "resource_exhausted") {
+      return failure{.code_ = wire::status::resource_exhausted, .message_ = reason, .details_json_ = "{}"};
+    }
+    return invalid(reason);
+  }
+  default:
+    return internal(message);
+  }
+}
+
+auto from_store(store::error const& failed) -> failure {
+  auto const message = std::string{failed.message()};
+  switch (failed.code()) {
+  case store::error_code::not_found:
+    return not_found_message(message);
+  case store::error_code::conflict:
+  case store::error_code::invalid_state:
+  case store::error_code::already_exists:
+    return failure{.code_ = wire::status::conflict, .message_ = message, .details_json_ = "{}"};
+  case store::error_code::invalid_data:
+    return invalid(message);
+  default:
+    return internal(message);
+  }
+}
+
+// A start's optional `budget`: an object of `input_bytes`, `result_bytes`, `evidence_bytes`, `activity_concurrency`,
+// `attempt_ceiling`, `run_deadline_ms` and `effect_log_bytes`, each an unsigned integer.
+auto parse_budget(std::string_view text) -> std::expected<runtime::run_budget, failure> {
+  auto budget = runtime::run_budget{};
+  if (text == "null") {
+    return budget;
+  }
+  auto document = json::document::parse(text);
+  if (!document) {
+    return std::unexpected(invalid("arg \"budget\" is not an object"));
+  }
+  auto members = document->root().get_object();
+  if (!members) {
+    return std::unexpected(invalid("arg \"budget\" is not an object"));
+  }
+  for (auto const& member : *members) {
+    auto number = member.value_.get<std::uint64_t>();
+    if (!number) {
+      return std::unexpected(invalid(std::format("budget \"{}\" is not an unsigned integer", member.key_)));
+    }
+    if (member.key_ == "input_bytes") {
+      budget.input_bytes_ = *number;
+    } else if (member.key_ == "result_bytes") {
+      budget.result_bytes_ = *number;
+    } else if (member.key_ == "evidence_bytes") {
+      budget.evidence_bytes_ = *number;
+    } else if (member.key_ == "activity_concurrency") {
+      budget.activity_concurrency_ = *number;
+    } else if (member.key_ == "attempt_ceiling") {
+      budget.attempt_ceiling_ = *number;
+    } else if (member.key_ == "run_deadline_ms") {
+      budget.run_deadline_ = std::chrono::milliseconds{*number};
+    } else if (member.key_ == "effect_log_bytes") {
+      budget.effect_log_bytes_ = *number;
+    } else {
+      return std::unexpected(invalid(std::format("unknown budget \"{}\"", member.key_)));
+    }
+  }
+  return budget;
+}
+
+// A start's optional `effects` (ADR-0032): what the run records of its capability calls.
+auto start_effects(arguments const& args) -> std::expected<runtime::run_effects, failure> {
+  auto text = args.value("effects", "{}");
+  if (!text) {
+    return std::unexpected(text.error());
+  }
+  auto effects = runtime::parse_effects_json(*text);
+  if (!effects) {
+    return std::unexpected(invalid(std::string{effects.error().message()}));
+  }
+  return *effects;
+}
+
+auto run_result(store::workflow_run const& run) -> std::expected<std::string, failure> {
+  auto out = json::writer{};
+  out.begin_object().key("run");
+  write_run(out, run);
+  out.end_object();
+  return finished(out);
+}
+
+auto start_bundle(runtime::runtime& host, std::string_view principal, std::string_view args_json)
+    -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"bundle", "version", "input", "request_key", "budget", "auto_resume", "effects"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto name        = args->text("bundle", true);
+  auto key         = args->request_key();
+  auto input       = args->value("input", "{}");
+  auto budget_text = args->value("budget", "null");
+  auto resume      = args->flag("auto_resume", true);
+  auto version     = args->number("version", 0);
+  for (auto const* failed :
+       {name ? nullptr : &name.error(), key ? nullptr : &key.error(), input ? nullptr : &input.error(),
+        budget_text ? nullptr : &budget_text.error(), resume ? nullptr : &resume.error(), version ? nullptr : &version.error()}) {
+    if (failed != nullptr) {
+      return std::unexpected(*failed);
+    }
+  }
+  auto budget = parse_budget(*budget_text);
+  if (!budget) {
+    return std::unexpected(budget.error());
+  }
+  auto effects = start_effects(*args);
+  if (!effects) {
+    return std::unexpected(effects.error());
+  }
+  auto run =
+      runtime::start_bundle_run(host, runtime::bundle_start{.name_       = **name,
+                                                            .version_    = *version == 0 ? std::nullopt : std::optional{*version},
+                                                            .input_json_ = *input,
+                                                            .principal_  = std::string{principal},
+                                                            .request_key_ = *key,
+                                                            .auto_resume_ = *resume,
+                                                            .budget_      = *budget,
+                                                            .effects_     = *effects});
+  if (!run) {
+    return std::unexpected(from_runtime(run.error()));
+  }
+  return run_result(*run);
+}
+
+auto start_script(runtime::runtime& host, std::string_view principal, std::string_view args_json)
+    -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"name", "source", "engine_version", "input", "request_key", "budget", "auto_resume",
+                                           "modules", "grants", "effects"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto name        = args->text("name", true);
+  auto source      = args->text("source", true);
+  auto version     = args->text("engine_version", false);
+  auto key         = args->request_key();
+  auto input       = args->value("input", "{}");
+  auto budget_text = args->value("budget", "null");
+  auto resume      = args->flag("auto_resume", true);
+  for (auto const* failed : {name ? nullptr : &name.error(), source ? nullptr : &source.error(),
+                             version ? nullptr : &version.error(), key ? nullptr : &key.error(), input ? nullptr : &input.error(),
+                             budget_text ? nullptr : &budget_text.error(), resume ? nullptr : &resume.error()}) {
+    if (failed != nullptr) {
+      return std::unexpected(*failed);
+    }
+  }
+  auto budget = parse_budget(*budget_text);
+  if (!budget) {
+    return std::unexpected(budget.error());
+  }
+  // ADR-0029: `modules` maps each module's name to its source.
+  auto modules      = std::vector<store::definition_module>{};
+  auto modules_text = args->value("modules", "{}");
+  if (!modules_text) {
+    return std::unexpected(modules_text.error());
+  }
+  auto modules_document = json::document::parse(*modules_text);
+  if (!modules_document) {
+    return std::unexpected(invalid("modules is an object of module names to Lua sources"));
+  }
+  auto members = modules_document->root().get_object();
+  if (!members) {
+    return std::unexpected(invalid("modules is an object of module names to Lua sources"));
+  }
+  for (auto const& member : *members) {
+    auto text = member.value_.get<std::string>();
+    if (!text) {
+      return std::unexpected(invalid("modules is an object of module names to Lua sources"));
+    }
+    modules.push_back(store::definition_module{
+        .name_ = std::string{member.key_}, .source_sha256_ = crypto::sha256_hex(*text), .source_ = std::move(*text)});
+  }
+  // ADR-0030: the run's grants, in the manifest's shape.
+  auto grants_text = args->value("grants", "[]");
+  if (!grants_text) {
+    return std::unexpected(grants_text.error());
+  }
+  auto grants = runtime::parse_grants_json(*grants_text);
+  if (!grants) {
+    return std::unexpected(invalid(std::string{grants.error().message()}));
+  }
+  auto effects = start_effects(*args);
+  if (!effects) {
+    return std::unexpected(effects.error());
+  }
+  auto run = runtime::start_script_run(host, runtime::script_start{.source_         = **source,
+                                                                   .name_           = **name,
+                                                                   .engine_version_ = version->value_or(""),
+                                                                   .input_json_     = *input,
+                                                                   .principal_      = std::string{principal},
+                                                                   .auto_resume_    = *resume,
+                                                                   .budget_         = *budget,
+                                                                   .request_key_    = *key,
+                                                                   .modules_        = std::move(modules),
+                                                                   .grants_         = std::move(*grants),
+                                                                   .effects_        = *effects});
+  if (!run) {
+    return std::unexpected(from_runtime(run.error()));
+  }
+  return run_result(*run);
+}
+
+auto control_name(store::run_control_operation operation) -> std::string_view {
+  switch (operation) {
+  case store::run_control_operation::pause:
+    return "pause";
+  case store::run_control_operation::resume:
+    return "resume";
+  default:
+    return "cancel";
+  }
+}
+
+// Pause, resume or cancel. Without `expected_sequence` the control is fenced on the sequence read here: on the
+// scheduler's thread, between passes, only another process can move the run in between.
+auto control(runtime::runtime& host, std::string_view principal, std::string_view args_json,
+             store::run_control_operation operation) -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"run_id", "request_key", "expected_sequence", "reason"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto run_id   = args->text("run_id", true);
+  auto key      = args->request_key();
+  auto reason   = args->text("reason", false);
+  auto expected = args->number("expected_sequence", 0);
+  for (auto const* failed : {run_id ? nullptr : &run_id.error(), key ? nullptr : &key.error(), reason ? nullptr : &reason.error(),
+                             expected ? nullptr : &expected.error()}) {
+    if (failed != nullptr) {
+      return std::unexpected(*failed);
+    }
+  }
+  auto const name     = control_name(operation);
+  auto const fenced   = args->has("expected_sequence");
+  auto       sequence = *expected;
+  if (!fenced) {
+    auto run = host.workflows().run(**run_id);
+    if (!run) {
+      return std::unexpected(internal(run.error().message()));
+    }
+    // A missing run goes on to the control, which refuses it as it refuses one the principal doesn't own.
+    sequence = *run ? (**run).last_event_sequence_ : 0;
+  }
+  auto result = host.controls().control(store::run_control_request{
+      .operation_               = operation,
+      .lineage_ref_             = std::nullopt,
+      .run_id_                  = **run_id,
+      .expected_event_sequence_ = sequence,
+      .correlation_id_          = **run_id,
+      .reason_                  = reason->value_or(std::format("{} requested over the daemon socket", name)),
+      .requested_at_            = runtime::utc_now(),
+      .request_                 = store::request_identity{.scope_            = std::string{principal},
+                                                          .key_              = *key,
+                                                          .operation_digest_ = crypto::sha256_hex(
+                                                              std::format("{}\n{}\n{}", name, **run_id, fenced ? sequence : 0))},
+      .event_factory_           = [&host](std::string_view, std::string_view event_type, std::optional<std::string_view>,
+                                          std::uint64_t generation,
+                                          std::uint64_t) -> std::expected<store::run_control_event_values, store::error> {
+        return store::run_control_event_values{
+            .id_           = host.new_identifier(),
+            .payload_json_ = std::format(R"json({{"schema_version":1,"control_generation":{},"event_type":"{}"}})json",
+                                         generation, event_type)};
+      },
+  });
+  if (!result) {
+    auto failed = from_store(result.error());
+    if (failed.code_ == wire::status::conflict) {
+      // Name the run's current sequence, so the caller can decide again on what it now sees.
+      if (auto run = host.workflows().run(**run_id); run && *run) {
+        failed.details_json_ = std::format(R"({{"sequence":{}}})", (**run).last_event_sequence_);
+      }
+    }
+    return std::unexpected(std::move(failed));
+  }
+  auto out = json::writer{};
+  out.begin_object().key("run");
+  write_run(out, result->run_);
+  out.key("replayed").value(result->replayed_).key("achieved").value(result->achieved_state_);
+  out.end_object();
+  return finished(out);
+}
+
+auto interaction_answer(runtime::runtime& host, std::string_view principal, std::string_view args_json)
+    -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"interaction_id", "answer", "request_key"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto id     = args->text("interaction_id", true);
+  auto key    = args->request_key();
+  auto answer = args->value("answer", "");
+  for (auto const* failed : {id ? nullptr : &id.error(), key ? nullptr : &key.error(), answer ? nullptr : &answer.error()}) {
+    if (failed != nullptr) {
+      return std::unexpected(*failed);
+    }
+  }
+  if (answer->empty()) {
+    return std::unexpected(invalid("missing arg \"answer\""));
+  }
+  auto const digest   = crypto::sha256_hex(*answer);
+  auto       answered = host.interactions().answer(store::interaction_answer_request{
+      .lineage_ref_           = std::nullopt,
+      .interaction_id_        = **id,
+      .response_json_         = *answer,
+      .response_sha256_       = digest,
+      .expected_run_sequence_ = std::nullopt,
+      .event_id_              = host.new_identifier(),
+      .correlation_id_        = **id,
+      .answered_at_           = runtime::utc_now(),
+      .request_ = store::request_identity{.scope_            = std::string{principal},
+                                          .key_              = *key,
+                                          .operation_digest_ = crypto::sha256_hex(std::format("answer\n{}\n\n{}", **id, digest))},
+  });
+  if (!answered) {
+    return std::unexpected(from_store(answered.error()));
+  }
+  auto out = json::writer{};
+  out.begin_object().key("id").value(answered->value_.id_).key("run_id").value(answered->value_.run_id_);
+  out.key("outcome").value(answered->achieved_state_ ? "achieved" : "answered");
+  out.key("replayed").value(answered->replayed_).key("released").value(answered->released_).end_object();
+  return finished(out);
+}
+
+// ---------------------------------------------------------------------------
+// remote workers (ADR-0014 phase 3, ADR-0028)
+
+// A fence from @p args_json: the members `activity_id`, `attempt_id` and `lease_generation` of the object itself, or of
+// its `fence` member.
+auto parse_fence(json::value const& object) -> std::expected<detail::fence, failure> {
+  auto activity   = object.at_key("activity_id").and_then([](json::value found) { return found.get<std::string>(); });
+  auto attempt    = object.at_key("attempt_id").and_then([](json::value found) { return found.get<std::string>(); });
+  auto generation = object.at_key("lease_generation").and_then([](json::value found) { return found.get<std::uint64_t>(); });
+  if (!activity || !attempt || !generation || activity->empty() || attempt->empty()) {
+    return std::unexpected(invalid("a fence is activity_id, attempt_id and lease_generation"));
+  }
+  return detail::fence{
+      .activity_id_ = std::move(*activity), .attempt_id_ = std::move(*attempt), .lease_generation_ = *generation};
+}
+
+auto fenced(std::string_view what) -> failure {
+  return failure{.code_         = wire::status::fenced,
+                 .message_      = std::format("{}: the attempt isn't this worker's current one; abandon it", what),
+                 .details_json_ = "{}"};
+}
+
+auto effect_kind_name(store::effect_record_kind kind) -> std::string_view {
+  switch (kind) {
+  case store::effect_record_kind::intent:
+    return "intent";
+  case store::effect_record_kind::checkpoint:
+    return "checkpoint";
+  case store::effect_record_kind::evidence:
+    return "evidence";
+  }
+  return "evidence";
+}
+
+// The answer to an `activity.claim`: each attempt with its input and the evidence earlier attempts recorded (S5).
+auto claim_result(reader& from, std::vector<std::shared_ptr<detail::attempt>> const& attempts, std::chrono::milliseconds lease)
+    -> std::expected<std::string, failure> {
+  auto out = json::writer{};
+  out.begin_object().key("attempts").begin_array();
+  for (auto const& given : attempts) {
+    auto const& activity = given->context_.claim_.activity_;
+    out.begin_object();
+    out.key("activity_id").value(given->fence_.activity_id_).key("attempt_id").value(given->fence_.attempt_id_);
+    out.key("lease_generation").value(given->fence_.lease_generation_);
+    out.key("lease_expires_at").value(timestamp_text(runtime::utc_now() + lease));
+    out.key("contract").value(given->contract_).key("run_id").value(activity.run_id_);
+    out.key("attempt").value(activity.attempt_count_).key("input");
+    embed(out, std::optional<std::string>{activity.input_json_});
+    out.key("evidence").begin_array();
+    if (auto evidence = extension::load_evidence(from.activities_, activity.id_)) {
+      for (auto const& record : evidence->records()) {
+        out.begin_object().key("attempt_id").value(record.attempt_id_).key("kind").value(effect_kind_name(record.kind_));
+        out.key("operation_key").value(record.operation_key_).key("content");
+        embed(out, std::optional<std::string>{record.content_json_});
+        out.key("terminal").value(record.terminal_).end_object();
+      }
+    } else {
+      return std::unexpected(internal(evidence.error().message()));
+    }
+    out.end_array().end_object();
+  }
+  out.end_array().end_object();
+  return finished(out);
+}
+
+struct follow_args {
+  std::string   run_id_;
+  std::uint64_t after_sequence_{};
+  bool          until_settled_{true};
+};
+
+auto parse_follow(std::string_view args_json) -> std::expected<follow_args, failure> {
+  auto args = arguments::parse(args_json, {"run_id", "after_sequence", "until_settled"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto run_id = args->text("run_id", true);
+  auto after  = args->number("after_sequence", 0);
+  auto until  = args->flag("until_settled", true);
+  if (!run_id || !after || !until) {
+    return std::unexpected(!run_id ? run_id.error() : !after ? after.error() : until.error());
+  }
+  return follow_args{.run_id_ = std::move(**run_id), .after_sequence_ = *after, .until_settled_ = *until};
+}
+
+// What one follow step read: the events after the cursor (at most a batch), and whether the stream is done.
+struct follow_step {
+  std::vector<std::string> events_;    // each event's data JSON
+  std::uint64_t            cursor_{};  // the last sequence read, or the cursor given
+  bool                     more_{};    // a full batch: read again at once
+  bool                     settled_{}; // the run is settled and every event was read
+};
+
+auto follow_once(reader& from, std::string_view run_id, std::uint64_t cursor, bool until_settled)
+    -> std::expected<follow_step, failure> {
+  auto run = from.workflows_.run(run_id);
+  if (!run || !*run) {
+    return std::unexpected(!run ? internal(run.error().message()) : not_found("workflow run"));
+  }
+  auto events = from.workflows_.events(run_id, cursor);
+  if (!events) {
+    return std::unexpected(internal(events.error().message()));
+  }
+  auto step = follow_step{.events_ = {}, .cursor_ = cursor, .more_ = false, .settled_ = false};
+  for (auto const& event : *events) {
+    if (step.events_.size() == follow_batch) {
+      step.more_ = true;
+      break;
+    }
+    auto out = json::writer{};
+    write_event(out, event);
+    step.events_.push_back(finished(out));
+    step.cursor_ = event.sequence_;
+  }
+  // The run was read before its events, so a run read as settled has nothing after the events read here.
+  step.settled_ = until_settled && !step.more_ && runtime::settled((*run)->status_);
+  return step;
+}
+
+// ---------------------------------------------------------------------------
+// sockets
+
+auto system_error(std::string_view what) -> error {
+  return error{error_code::system, std::format("{}: {}", what, std::strerror(errno))};
+}
+
+auto set_nonblocking(int descriptor) -> bool {
+  auto const flags = ::fcntl(descriptor, F_GETFL, 0);
+  return flags >= 0 && ::fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+
+auto peer_uid(int descriptor) -> std::optional<::uid_t> {
+#if defined(__APPLE__)
+  auto uid = ::uid_t{};
+  auto gid = ::gid_t{};
+  if (::getpeereid(descriptor, &uid, &gid) != 0) {
+    return std::nullopt;
+  }
+  return uid;
+#else
+  auto credentials = ::ucred{};
+  auto length      = static_cast<::socklen_t>(sizeof credentials);
+  if (::getsockopt(descriptor, SOL_SOCKET, SO_PEERCRED, &credentials, &length) != 0) {
+    return std::nullopt;
+  }
+  return credentials.uid;
+#endif
+}
+
+// Binds a listening socket at @p path, removing a stale socket file first (the caller holds the daemon lock).
+auto listen_at(std::filesystem::path const& path) -> std::expected<int, error> {
+  auto const text = path.string();
+  if (text.size() > max_socket_path_bytes) {
+    return std::unexpected(
+        error{error_code::invalid, std::format("socket path {} is longer than {} bytes; choose a shorter one with --socket", text,
+                                               max_socket_path_bytes)});
+  }
+  auto status = std::error_code{};
+  if (std::filesystem::is_socket(path, status)) {
+    std::filesystem::remove(path, status);
+  } else if (std::filesystem::exists(path, status)) {
+    return std::unexpected(error{error_code::invalid, std::format("{} exists and is not a socket", text)});
+  }
+  auto const descriptor = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  if (descriptor < 0) {
+    return std::unexpected(system_error("cannot create a socket"));
+  }
+  ::fcntl(descriptor, F_SETFD, FD_CLOEXEC);
+  auto address       = ::sockaddr_un{};
+  address.sun_family = AF_UNIX;
+  std::ranges::copy(text, address.sun_path);
+  // Owner-only from the moment it exists; the peer check on accept is the second gate.
+  auto const previous = ::umask(0177);
+  auto const bound    = ::bind(descriptor, reinterpret_cast<::sockaddr const*>(&address), sizeof address);
+  ::umask(previous);
+  if (bound != 0 || ::chmod(text.c_str(), 0600) != 0 || ::listen(descriptor, 64) != 0 || !set_nonblocking(descriptor)) {
+    auto failure = system_error(std::format("cannot listen on {}", text));
+    ::close(descriptor);
+    return std::unexpected(std::move(failure));
+  }
+  return descriptor;
+}
+
+} // namespace
+
+auto served_operations() -> std::span<std::string_view const> {
+  return operation_names;
+}
+
+// ---------------------------------------------------------------------------
+// the server's state
+
+/// @cond internal
+struct server::state {
+  using job = std::function<void(reader&)>;
+
+  // A stream opened by `run.follow`. Lives on the I/O thread.
+  struct follower {
+    std::string          run_id_;
+    std::uint64_t        cursor_{};
+    bool                 until_settled_{true};
+    bool                 busy_{};       // a follow job is out
+    bool                 dirty_{};      // something may have committed since the last job
+    std::size_t          backlog_{};    // events queued while the session's output hasn't drained
+    std::uint64_t        generation_{}; // tells this stream's jobs from an earlier stream's under a reused id
+    notify::registration wake_;         // the run notifier's subscription; destroyed on the I/O thread
+  };
+
+  struct session {
+    int                               descriptor_{-1};
+    wire::frame_reader                reader_;
+    std::string                       output_;
+    bool                              greeted_{};
+    bool                              closing_{}; // flush, then close
+    std::string                       principal_;
+    std::unordered_set<std::uint64_t> open_;      // unary requests in flight
+    std::map<std::uint64_t, follower> followers_; // by request id
+    std::uint64_t                     streams_{}; // followers opened, for their generations
+  };
+
+  // What a pool job hands back to the I/O thread.
+  struct delivery {
+    std::uint64_t                       session_{};
+    std::uint64_t                       request_{};
+    std::optional<wire::response>       response_{}; // a unary answer
+    bool                                follow_{};   // a follow step's outcome
+    std::expected<follow_step, failure> step_{};
+    bool                                first_step_{}; // the step that checked ownership
+    std::uint64_t                       generation_{}; // the follower a step was for
+  };
+
+  runtime::runtime*            host_;
+  std::filesystem::path        database_;
+  std::filesystem::path        socket_;
+  serve_options                options_;
+  std::shared_ptr<detail::hub> hub_; // remote workers, or none
+  std::string                  engine_version_;
+  int                          listener_{-1};
+  std::array<int, 2>           wake_{-1, -1};
+  std::atomic_bool             stopping_{false};
+  std::thread                  io_;
+  std::vector<std::thread>     pool_;
+
+  std::mutex              jobs_mutex_;
+  std::condition_variable jobs_ready_;
+  std::deque<job>         jobs_;
+  bool                    jobs_closed_{};
+
+  std::mutex                                        inbox_mutex_;
+  std::deque<delivery>                              deliveries_;
+  std::set<std::pair<std::uint64_t, std::uint64_t>> hints_; // (session, request) whose run committed
+
+  // Mutations posted to the runtime and not yet delivered: `stop` waits for them, since they deliver into this state.
+  std::mutex              writes_mutex_;
+  std::condition_variable writes_done_;
+  std::size_t             writes_{};
+
+  std::map<std::uint64_t, session> sessions_; // I/O thread only
+  std::uint64_t                    next_session_{1};
+
+  auto wake() -> void {
+    auto const byte = char{1};
+    static_cast<void>(::write(wake_[1], &byte, 1));
+  }
+
+  auto post(job work) -> void {
+    {
+      auto const guard = std::lock_guard{jobs_mutex_};
+      jobs_.push_back(std::move(work));
+    }
+    jobs_ready_.notify_one();
+  }
+
+  auto deliver(delivery item) -> void {
+    {
+      auto const guard = std::lock_guard{inbox_mutex_};
+      deliveries_.push_back(std::move(item));
+    }
+    wake();
+  }
+
+  // -------------------------------------------------------------------------
+  // pool threads
+
+  auto pool_thread() -> void {
+    auto opened = store::database::open(store::options{.path_         = database_,
+                                                       .busy_timeout_ = std::chrono::seconds{5},
+                                                       .durability_   = store::durability::normal,
+                                                       .create_       = false});
+    auto from   = opened ? std::optional<reader>{std::in_place, std::move(*opened), host_, hub_.get()} : std::nullopt;
+    while (true) {
+      auto work = job{};
+      {
+        auto lock = std::unique_lock{jobs_mutex_};
+        jobs_ready_.wait(lock, [&] { return jobs_closed_ || !jobs_.empty(); });
+        if (jobs_.empty()) {
+          return;
+        }
+        work = std::move(jobs_.front());
+        jobs_.pop_front();
+      }
+      if (from) {
+        work(*from);
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // the I/O thread
+
+  auto send(session& to, wire::server_message const& message) -> void {
+    auto body = wire::encode(message);
+    if (!body) {
+      body = wire::encode(
+          wire::server_message{wire::connection_error{.failure_ = internal("cannot encode a message"), .supported_ = {}}});
+    }
+    auto frame = wire::encode_frame(*body);
+    if (frame) {
+      to.output_ += *frame;
+    }
+  }
+
+  auto refuse(session& to, wire::status code, std::string message) -> void {
+    send(to, wire::connection_error{.failure_   = {.code_ = code, .message_ = std::move(message), .details_json_ = "{}"},
+                                    .supported_ = {}});
+    to.closing_ = true;
+  }
+
+  auto handshake(std::uint64_t, session& to, wire::client_message const& message, ::uid_t uid) -> void {
+    auto const* hello = std::get_if<wire::hello>(&message);
+    if (hello == nullptr) {
+      refuse(to, wire::status::protocol, "the first frame must be hello");
+      return;
+    }
+    auto const chosen = wire::negotiate(*hello, supported_protocols);
+    if (!chosen) {
+      send(to, wire::connection_error{.failure_   = {.code_         = wire::status::unsupported_protocol,
+                                                     .message_      = "no common protocol version",
+                                                     .details_json_ = "{}"},
+                                      .supported_ = {supported_protocols.begin(), supported_protocols.end()}});
+      to.closing_ = true;
+      return;
+    }
+    // The daemon's own uid, the only one admitted, is principals by scope (ADR-0027): `--principal alice` in-process is
+    // the same owner. Another uid would be `unix:<uid>:<scope>`.
+    to.principal_ = uid == ::geteuid() ? hello->scope_ : std::format("unix:{}:{}", uid, hello->scope_);
+    to.greeted_   = true;
+    auto ops      = std::vector<std::string>{operation_names.begin(), operation_names.end()};
+    if (hub_) {
+      ops.insert(ops.end(), worker_operation_names.begin(), worker_operation_names.end());
+    }
+    send(to,
+         wire::welcome{.protocol_  = *chosen,
+                       .engine_    = engine_version_,
+                       .principal_ = to.principal_,
+                       .ops_       = std::move(ops),
+                       .limits_    = {.max_frame_bytes_ = options_.max_frame_bytes_, .max_in_flight_ = options_.max_in_flight_}});
+  }
+
+  auto request(std::uint64_t id, session& to, wire::request const& message) -> void {
+    auto const answer = [&](failure value) {
+      send(to, wire::response{.id_ = message.id_, .outcome_ = std::unexpected(std::move(value))});
+    };
+    if (to.open_.contains(message.id_) || to.followers_.contains(message.id_)) {
+      answer(invalid(std::format("request id {} is already open", message.id_)));
+      return;
+    }
+    if (to.open_.size() + to.followers_.size() >= options_.max_in_flight_) {
+      answer(failure{.code_         = wire::status::resource_exhausted,
+                     .message_      = std::format("at most {} requests may be open", options_.max_in_flight_),
+                     .details_json_ = "{}"});
+      return;
+    }
+    if (stopping_.load()) {
+      answer(failure{.code_ = wire::status::unavailable, .message_ = "the daemon is stopping", .details_json_ = "{}"});
+      return;
+    }
+    auto const& op = message.op_;
+    if (op == "run.follow") {
+      auto args = parse_follow(message.args_json_);
+      if (!args) {
+        answer(args.error());
+        return;
+      }
+      auto& follow          = to.followers_[message.id_];
+      follow.run_id_        = args->run_id_;
+      follow.cursor_        = args->after_sequence_;
+      follow.until_settled_ = args->until_settled_;
+      follow.generation_    = ++to.streams_;
+      // Subscribe before the first read, so nothing committed after that read is missed. A hint for a run the
+      // principal turns out not to own only marks a follower that is about to be dropped.
+      follow.wake_ = host_->notifier().subscribe_run(
+          follow.run_id_, [this, session = id, request = message.id_](std::string_view, std::uint64_t) {
+            {
+              auto const guard = std::lock_guard{inbox_mutex_};
+              hints_.emplace(session, request);
+            }
+            wake();
+          });
+      dispatch_follow(id, message.id_, follow, to.principal_, true);
+      return;
+    }
+    if (std::ranges::contains(worker_operation_names, op)) {
+      worker_request(id, to, message);
+      return;
+    }
+    using mutation   = std::function<std::expected<std::string, failure>(runtime::runtime&, std::string_view, std::string_view)>;
+    auto write       = mutation{};
+    using control_op = store::run_control_operation;
+    if (op == "run.start_bundle") {
+      write = start_bundle;
+    } else if (op == "run.start_script") {
+      write = start_script;
+    } else if (op == "run.pause" || op == "run.resume" || op == "run.cancel") {
+      auto const which = op == "run.pause" ? control_op::pause : op == "run.resume" ? control_op::resume : control_op::cancel;
+      write            = [which](runtime::runtime& host, std::string_view principal, std::string_view args) {
+        return control(host, principal, args, which);
+      };
+    } else if (op == "interaction.answer") {
+      write = interaction_answer;
+    }
+    if (write) {
+      to.open_.insert(message.id_);
+      {
+        auto const guard = std::lock_guard{writes_mutex_};
+        ++writes_;
+      }
+      // On the scheduler's thread, between passes, in arrival order; a pass follows at once.
+      host_->post(
+          [this, id, request = message.id_, principal = to.principal_, args = message.args_json_, write = std::move(write)] {
+            auto outcome = std::expected<std::string, failure>{};
+            try {
+              outcome = write(*host_, principal, args);
+            } catch (std::exception const& thrown) {
+              outcome = std::unexpected(internal(thrown.what()));
+            }
+            deliver(delivery{.session_    = id,
+                             .request_    = request,
+                             .response_   = wire::response{.id_ = request, .outcome_ = std::move(outcome)},
+                             .follow_     = false,
+                             .step_       = {},
+                             .first_step_ = false,
+                             .generation_ = 0});
+            {
+              auto const guard = std::lock_guard{writes_mutex_};
+              --writes_;
+            }
+            writes_done_.notify_all();
+          });
+      return;
+    }
+    using operation = std::expected<std::string, failure> (*)(reader&, std::string_view, std::string_view);
+    auto handler    = operation{};
+    if (op == "bundle.list") {
+      handler = bundle_list;
+    } else if (op == "interaction.list") {
+      handler = interaction_list;
+    } else if (op == "run.get") {
+      handler = run_get;
+    } else if (op == "run.list") {
+      handler = run_list;
+    } else if (op == "run.effects") {
+      handler = run_effects;
+    } else if (op == "activity.pending") {
+      handler = activity_pending;
+    } else {
+      answer(invalid(std::format("unknown op \"{}\"", op)));
+      return;
+    }
+    to.open_.insert(message.id_);
+    post([this, id, request = message.id_, principal = to.principal_, args = message.args_json_, handler](reader& from) {
+      auto outcome = std::expected<std::string, failure>{};
+      try {
+        outcome = handler(from, principal, args);
+      } catch (std::exception const& thrown) {
+        outcome = std::unexpected(internal(thrown.what()));
+      }
+      deliver(delivery{.session_    = id,
+                       .request_    = request,
+                       .response_   = wire::response{.id_ = request, .outcome_ = std::move(outcome)},
+                       .follow_     = false,
+                       .step_       = {},
+                       .first_step_ = false,
+                       .generation_ = 0});
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // remote workers, on the I/O thread
+
+  // Answers a claim on the read pool, which reads the earlier attempts' evidence.
+  auto answer_claim(detail::ready_claim ready) -> void {
+    post([this, ready = std::move(ready), lease = hub_->lease()](reader& from) {
+      auto outcome = std::expected<std::string, failure>{};
+      try {
+        outcome = claim_result(from, ready.attempts_, lease);
+      } catch (std::exception const& thrown) {
+        outcome = std::unexpected(internal(thrown.what()));
+      }
+      deliver(delivery{.session_    = ready.session_,
+                       .request_    = ready.request_,
+                       .response_   = wire::response{.id_ = ready.request_, .outcome_ = std::move(outcome)},
+                       .follow_     = false,
+                       .step_       = {},
+                       .first_step_ = false,
+                       .generation_ = 0});
+    });
+  }
+
+  auto worker_request(std::uint64_t id, session& to, wire::request const& message) -> void {
+    auto const answer = [&](std::expected<std::string, failure> outcome) {
+      send(to, wire::response{.id_ = message.id_, .outcome_ = std::move(outcome)});
+    };
+    if (!hub_) {
+      answer(std::unexpected(failure{.code_         = wire::status::unsupported,
+                                     .message_      = "this daemon accepts no remote contracts (serve --remote-contracts)",
+                                     .details_json_ = "{}"}));
+      return;
+    }
+    auto const& op       = message.op_;
+    auto        document = json::document::parse(message.args_json_);
+    if (!document || !document->root().get_object()) {
+      answer(std::unexpected(invalid("args are not an object")));
+      return;
+    }
+    auto const root   = document->root();
+    auto const closed = [&](std::initializer_list<std::string_view> accepted) -> std::optional<failure> {
+      for (auto const& member : *root.get_object()) {
+        if (!std::ranges::contains(accepted, member.key_)) {
+          return invalid(std::format("unknown arg \"{}\"", member.key_));
+        }
+      }
+      return std::nullopt;
+    };
+    if (op == "worker.register") {
+      if (auto refused = closed({"worker", "contracts"})) {
+        answer(std::unexpected(*refused));
+        return;
+      }
+      auto name      = root.at_key("worker").and_then([](json::value found) { return found.get<std::string>(); });
+      auto contracts = std::vector<std::string>{};
+      if (auto list = root.at_key("contracts").and_then([](json::value found) { return found.get_array(); })) {
+        for (auto const item : *list) {
+          if (auto text = item.get<std::string>()) {
+            contracts.push_back(std::move(*text));
+          }
+        }
+      }
+      if (!name || name->empty()) {
+        answer(std::unexpected(invalid("missing arg \"worker\"")));
+        return;
+      }
+      auto const names = contracts;
+      if (auto registered = hub_->register_worker(id, std::move(*name), std::move(contracts)); !registered) {
+        answer(std::unexpected(invalid(registered.error())));
+        return;
+      }
+      auto out = json::writer{};
+      out.begin_object().key("contracts").begin_array();
+      for (auto const& contract : names) {
+        out.value(contract);
+      }
+      out.end_array().key("lease_ms").value(static_cast<std::uint64_t>(hub_->lease().count())).end_object();
+      answer(finished(out));
+      return;
+    }
+    if (!hub_->registered(id)) {
+      answer(std::unexpected(invalid("call worker.register first")));
+      return;
+    }
+    if (op == "activity.claim") {
+      if (auto refused = closed({"max", "wait_ms"})) {
+        answer(std::unexpected(*refused));
+        return;
+      }
+      auto const max  = root.at_key("max").and_then([](json::value found) { return found.get<std::uint64_t>(); }).value_or(1);
+      auto const wait = root.at_key("wait_ms").and_then([](json::value found) { return found.get<std::uint64_t>(); }).value_or(0);
+      if (max == 0 || max > max_claim_attempts || wait > max_claim_wait_ms) {
+        answer(std::unexpected(
+            invalid(std::format("max is 1 to {}, and wait_ms at most {}", max_claim_attempts, max_claim_wait_ms))));
+        return;
+      }
+      to.open_.insert(message.id_);
+      if (auto ready = hub_->claim(id, message.id_, static_cast<std::size_t>(max), std::chrono::milliseconds{wait})) {
+        answer_claim(std::move(*ready));
+      }
+      return;
+    }
+    auto const fence_of = [&]() -> std::expected<detail::fence, failure> {
+      if (op == "activity.heartbeat") {
+        return parse_fence(root);
+      }
+      auto nested = root.at_key("fence");
+      if (!nested) {
+        return std::unexpected(invalid("missing arg \"fence\""));
+      }
+      return parse_fence(*nested);
+    }();
+    if (!fence_of) {
+      answer(std::unexpected(fence_of.error()));
+      return;
+    }
+    if (op == "activity.heartbeat") {
+      if (auto refused = closed({"activity_id", "attempt_id", "lease_generation"})) {
+        answer(std::unexpected(*refused));
+        return;
+      }
+      auto beat = hub_->heartbeat(id, *fence_of);
+      if (!beat) {
+        answer(std::unexpected(fenced("heartbeat")));
+        return;
+      }
+      answer(beat->stop_ ? std::string{R"({"stop":true,"reason":"control"})"} : std::string{R"({"stop":false})"});
+      return;
+    }
+    if (op == "activity.complete") {
+      if (auto refused = closed({"fence", "result"})) {
+        answer(std::unexpected(*refused));
+        return;
+      }
+      auto result = root.at_key("result");
+      auto text   = result ? json::minify(*result) : std::expected<std::string, json::error>{std::unexpected(result.error())};
+      if (!text) {
+        answer(std::unexpected(invalid("missing arg \"result\"")));
+        return;
+      }
+      auto settled = hub_->settle(id, *fence_of,
+                                  activity::execution_result{.status_        = activity::execution_status::succeeded,
+                                                             .result_json_   = *text,
+                                                             .error_class_   = {},
+                                                             .error_message_ = {},
+                                                             .error_json_    = std::nullopt,
+                                                             .retry_after_   = std::nullopt},
+                                  crypto::sha256_hex("complete\n" + *text));
+      answer(settled ? std::expected<std::string, failure>{std::format(R"({{"repeated":{}}})", *settled)}
+                     : std::unexpected(fenced("complete")));
+      return;
+    }
+    if (op == "activity.fail") {
+      if (auto refused = closed({"fence", "error_class", "message", "error", "retryable"})) {
+        answer(std::unexpected(*refused));
+        return;
+      }
+      auto error_class = root.at_key("error_class").and_then([](json::value found) { return found.get<std::string>(); });
+      auto text        = root.at_key("message").and_then([](json::value found) { return found.get<std::string>(); });
+      auto retryable   = root.at_key("retryable").and_then([](json::value found) { return found.get<bool>(); }).value_or(false);
+      if (!error_class || error_class->empty() || !text) {
+        answer(std::unexpected(invalid("error_class and message are strings")));
+        return;
+      }
+      // The error, as a workflow sees it (ADR-0020): the worker's own, or one built from the class and message.
+      auto error_json = std::string{};
+      if (auto given = root.at_key("error")) {
+        auto minified = json::minify(*given);
+        if (!minified || given->type() != json::value_type::object) {
+          answer(std::unexpected(invalid("error is an object")));
+          return;
+        }
+        error_json = std::move(*minified);
+      } else {
+        auto built = json::writer{};
+        built.begin_object().key("code").value(*error_class).key("message").value(*text).key("retryable").value(retryable);
+        error_json = built.end_object().finish().value_or("{}");
+      }
+      auto const digest  = crypto::sha256_hex(std::format("fail\n{}\n{}\n{}", *error_class, *text, error_json));
+      auto       settled = hub_->settle(id, *fence_of,
+                                        activity::execution_result{.status_        = activity::execution_status::failed,
+                                                                   .result_json_   = std::nullopt,
+                                                                   .error_class_   = std::move(*error_class),
+                                                                   .error_message_ = std::move(*text),
+                                                                   .error_json_    = std::move(error_json),
+                                                                   .retry_after_   = std::nullopt},
+                                        digest);
+      answer(settled ? std::expected<std::string, failure>{std::format(R"({{"repeated":{}}})", *settled)}
+                     : std::unexpected(fenced("fail")));
+      return;
+    }
+    // activity.evidence: published through the attempt's own publisher, on the scheduler's thread (ADR-0028).
+    if (auto refused = closed({"fence", "kind", "operation_key", "content", "terminal"})) {
+      answer(std::unexpected(*refused));
+      return;
+    }
+    auto kind     = root.at_key("kind").and_then([](json::value found) { return found.get<std::string>(); });
+    auto key      = root.at_key("operation_key").and_then([](json::value found) { return found.get<std::string>(); });
+    auto terminal = root.at_key("terminal").and_then([](json::value found) { return found.get<bool>(); }).value_or(false);
+    auto content  = root.at_key("content");
+    auto text     = content ? json::minify(*content) : std::expected<std::string, json::error>{std::unexpected(content.error())};
+    if (!kind || (*kind != "intent" && *kind != "checkpoint" && *kind != "evidence") || !key || key->empty() || !text) {
+      answer(std::unexpected(invalid("kind is intent, checkpoint or evidence; operation_key a string; content a JSON value")));
+      return;
+    }
+    auto held = hub_->held(id, *fence_of);
+    if (!held) {
+      answer(std::unexpected(fenced("evidence")));
+      return;
+    }
+    to.open_.insert(message.id_);
+    {
+      auto const guard = std::lock_guard{writes_mutex_};
+      ++writes_;
+    }
+    host_->post([this, id, request = message.id_, attempt = *held, kind = *kind, key = *key, text = *text, terminal] {
+      auto outcome = std::expected<std::string, failure>{};
+      try {
+        auto publisher =
+            extension::evidence_publisher{host_->activities(), attempt->context_, [this] { return host_->new_identifier(); }};
+        auto const now       = runtime::utc_now();
+        auto       published = kind == "intent"       ? publisher.publish_intent(key, text, now)
+                               : kind == "checkpoint" ? publisher.publish_checkpoint(key, text, now)
+                                                      : publisher.publish_evidence(key, text, terminal, std::nullopt, now);
+        if (published) {
+          outcome = std::format(R"({{"repeated":{}}})", published->replayed_);
+        } else if (published.error().code() == store::error_code::conflict ||
+                   published.error().code() == store::error_code::invalid_state) {
+          outcome = std::unexpected(failure{
+              .code_ = wire::status::conflict, .message_ = std::string{published.error().message()}, .details_json_ = "{}"});
+        } else {
+          outcome = std::unexpected(invalid(std::string{published.error().message()}));
+        }
+      } catch (std::exception const& thrown) {
+        outcome = std::unexpected(internal(thrown.what()));
+      }
+      deliver(delivery{.session_    = id,
+                       .request_    = request,
+                       .response_   = wire::response{.id_ = request, .outcome_ = std::move(outcome)},
+                       .follow_     = false,
+                       .step_       = {},
+                       .first_step_ = false,
+                       .generation_ = 0});
+      {
+        auto const guard = std::lock_guard{writes_mutex_};
+        --writes_;
+      }
+      writes_done_.notify_all();
+    });
+  }
+
+  // Answers the claims the hub has made ready, and those whose wait passed (empty). Returns when the next wait passes.
+  auto serve_claims() -> std::optional<std::chrono::steady_clock::time_point> {
+    if (!hub_) {
+      return std::nullopt;
+    }
+    for (auto& ready : hub_->take_ready()) {
+      answer_claim(std::move(ready));
+    }
+    auto [expired, next] = hub_->expire(std::chrono::steady_clock::now());
+    for (auto& empty : expired) {
+      if (auto found = sessions_.find(empty.session_); found != sessions_.end()) {
+        found->second.open_.erase(empty.request_);
+        send(found->second, wire::response{.id_ = empty.request_, .outcome_ = std::string{R"({"attempts":[]})"}});
+      }
+    }
+    return next;
+  }
+
+  auto dispatch_follow(std::uint64_t id, std::uint64_t request, follower& follow, std::string const& principal, bool first)
+      -> void {
+    follow.busy_  = true;
+    follow.dirty_ = false;
+    post([this, id, request, principal, run_id = follow.run_id_, cursor = follow.cursor_, until = follow.until_settled_, first,
+          generation = follow.generation_](reader& from) {
+      auto step = std::expected<follow_step, failure>{};
+      try {
+        if (first) {
+          if (auto owned = owned_run(from, principal, run_id); !owned) {
+            step = std::unexpected(owned.error());
+          }
+        }
+        if (step) {
+          step = follow_once(from, run_id, cursor, until);
+        }
+      } catch (std::exception const& thrown) {
+        step = std::unexpected(internal(thrown.what()));
+      }
+      deliver(delivery{.session_    = id,
+                       .request_    = request,
+                       .response_   = std::nullopt,
+                       .follow_     = true,
+                       .step_       = std::move(step),
+                       .first_step_ = first,
+                       .generation_ = generation});
+    });
+  }
+
+  auto end_stream(session& to, std::uint64_t request, follower const& follow, wire::end_reason reason) -> void {
+    send(to, wire::stream_end{.id_ = request, .reason_ = reason, .cursor_ = follow.cursor_});
+  }
+
+  auto apply(delivery& item) -> void {
+    auto found = sessions_.find(item.session_);
+    if (found == sessions_.end()) {
+      return; // the connection closed while the job ran
+    }
+    auto& to = found->second;
+    if (!item.follow_) {
+      to.open_.erase(item.request_);
+      if (!to.closing_) {
+        send(to, *item.response_);
+      }
+      return;
+    }
+    auto at = to.followers_.find(item.request_);
+    if (at == to.followers_.end() || at->second.generation_ != item.generation_) {
+      return; // cancelled while the job ran, perhaps with its id reused since
+    }
+    auto& follow = at->second;
+    follow.busy_ = false;
+    if (!item.step_) {
+      if (item.first_step_) {
+        send(to, wire::response{.id_ = item.request_, .outcome_ = std::unexpected(item.step_.error())});
+      } else {
+        end_stream(to, item.request_, follow, wire::end_reason::shutdown);
+      }
+      to.followers_.erase(at);
+      return;
+    }
+    auto const queued_before = to.output_.empty();
+    for (auto& data : item.step_->events_) {
+      send(to, wire::event{.id_ = item.request_, .data_json_ = std::move(data)});
+    }
+    follow.cursor_  = item.step_->cursor_;
+    follow.backlog_ = queued_before ? item.step_->events_.size() : follow.backlog_ + item.step_->events_.size();
+    if (item.step_->settled_) {
+      end_stream(to, item.request_, follow, wire::end_reason::terminal);
+      to.followers_.erase(at);
+      return;
+    }
+    if (follow.backlog_ > options_.follow_queue_) {
+      end_stream(to, item.request_, follow, wire::end_reason::lagging);
+      to.followers_.erase(at);
+      return;
+    }
+    if (item.step_->more_ || follow.dirty_) {
+      dispatch_follow(item.session_, item.request_, follow, to.principal_, false);
+    }
+  }
+
+  auto receive(std::uint64_t id, session& to) -> void {
+    auto buffer = std::array<char, 64 * 1024>{};
+    while (true) {
+      auto const read = ::read(to.descriptor_, buffer.data(), buffer.size());
+      if (read > 0) {
+        to.reader_.feed(std::string_view{buffer.data(), static_cast<std::size_t>(read)});
+        continue;
+      }
+      if (read == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+        close(id);
+        return;
+      }
+      if (errno == EINTR) {
+        continue;
+      }
+      break;
+    }
+    auto const uid = ::geteuid();
+    while (!to.closing_) {
+      auto body = to.reader_.next();
+      if (!body) {
+        refuse(to, wire::status::protocol, std::string{body.error().message()});
+        return;
+      }
+      if (!*body) {
+        return;
+      }
+      auto message = wire::parse_client_message(**body);
+      if (!message) {
+        refuse(to, wire::status::protocol, std::string{message.error().message()});
+        return;
+      }
+      if (!to.greeted_) {
+        handshake(id, to, *message, uid);
+        continue;
+      }
+      if (auto const* asked = std::get_if<wire::request>(&*message)) {
+        request(id, to, *asked);
+      } else if (auto const* stop = std::get_if<wire::cancel>(&*message)) {
+        if (auto at = to.followers_.find(stop->id_); at != to.followers_.end()) {
+          end_stream(to, stop->id_, at->second, wire::end_reason::cancelled);
+          to.followers_.erase(at);
+        }
+      } else {
+        refuse(to, wire::status::protocol, "hello was already received");
+      }
+    }
+  }
+
+  auto flush(std::uint64_t id, session& to) -> bool {
+    while (!to.output_.empty()) {
+      auto const written = ::send(to.descriptor_, to.output_.data(), to.output_.size(),
+                                  0
+#if defined(MSG_NOSIGNAL)
+                                      | MSG_NOSIGNAL
+#endif
+      );
+      if (written > 0) {
+        to.output_.erase(0, static_cast<std::size_t>(written));
+        continue;
+      }
+      if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+        return true;
+      }
+      close(id);
+      return false;
+    }
+    for (auto& [request, follow] : to.followers_) {
+      follow.backlog_ = 0;
+    }
+    if (to.closing_) {
+      close(id);
+      return false;
+    }
+    return true;
+  }
+
+  auto close(std::uint64_t id) -> void {
+    auto found = sessions_.find(id);
+    if (found == sessions_.end()) {
+      return;
+    }
+    ::close(found->second.descriptor_);
+    sessions_.erase(found); // destroys the followers' notifier subscriptions, here on the I/O thread
+    if (hub_) {
+      hub_->disconnect(id); // what a worker held is lost at once (ADR-0014)
+    }
+  }
+
+  auto accept() -> void {
+    while (true) {
+      auto const descriptor = ::accept(listener_, nullptr, nullptr);
+      if (descriptor < 0) {
+        return;
+      }
+      ::fcntl(descriptor, F_SETFD, FD_CLOEXEC);
+#if defined(SO_NOSIGPIPE)
+      auto const on = 1;
+      ::setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
+      // Another uid is closed before a byte is read (ADR-0014, "Principals and isolation").
+      auto const uid = peer_uid(descriptor);
+      if (!uid || *uid != ::geteuid() || !set_nonblocking(descriptor)) {
+        ::close(descriptor);
+        continue;
+      }
+      sessions_.emplace(next_session_++, session{.descriptor_ = descriptor,
+                                                 .reader_     = wire::frame_reader{options_.max_frame_bytes_},
+                                                 .output_     = {},
+                                                 .greeted_    = false,
+                                                 .closing_    = false,
+                                                 .principal_  = {},
+                                                 .open_       = {},
+                                                 .followers_  = {},
+                                                 .streams_    = 0});
+    }
+  }
+
+  auto drain_inbox() -> void {
+    auto byte = std::array<char, 256>{};
+    while (::read(wake_[0], byte.data(), byte.size()) > 0) {
+    }
+    auto items = std::deque<delivery>{};
+    auto woken = std::set<std::pair<std::uint64_t, std::uint64_t>>{};
+    {
+      auto const guard = std::lock_guard{inbox_mutex_};
+      items.swap(deliveries_);
+      woken.swap(hints_);
+    }
+    for (auto const& [id, request] : woken) {
+      if (auto found = sessions_.find(id); found != sessions_.end()) {
+        if (auto at = found->second.followers_.find(request); at != found->second.followers_.end()) {
+          at->second.dirty_ = true;
+        }
+      }
+    }
+    for (auto& item : items) {
+      apply(item);
+    }
+  }
+
+  auto dispatch_dirty() -> void {
+    for (auto& [id, to] : sessions_) {
+      if (to.closing_) {
+        continue;
+      }
+      for (auto& [request, follow] : to.followers_) {
+        if (follow.dirty_ && !follow.busy_) {
+          dispatch_follow(id, request, follow, to.principal_, false);
+        }
+      }
+    }
+  }
+
+  auto mark_all_dirty() -> void {
+    for (auto& [id, to] : sessions_) {
+      for (auto& [request, follow] : to.followers_) {
+        follow.dirty_ = true;
+      }
+    }
+  }
+
+  auto io_thread() -> void {
+    auto next_scan  = std::chrono::steady_clock::now() + options_.follow_fallback_;
+    auto next_claim = std::optional<std::chrono::steady_clock::time_point>{};
+    while (!stopping_.load()) {
+      auto polled = std::vector<::pollfd>{{.fd = wake_[0], .events = POLLIN, .revents = 0},
+                                          {.fd = listener_, .events = POLLIN, .revents = 0}};
+      auto ids    = std::vector<std::uint64_t>{};
+      for (auto& [id, to] : sessions_) {
+        auto events = static_cast<short>(to.closing_ ? 0 : POLLIN);
+        if (!to.output_.empty()) {
+          events = static_cast<short>(events | POLLOUT);
+        }
+        polled.push_back({.fd = to.descriptor_, .events = events, .revents = 0});
+        ids.push_back(id);
+      }
+      auto const until = next_claim ? std::min(next_scan, *next_claim) : next_scan;
+      auto const wait  = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
+      if (::poll(polled.data(), static_cast<::nfds_t>(polled.size()), static_cast<int>(std::clamp<long long>(wait, 0, 1000))) <
+              0 &&
+          errno != EINTR) {
+        break;
+      }
+      if (stopping_.load()) {
+        break;
+      }
+      if ((polled[0].revents & POLLIN) != 0) {
+        drain_inbox();
+      }
+      if ((polled[1].revents & POLLIN) != 0) {
+        accept();
+      }
+      for (std::size_t index = 0; index < ids.size(); ++index) {
+        auto const revents = polled[index + 2].revents;
+        auto       found   = sessions_.find(ids[index]);
+        if (found == sessions_.end() || revents == 0) {
+          continue;
+        }
+        if ((revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+          receive(ids[index], found->second);
+        }
+      }
+      if (std::chrono::steady_clock::now() >= next_scan) {
+        mark_all_dirty();
+        next_scan = std::chrono::steady_clock::now() + options_.follow_fallback_;
+      }
+      dispatch_dirty();
+      next_claim = serve_claims();
+      for (auto const id : ids) {
+        if (auto found = sessions_.find(id); found != sessions_.end()) {
+          flush(id, found->second);
+        }
+      }
+      // Sessions accepted this round have nothing to flush yet; a session closing with output flushes above.
+    }
+    shutdown_sessions();
+  }
+
+  // Ends every stream with `shutdown` and its cursor, best effort, and closes every connection.
+  auto shutdown_sessions() -> void {
+    for (auto& [id, to] : sessions_) {
+      for (auto const& [request, follow] : to.followers_) {
+        end_stream(to, request, follow, wire::end_reason::shutdown);
+      }
+      to.followers_.clear();
+      for (auto const request : to.open_) {
+        send(to, wire::response{.id_      = request,
+                                .outcome_ = std::unexpected(failure{.code_         = wire::status::unavailable,
+                                                                    .message_      = "the daemon is stopping",
+                                                                    .details_json_ = "{}"})});
+      }
+      auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{500};
+      while (!to.output_.empty() && std::chrono::steady_clock::now() < deadline) {
+        auto const written = ::send(to.descriptor_, to.output_.data(), to.output_.size(),
+                                    0
+#if defined(MSG_NOSIGNAL)
+                                        | MSG_NOSIGNAL
+#endif
+        );
+        if (written > 0) {
+          to.output_.erase(0, static_cast<std::size_t>(written));
+        } else if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+          auto out = ::pollfd{.fd = to.descriptor_, .events = POLLOUT, .revents = 0};
+          ::poll(&out, 1, 50);
+        } else {
+          break;
+        }
+      }
+      ::close(to.descriptor_);
+      if (hub_) {
+        hub_->disconnect(id);
+      }
+    }
+    sessions_.clear();
+  }
+};
+
+/// @endcond
+
+// ---------------------------------------------------------------------------
+// server
+
+server::server(std::unique_ptr<state> started) noexcept : _state(std::move(started)) {
+}
+
+auto server::start(runtime::runtime& host, daemon_lock const& lock, serve_options options) -> std::expected<server, error> {
+  if (options.max_frame_bytes_ == 0 || options.max_frame_bytes_ > wire::max_frame_bytes_ceiling) {
+    return std::unexpected(
+        error{error_code::invalid, std::format("the frame limit must be from 1 byte through {}", wire::max_frame_bytes_ceiling)});
+  }
+  if (options.max_in_flight_ == 0 || options.read_threads_ == 0 || options.follow_queue_ == 0 ||
+      options.follow_fallback_ <= std::chrono::milliseconds::zero()) {
+    return std::unexpected(
+        error{error_code::invalid, "in-flight requests, read threads, the follow queue and the fallback must be positive"});
+  }
+  auto const database = host.database().path();
+  if (database.empty() || database == ":memory:") {
+    return std::unexpected(error{error_code::invalid, "a daemon serves a database file, not an in-memory database"});
+  }
+  if (std::filesystem::weakly_canonical(lock.database()) != std::filesystem::weakly_canonical(database)) {
+    return std::unexpected(error{error_code::invalid,
+                                 std::format("the daemon lock is for {}, not {}", lock.database().string(), database.string())});
+  }
+  auto s       = std::make_unique<state>();
+  s->host_     = &host;
+  s->database_ = database;
+  s->socket_   = options.socket_.empty() ? socket_path(database) : options.socket_;
+  s->options_  = std::move(options);
+  if (s->options_.workers_) {
+    s->hub_ = s->options_.workers_->_hub;
+  }
+  s->engine_version_ = version::to_string(version::current);
+  auto listener      = listen_at(s->socket_);
+  if (!listener) {
+    return std::unexpected(std::move(listener.error()));
+  }
+  s->listener_ = *listener;
+  if (::pipe(s->wake_.data()) != 0 || !set_nonblocking(s->wake_[0]) || !set_nonblocking(s->wake_[1])) {
+    auto failure = system_error("cannot create the wake pipe");
+    ::close(s->listener_);
+    return std::unexpected(std::move(failure));
+  }
+  for (auto const descriptor : s->wake_) {
+    ::fcntl(descriptor, F_SETFD, FD_CLOEXEC);
+  }
+  for (std::size_t thread = 0; thread < s->options_.read_threads_; ++thread) {
+    s->pool_.emplace_back([raw = s.get()] { raw->pool_thread(); });
+  }
+  if (s->hub_) {
+    // An offer that answers a claim wakes the I/O thread; a claim that waits wakes the scheduler, which may now claim
+    // an activity for it (ADR-0028).
+    s->hub_->connect([raw = s.get()] { raw->wake(); }, [&host] { host.post([] {}); });
+  }
+  s->io_ = std::thread([raw = s.get()] { raw->io_thread(); });
+  return server{std::move(s)};
+}
+
+auto server::stop() -> void {
+  if (!_state || _state->listener_ < 0) {
+    return;
+  }
+  auto& s = *_state;
+  s.stopping_.store(true);
+  // Remove the socket first, while the lock is still held, so no client connects to a stopping daemon.
+  auto status = std::error_code{};
+  std::filesystem::remove(s.socket_, status);
+  s.wake();
+  if (s.io_.joinable()) {
+    s.io_.join();
+  }
+  if (s.hub_) {
+    s.hub_->connect({}, {}); // the I/O thread disconnected every worker; nothing wakes this server again
+  }
+  // Mutations already posted run at the scheduler's next pass (or as it stops) and deliver here: wait for them.
+  {
+    auto lock = std::unique_lock{s.writes_mutex_};
+    s.writes_done_.wait(lock, [&s] { return s.writes_ == 0; });
+  }
+  {
+    auto const guard = std::lock_guard{s.jobs_mutex_};
+    s.jobs_closed_   = true;
+    s.jobs_.clear();
+  }
+  s.jobs_ready_.notify_all();
+  for (auto& thread : s.pool_) {
+    if (thread.joinable()) {
+      thread.join();
+    }
+  }
+  ::close(s.listener_);
+  s.listener_ = -1;
+  for (auto& descriptor : s.wake_) {
+    ::close(descriptor);
+    descriptor = -1;
+  }
+}
+
+server::~server() {
+  stop();
+}
+
+server::server(server&& other) noexcept = default;
+
+auto server::operator=(server&& other) noexcept -> server& {
+  if (this != &other) {
+    stop();
+    _state = std::move(other._state);
+  }
+  return *this;
+}
+
+auto server::socket() const -> std::filesystem::path const& {
+  return _state->socket_;
+}
+
+} // namespace centurion::engine::transport

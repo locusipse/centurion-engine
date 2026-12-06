@@ -92,6 +92,53 @@ TEST_CASE("typed tasks and continuations are always deferred", "[async][task][ex
   CHECK(executor.pending() == 0U);
 }
 
+TEST_CASE("resume_on continues on another executor until the task reschedules home", "[async][task][executor]") {
+  centurion::engine::async::manual_executor home;
+  centurion::engine::async::manual_executor away;
+  centurion::engine::async::task_scope      scope(home);
+  std::vector<std::string>                  steps;
+
+  auto body = [&]() -> centurion::engine::async::task<void> {
+    steps.emplace_back("home");
+    co_await centurion::engine::async::resume_on(away);
+    steps.emplace_back("away");
+    co_await centurion::engine::async::reschedule();
+    steps.emplace_back("back");
+  };
+  REQUIRE(scope.spawn(body()));
+  REQUIRE(home.run_one());
+  CHECK(steps == std::vector<std::string>{"home"});
+  CHECK(home.pending() == 0U);
+  CHECK(away.pending() == 1U);
+
+  REQUIRE(away.run_one());
+  CHECK(steps == std::vector<std::string>{"home", "away"});
+  CHECK(away.pending() == 0U);
+  CHECK(home.pending() == 1U);
+
+  REQUIRE(home.run_one());
+  CHECK(steps == std::vector<std::string>{"home", "away", "back"});
+  CHECK(scope.join().failures_.empty());
+}
+
+TEST_CASE("a scope joined from another thread may be destroyed as soon as join returns", "[async][scope][thread]") {
+  // The joiner destroys the scope the moment its last child is counted, while the executor's thread may still be
+  // completing that child. Nothing of the scope may be touched after the count drops.
+  centurion::engine::async::thread_executor executor;
+  for (auto round = 0; round < 2000; ++round) {
+    auto done  = std::make_unique<centurion::engine::async::task_scope>(executor);
+    auto value = 0;
+    auto body  = [](int& out) -> centurion::engine::async::task<void> {
+      out = 1;
+      co_return;
+    };
+    REQUIRE(done->spawn(body(value)));
+    CHECK(done->join().failures_.empty());
+    done.reset();
+    CHECK(value == 1);
+  }
+}
+
 TEST_CASE("scope cancellation reaches children and destruction drains suspended frames", "[async][scope][cancellation]") {
   centurion::engine::async::manual_executor executor;
   bool                                      observed    = false;

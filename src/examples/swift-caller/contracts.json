@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "contracts": [
+    {
+      "namespace": "example",
+      "name": "caption",
+      "version": 1,
+      "input_schema_digest": "f5098047d81bfe302b8f06b4d7bfcba220f1e8a812095cb8a57b3cea156b1452",
+      "result_schema_digest": "0c8548f46aaed07ceef4b8c69cae61af40747d6feef93bf52721804190909dfc",
+      "effect": "idempotent",
+      "max_concurrent_attempts": 2
+    }
+  ]
+}

@@ -1,7 +1,9 @@
 # Extraction plan: centurion-engine
 
-Status: P0 to P4 and P6 done; P5 (Centurion consumes the engine) not
-started. Survey baseline: `rdrsss/centurion` at `b98cb4aa`
+Status: P0 to P6 done. P5 (Centurion consumes the engine) was re-scoped by
+Centurion
+[ADR-0058](https://github.com/locusipse/centurion/blob/main/docs/adr/0058-centurion-consumes-centurion-engine.md)
+and done on 2026-12-05 (centurion pull request #28). Survey baseline: `rdrsss/centurion` at `b98cb4aa`
 (November 2026). Every module size, dependency and migration fact below was
 read from that checkout. Where this plan goes beyond the code, it says so.
 
@@ -27,7 +29,7 @@ read from that checkout. Where this plan goes beyond the code, it says so.
   binary. impulsor is the first consumer.
 - **Centurion becomes a consumer** of the engine, so nothing lives in two places.
   Centurion is being re-scoped as a harness substrate
-  ([direction](https://github.com/locumipsum/centurion/blob/main/docs/direction.md)); its needs from agent loops are
+  ([direction](https://github.com/locusipse/centurion/blob/main/docs/direction.md)); its needs from agent loops are
   [candidates in use cases](use-cases.md#candidates-from-agent-loops).
 - **Later, not now:** Python bindings (nanobind) over the same public API.
 - **Licence:** MIT with DCO sign-off, matching the decision made for Centurion.
@@ -156,7 +158,8 @@ Plan:
    (its own version table or a name prefix), so an engine database and a
    Centurion database can share one file.
 3. For Centurion's existing databases: one Centurion migration marks the
-   engine schema as already at its baseline, so nothing is re-created.
+   engine schema as already at its baseline, so nothing is re-created (Dropped
+   on 2026-12-05: under Centurion ADR-0058 no Centurion database is migrated.)
    Centurion's later migrations keep their non-core tables and their
    references to core tables.
 4. `run_control_outcomes` and `bundle_run_admissions` reference
@@ -245,7 +248,7 @@ Each phase ends with a green build and green tests on the `debug` and
 | P2 Split `store` (per ADR-0002 to ADR-0006) | in three stages: P2a the SQLite layer, migrator and engine schema; P2b workflow and activity; P2c run control, interactions and bundles. The engine repositories and their tests (`workflow_repository_tests`, `activity_repository_tests`, `run_control_repository_tests`, `interaction_repository_tests`, `workflow_bundle_tests`, `activity_contract_tests`, `activity_effect_record_tests`, `store_tests` where they apply); the engine migration series (3.3) | store tests pass against the engine schema |
 | P3 Move the engine modules | `workflow`, `lua`, `activity`, `extension` and their tests (`tests/workflow`, `tests/lua`, `tests/activity`, `tests/extension`) | the replay, nondeterminism, recovery and extension tests pass |
 | P4 Runtime and CLI | the minimal composition (3.4), `centurion_engine::cli`, the `centurion-workflow` binary, an end-to-end test: install a bundle, run it, replay it, export it | `script run` completes a sample workflow; `run replay` reports no divergence; a forced edit reports `nondeterministic` |
-| P5 Centurion consumes the engine | a Centurion ADR (next number: **0058**) for depending on the engine and moving Centurion to C++26 (ADR-0001); Centurion's store keeps only its non-core repositories; the schema baseline migration (3.3 step 3) with backfills of `engine_requests` and `run_owners`; built-ins and `identity` move to Centurion (ADR-0006); the duplicated modules are deleted. Centurion is being re-scoped as a harness substrate, so the console and daemon backfills may shrink | Centurion's full test suite passes against the engine; the existing source-consumer tests still pass |
+| P5 Centurion consumes the engine | Per Centurion [ADR-0058](https://github.com/locusipse/centurion/blob/main/docs/adr/0058-centurion-consumes-centurion-engine.md) (accepted 2026-12-05), which replaces the earlier plan for this phase. The old daemon's code, console, gRPC and embedded engine retire (tagged `legacy/daemon-final`), and Centurion is rebuilt on the engine as a submodule with the engine's toolchain and libraries. `centuriond` comes back later on the engine's daemon ([ADR-0014](adr/0014-shared-engine-daemon.md)) and an on-demand lifecycle, not as part of P5. No schema baseline, backfill or store split: no Centurion database is migrated. | `make test-all` and `make test PRESET=asan` pass in Centurion against a pinned engine commit; its `centurion` binary runs a bundle and a script; a Centurion-registered activity runs from a Lua workflow |
 | P6 Gaps for impulsor | engine ADRs and implementations for G1 and G8 (and G2/G6 as decided) | impulsor's T-071 scenario runs against fake activities |
 | P7 Public release | resolve the `etc` blocker, add the licence and DCO, documentation | the repository can be made public |
 
@@ -256,9 +259,8 @@ P5 can run in parallel with P6. Nothing in impulsor waits on P5.
 - **The store split is bigger than it looks:** 21k lines in one
   implementation unit, with transactions that may cross repositories. Do
   P2's mapping before moving anything.
-- **Schema identity across two projects.** Getting the baseline wrong
-  corrupts existing Centurion databases. Test the P5 migration on a copy of a
-  real database first.
+- **Schema identity across two projects.** No longer applies: under
+  Centurion ADR-0058 no Centurion database is migrated.
 - **Replacing `etc`** adds package choices to P1 to P4 and means every move
   rewrites its `etc` imports.
 - **C++26:** Centurion has to move from C++23 to C++26 before P5, because

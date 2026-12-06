@@ -1,10 +1,14 @@
 # The `centurion-workflow` CLI
 
-`centurion-workflow` runs the engine in-process against one SQLite file.
-There's no daemon: a command that needs workflows to make progress (`--wait`,
-`serve`) runs the engine's scheduler itself, and every other command reads or writes
-the store and exits. Read-only commands can run against the same file at any
-time, because the database is in WAL mode.
+`centurion-workflow` runs the engine in-process against one SQLite file. A
+command that needs workflows to make progress (`--wait`) runs the engine's
+scheduler itself, and every other command reads or writes the store and exits.
+`serve` is the engine daemon
+([ADR-0014](adr/0014-shared-engine-daemon.md)): it owns the database and
+serves the [protocol](protocol.md) on a socket. While a daemon serves the
+database, `run start` and `script run` go through it ([client
+mode](#client-mode)). Every other command still reads or writes the file,
+which is safe at any time because the database is in WAL mode.
 
 The binary lives in `src/cmds/centurion-workflow/` ([layout](#layout)). It
 drives `centurion.engine.runtime`
@@ -27,19 +31,22 @@ drives `centurion.engine.runtime`
 | `bundle install <dir>` | install and publish one bundle directory, or every bundle directory directly under `<dir>` |
 | `bundle list` | the bundles the principal may start; the published version is marked |
 | `bundle publish <name@ver>` / `bundle retire <name@ver>` | choose the version a bare-name start selects, or stop admitting new runs of a version |
-| `script check <file> [--input JSON] [--engine-version V]` | evaluate the script once against an empty history and store nothing: what a new run's first step would decide, including syntax and runtime errors |
-| `script run <file> [--input JSON] [--engine-version V] [--wait] [--timeout S]` | install the script as a `generated` definition named `script:<stem>` and start a run of it, owned by the principal |
-| `run start <name[@ver]> [--input JSON] [--key K] [--wait] [--timeout S]` | start a bundle run: the published version, or the version named |
-| `run list [--all]` | runs that aren't finished, or every run, newest first |
-| `run show <id>` | one run: status, result, error, and its pending activities, marked by whether this binary serves them |
+| `script check <file> [--input JSON] [--engine-version V] [--modules DIR]` | evaluate the script once against an empty history and store nothing: what a new run's first step would decide, including syntax and runtime errors |
+| `script run <file> [--input JSON] [--engine-version V] [--modules DIR] [--grants JSON] [--effects JSON] [--wait] [--timeout S] [--local]` | install the script as a `generated` definition named `script:<stem>` and start a run of it, owned by the principal; through the daemon when one serves the database ([client mode](#client-mode)). `--modules` freezes every other `.lua` file under `DIR` as one of its [modules](#lua-modules), on `lua-5.5-v10` and later. `--grants` gives the run its [capability grants](#capabilities-and-grants) |
+| `definition modules <id> [--source NAME]` | the [modules](#lua-modules) a definition froze, each with its digest, or with `--source` one module's stored source |
+| `run start <name[@ver]> [--input JSON] [--key K] [--effects JSON] [--wait] [--timeout S] [--local]` | start a bundle run: the published version, or the version named; through the daemon when one serves the database. `--effects` sets what its [effect log](#the-effect-log) records |
+| `run list [--all]` | the runs the principal owns that aren't finished, or all the runs it owns, newest first; other principals' runs never appear ([ADR-0014](adr/0014-shared-engine-daemon.md#principals-and-isolation)). An operator who wants every run reads the file with `run export` or SQL |
+| `run show <id>` | one run: status, result, error, its [grants](#capabilities-and-grants), and its pending activities, marked by whether this binary serves them |
 | `run history <id>` | the run's event history |
+| `run effects <id> [--activity ID]` | the run's capability calls from its [effect log](#the-effect-log), oldest first: each with its activity and position, capability, version and implementation, state, rule and timing, and its recorded input, output or failure; `--json` gives them as the protocol's `run.effects` does |
+| `run prune-effects` | drop the payloads each run's retention allows, and say how many calls lost them |
 | `run pause` / `run resume` / `run cancel <id> [--lineage REF] [--key K]` | durable run control, authorized against the run's owners |
 | `run signal <id> <name> [--payload JSON] [--lineage REF] [--key K]` | send a signal to the run's inbox, authorized against the run's owners and idempotent by key; prints the signal, its ordinal, and whether it was `delivered` to a waiting receive or `queued` ([ADR-0022](adr/0022-signals.md)) |
 | `interaction list [--status S] [--lineage REF]` | the interactions (`workflow.interact`) of runs the principal owns, oldest first: `pending` by default, or `answered`, `expired` or `cancelled`; each with its prompt and what it takes |
 | `interaction answer <id> <answer> [--lineage REF] [--key K]` | answer one: `approve` or `reject`, one of a choice's options, or any text for a question. An answer it doesn't take exits with the usage code. A run waiting on it becomes runnable, and continues at the next scheduler pass |
 | `run replay <id> [--source FILE]` | re-evaluate the run against its frozen source, or against `FILE`, and report any divergence; read-only |
 | `run export <id>` | JSON lines: the run, its definition and source, every event, every activity, and every interaction |
-| `serve` | recover, then run workflows until interrupted (SIGINT or SIGTERM) |
+| `serve [--socket PATH] [--max-frame-bytes N] [--remote-contracts FILE]` | the engine daemon: take the daemon lock (`<database>.serve.lock`; a second `serve` on the same file exits 1 with `conflict: database is served by pid N`), recover, run workflows, and serve the [protocol](protocol.md) on an owner-only socket (`<database>.sock` by default, at most 103 bytes) until interrupted (SIGINT or SIGTERM). Stopping removes the socket and ends open streams with `shutdown`. `--remote-contracts` names a JSON file of the activity contracts [remote workers](protocol.md#remote-workers) may serve: `{"schema_version": 1, "contracts": [{"namespace", "name", "version", "input_schema_digest", "result_schema_digest", "effect"}]}`, where each schema digest is a SHA-256 in 64 lowercase hexadecimal digits, each optionally with `result_nullable`, `max_concurrent_attempts` (default 1), `capabilities` (the capability names the contract requires, each a grant a run must hold) and `intent_before_effect`; an unknown field or a bad value exits 2 |
 
 ### Bundles
 
@@ -60,12 +67,17 @@ ignored:
     "additional_properties": false,
     "required": { "who": "string" }
   },
-  "authorized_principals": ["local"]
+  "authorized_principals": ["local"],
+  "grants": [{ "capability": "clock" }]
 }
 ```
 
+`grants` is optional: the [capability grants](#capabilities-and-grants)
+every run started through the bundle requests.
+
 The entry has to stay inside the bundle directory. Installing is idempotent
-over the whole frozen tuple: the source, the contract and the principals. A
+over the whole frozen tuple: the source, the contract, the principals and
+the grants. A
 changed bundle under an installed `name@version` is refused, which catches
 "edited the Lua but forgot to bump the version".
 
@@ -141,6 +153,10 @@ a run waiting on that name takes it in the send's own transaction, and
 otherwise it stays in the inbox (at most 1,000 unread per run) for the next
 receive. A send to an ended run is refused.
 
+`lua-5.5-v10` is v9 plus `require(name)`
+([ADR-0029](adr/0029-lua-modules-frozen-with-the-run.md)), and is always
+served; see [Lua modules](#lua-modules).
+
 The engine's own binary registers no activities, so its runs can complete,
 interact, hold and release. A run that schedules an activity waits in
 `waiting_activity` until a process that serves that activity's type and
@@ -151,6 +167,198 @@ activity type <type> (<effect>), which no handler in this process serves`.
 `run show` lists the run's pending activities and whether this binary serves
 them. The binary can share a database with a consumer that serves its own
 activities, and never takes the consumer's work.
+
+### Lua modules
+
+On `lua-5.5-v10` and later a workflow can `require` Lua modules
+([ADR-0029](adr/0029-lua-modules-frozen-with-the-run.md)). They come from:
+
+- **The bundle:** every `.lua` file in the bundle directory, at any depth,
+  other than the entry. A module is named by its path with `/` as `.` and
+  without `.lua`: `lib/batch.lua` is `lib.batch`. A name is 1 to 128
+  characters of `a-z`, `0-9`, `_` and `.`, and a file that can't be named
+  that way refuses the bundle. `script run --modules DIR` and `script check
+  --modules DIR` read a directory the same way, leaving the script out.
+- **The host:** `runtime_options::lua_modules_`, added to every `lua-5.5-v10`
+  or later definition installed through that runtime. A name that is both
+  the workflow's own and a host module is refused.
+
+Modules are frozen with the definition: each source is stored once by
+digest, and the definition records its name-to-digest map, which is part of
+its identity. Reinstalling a bundle with a changed module under the same
+version is refused, as a changed entry is, and a script run with changed
+modules gets a new definition. A run loads modules only from its
+definition's map, so replay never reads the bundle directory or the host's
+current modules.
+
+`require(name)` runs a module once per evaluation, in the same sandbox and
+under the same memory and instruction limits, and returns what it returned
+(`true` when it returned nothing); a second `require` returns the same
+value. A name not in the map, a cycle, a module that doesn't load (source
+only, never bytecode) and a module that raises are all errors the script can
+catch with `pcall`. A module that failed isn't cached, so requiring it again
+fails again. There is no `package` table and no file access.
+
+Bundles before `lua-5.5-v10` are read as before: their other `.lua` files
+are not modules, and they have no `require`.
+
+### Capabilities and grants
+
+A capability is the only code that touches the world, such as running a
+process or reading a file
+([ADR-0030](adr/0030-capabilities-and-grants-on-the-run.md)). A host
+implements it in C++ and registers it in `runtime_options::capabilities_`,
+one per name. The engine ships the interface (`centurion.engine.capability`)
+and no capability.
+
+A run holds **grants**: each names a capability and the limits the
+capability enforces, as `[{"capability": "kv.lookup", "limits": {"keys":
+["a"]}}]` (`limits` defaults to `{}`). A name is 1 to 64 characters of `a-z`,
+`0-9`, `_` and `.`. Grants are fixed when the run starts:
+
+- a script run holds what `--grants` (or `run.start_script`'s `grants`)
+  gives it, and a bundle run what the bundle's manifest declares;
+- a child run and a run started with `workflow.start` hold what their parent
+  holds. A child may drop grants but never add one or change its limits;
+- the host's `runtime_options::grant_policy_` sees the principal and the
+  requested grants of every root start, and may refuse them. The start then
+  fails with `grant_refused` and the policy's reason. The engine has no
+  policy of its own.
+
+A native contract's required capabilities are capability names. Before an
+attempt starts, the worker checks that the run holds a grant for each one;
+if not, the attempt fails with `capability_not_granted`, naming the missing
+grants, not retryable, and the handler, native or a remote worker's proxy,
+never runs. A name with no registered capability can still be required and
+granted, as a permission. A run that started before grants existed holds
+none, so its activities that require a capability fail this way. `run show`
+lists a run's grants.
+
+### The effect log
+
+Every capability call a run makes is recorded in its **effect log**
+([ADR-0032](adr/0032-the-effect-log.md)), a stream beside the history that
+replay never reads. A native handler gets an attempt's calls from
+`runtime::attempt_calls_for(claim, cancellation)`; each `call(name, input)`
+checks the run's grant, writes the call `started`, calls the capability, and
+then records it `finished` or `failed`. Calls are numbered from 0 in the
+order an attempt makes them. A call refused before it reaches a capability
+(no grant, nothing registered) is not recorded. If the start can't be
+written, the capability isn't called and the call fails with
+`effect_log_unavailable`, retryable.
+
+A row keeps the capability's name, contract version and implementation
+label (so a substitute never passes for the real one), the rule resolved
+for the call, the SHA-256 of its minified input, its timing, and the
+**record form** the capability returned, never the value the activity saw.
+Rows settle once and are never deleted (schema triggers).
+
+A run's effect settings are fixed at its start, and a child or a
+continuation holds its lineage's. A start sets them with `--effects` (or a
+start's `effects`):
+
+- `capture`: `full` (the default) records inputs and outputs; `metadata`
+  records everything else.
+- `retention_ms`: once a call's activity is settled and this long has
+  passed since the call settled, `run prune-effects` drops its payloads and
+  keeps the row. Without it, payloads are kept.
+- `unclear` and `park_timeout_ms`: what an unclear once call does
+  ([ADR-0031](adr/0031-lua-activities-over-capabilities.md)); `park` by
+  default.
+
+The budget's `effect_log_bytes` (default 64 MiB) caps the payload bytes a run
+records. A call whose input or output would pass it is recorded without its
+payloads, as `ceiling`; the call itself isn't refused. `run effects` lists a
+run's calls.
+
+### Lua activities
+
+A Lua activity is an activity contract whose implementation is Lua code over
+the run's capabilities
+([ADR-0031](adr/0031-lua-activities-over-capabilities.md)). The host
+registers it with `registry::register_lua_activity(descriptor, source)`: the
+source, the modules it may `require`, the surface it was written for
+(`lua-5.5-activity-v1`) and, optionally, its own memory and instruction
+ceilings. Its effect class must be `idempotent`. A workflow calls it as it
+calls any activity, with `workflow.activity(...)` and ADR-0020's options;
+nothing changes on the workflow side. The `lua-activity`
+[example](../src/examples/lua-activity/README.md) shows one.
+
+`lua-5.5-activity-v1` gives the code:
+
+- `input`, the activity's input, decoded;
+- `capability.call(name, input, options)`, which returns the capability's
+  value, decoded, or raises a failure value, `{code, message, retryable}`,
+  that `pcall` can catch;
+- `require(name)` over its modules and the host's;
+- the standard library of `lua-5.5-v5`, `json` and `regex`; no `io`, `os`,
+  clock or randomness except through capabilities.
+
+The code's return value is the activity's result. An error it raises with a
+string `code` is its failure, retryable only if it says `retryable = true`;
+any other error is `activity_error`, not retryable. The memory and
+instruction ceilings (64 MiB and 100 million instructions by default) fail
+the attempt with `resource_exhausted`, retryable, and the attempt's
+cancellation or timeout stops the code at its next instruction check.
+
+A retry starts the code from the top. Each `capability.call` then follows
+these rules, by its position in the attempt's call order and the digest of
+its input:
+
+1. A call an earlier attempt finished returns that value, recorded
+   `memoized`, without calling the capability. The value comes from the
+   record when the record is the value (`output_is_value`), and otherwise
+   from the worker's memory while the process lives.
+2. `fresh = true` calls the capability again.
+3. A call that was started and never settled, or that failed, runs again.
+4. Except a once call (`once = true`, or a capability whose default is
+   `once`; `again = true` overrides that default). If its outcome is
+   unclear, its `check` function, if given, is called with the input and
+   returns `{happened = true, value = ...}`, recorded as the call's result,
+   or `{happened = false}`, and the call runs. Without a check, the activity
+   parks in `reconciliation_required`, or fails with
+   `effect_outcome_unknown`: the run's `unclear` setting decides, and a
+   call's `unclear = "park"` or `"fail"` overrides it. The run's
+   `park_timeout_ms` fails a park nobody reconciled in time. A once call
+   that finished but whose value is gone (after a restart under `metadata`
+   capture) is unclear too.
+
+The first attempt pins the code it ran, with its modules, and every retry
+runs the pinned code, even if the host has registered other code since.
+
+The Lua runs on a thread of its own, one for every attempt the registered
+Lua activities may run at once, and blocks there on each capability call,
+which runs on the runtime's Lua executor. Lua activities run in the engine's
+worker only: a remote worker doesn't serve them. They are meant for a
+runtime whose scheduler runs on its thread (`start`, `run_until_settled`, a
+daemon): under `drain`, the effect log is written from the draining thread,
+so a call made after a drain returns waits for the next one.
+
+## Client mode
+
+When a daemon serves the database (`serve` holds its lock), `run start` and
+`script run` become clients ([ADR-0014](adr/0014-shared-engine-daemon.md)):
+
+- They connect to `<database>.sock` with `--principal` as the scope, so the
+  run's owner is the same principal as in-process
+  ([ADR-0027](adr/0027-own-uid-callers-are-principals-by-scope.md)). A
+  `--principal` that can't be a scope (1 to 64 of `a-z`, `0-9`, `.`, `_`
+  and `-`) is a usage error while a daemon serves the file.
+- The daemon starts the run and evaluates it, with the activities it serves.
+  Without `--wait` the command prints the run and exits. With `--wait` it
+  follows the run over the socket until it settles, then prints it and exits
+  with the run's [exit code](#exit-codes). A run waiting on an activity the
+  daemon doesn't serve exits `4` at once, with `blocked: it waits on
+  activity type <type> (<effect>), which the daemon doesn't serve`.
+- `--local` starts and evaluates in this process instead. It is refused
+  while a daemon serves the database, with `conflict: database is served by
+  pid N; --local is refused while a daemon serves it`. With no daemon,
+  `--local` changes nothing.
+- A daemon started with `--socket` elsewhere isn't found: client mode uses
+  the default socket.
+
+Other commands still read and write the file directly, as the same
+principal.
 
 ## Exit codes
 
@@ -184,16 +392,21 @@ back once its lease expires, 30 seconds at most by default
 
 ```text
 src/libs/cli/                      centurion.engine.cli: the CLI11 wrapper (no workflow concepts)
-src/cmds/centurion-workflow/
-  main.cpp                         builds the application and runs it
-  application.cppm                 make_application: globals plus every handler family
-  context.cppm                     exit codes, the per-invocation context, bind()
+src/commands/                      centurion.engine.commands: the command families (ADR-0025)
+  commands.cppm                    family, add_commands(application, base, families)
+  context.cppm                     exit codes, the per-invocation context, global_defaults, add_globals, bind()
   handlers/shared/                 rendering, failure reporting, driving a run to settlement
   handlers/db/                     db migrate, db status
   handlers/bundle/                 bundle install, list, publish, retire
   handlers/script/                 script check, script run
+  handlers/definition/             definition modules
   handlers/run/                    run start, list, show, history, pause, resume, cancel, replay, export
+  handlers/interaction/            interaction list, interaction answer
   handlers/serve/                  serve
+  commands.t.cpp                   the families as a consumer binary uses them
+src/cmds/centurion-workflow/
+  main.cpp                         builds the application and runs it
+  application.cppm                 make_application: centurion-workflow's globals plus every family
   centurion_workflow.t.cpp         end-to-end tests through make_application
 ```
 
@@ -201,46 +414,42 @@ Each `handlers/<domain>/` directory owns one command family. It exports
 `add_<domain>_commands(application, base)`, and its handlers take
 `(cli::arguments const&, context&)` and return an `exit_code`. `bind` turns
 a handler into the library's handler and opens a fresh `context` for each
-invocation from the global options. The binary's modules are
-`centurion.engine.cmd.centurion_workflow.*`, and they're private to the
-executable.
+invocation from the global options.
 
-The handlers belong to this binary. If a second binary ever lands under
-`src/cmds/`, `handlers/` moves up to a common level and each binary picks
-the families it wants.
+The families are public API ([ADR-0025](adr/0025-consumer-binaries-share-the-engine-commands.md)):
+any binary built on `centurion.engine.cli` may add them, and this page
+documents them once for all of them. An incompatible change to a command,
+option, exit code or `--json` output raises the engine's major version.
 
 ### Building another binary
 
-A consumer such as impulsor builds its own binary the same way. It
-uses `centurion.engine.cli` for parsing and `centurion.engine.runtime` for
-the engine, writes its own handlers, and supplies its activities through
-`runtime_options::extensions_`, which turns on the contract-resolving host
-surfaces:
+A consumer builds its own binary so that the commands serve its own
+activities. It declares the global options with its own defaults, adds the
+families it wants over a runtime composition that carries its extensions
+(`runtime_options::extensions_`, which turns on the contract-resolving host
+surfaces), and may add its own commands beside them:
 
 ```cpp
 import centurion.engine.cli;
+import centurion.engine.commands;
 import centurion.engine.runtime;
 
 auto main(int argc, char** argv) -> int {
-  namespace cli = centurion::engine::cli;
-  namespace rt  = centurion::engine::runtime;
-  auto options        = rt::runtime_options{.extensions_ = make_extensions()};
-  cli::application app("impulsor", "Scripted live chats with coding agents");
-  app.add_global({.name_ = "database", .help_ = "SQLite database file", .default_ = "impulsor.db"});
-  app.add(cli::command{
-      .path_    = {"prompt", "send"},
-      .help_    = "send a prompt",
-      .options_ = {{.name_ = "to", .help_ = "pane"}},
-      .handler_ = [options](cli::arguments const& args, cli::streams& io) {
-        auto run_options            = options;
-        run_options.database_.path_ = *args.value("database");
-        auto host                   = rt::runtime::open(run_options);
-        // ...
-        return 0;
-      }});
+  namespace cli      = centurion::engine::cli;
+  namespace commands = centurion::engine::commands;
+  namespace rt       = centurion::engine::runtime;
+  auto base = rt::runtime_options{.extensions_ = make_extensions()};
+  cli::application app("centurion", "Agent loops as Lua workflows");
+  commands::add_globals(app, {.database_variable_ = "CENTURION_DATABASE", .database_file_ = "centurion.db"});
+  commands::add_commands(app, base);  // every family; or pass a span of commands::family
+  app.add(cli::command{.path_ = {"version"}, .help_ = "print versions", .handler_ = print_versions});
   return app.run({argv, static_cast<std::size_t>(argc)}, std::cout, std::cerr);
 }
 ```
+
+A consumer with commands of its own entirely, such as impulsor's `run`,
+writes handlers on `centurion.engine.cli` and `centurion.engine.runtime`
+directly, and may still add the families whose paths it doesn't use.
 
 The library refuses a command path or a global option that is already
 registered. A complete consumer, with an activity and a bundle, is the

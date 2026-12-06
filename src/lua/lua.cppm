@@ -14,7 +14,9 @@
  */
 export module centurion.engine.lua;
 
+import centurion.engine.capability;
 import centurion.engine.extension;
+import centurion.engine.json;
 import centurion.engine.store;
 import centurion.engine.workflow;
 import std;
@@ -82,12 +84,20 @@ export enum class host_api {
    * it issues one, and once it settled the call returns the received payload's JSON, or `nil` when it timed out.
    */
   durable_v9,
+  /**
+   * @brief V9 plus Lua modules, for `lua-5.5-v10` (ADR-0029).
+   *
+   * Adds `require(name)`, which runs a module of the definition's frozen module map once per evaluation, in the same
+   * sandbox and against the same limits, and returns what it returned. It resolves only through that map: there is no
+   * file access and no `package` table.
+   */
+  durable_v10,
 };
 
 /**
  * @brief Outcome of resolving one contract-qualified activity name against this host's registered extensions.
  *
- * Only `durable_v3` to `durable_v9` consult a resolver, and only when scheduling a new activity command: a replayed command
+ * Only `durable_v3` and later surfaces consult a resolver, and only when scheduling a new activity command: a replayed command
  * reuses the effect and contract row already recorded for it, so an uninstalled or redefined extension never
  * changes what an already-committed decision meant.
  */
@@ -130,7 +140,7 @@ export auto make_evaluator(sandbox_limits limits = {}) -> std::expected<workflow
 
 /**
  * @brief Create a fresh-state, source-only Lua workflow evaluator for a frozen host surface.
- * @param api Host-function compatibility surface. `durable_v3` to `durable_v9` are rejected here: they
+ * @param api Host-function compatibility surface. `durable_v3` and later surfaces are rejected here: they
  *            require a contract resolver, supplied through the other `make_evaluator` overload.
  * @param limits Per-evaluation memory and instruction ceilings.
  * @return Evaluator compatible with `engine_version(api)`, or a configuration diagnostic.
@@ -144,7 +154,7 @@ export auto make_evaluator(host_api api, sandbox_limits limits = {}) -> std::exp
  * never when replaying one already present in `evaluation_context::activities_`, so a host that no longer
  * registers or authorizes an extension a completed run once used can still replay that run's history.
  *
- * @param api Host-function compatibility surface; only `durable_v3` to `durable_v9` are accepted.
+ * @param api Host-function compatibility surface; only `durable_v3` and later surfaces are accepted.
  * @param resolver Resolves a contract-qualified activity name against this host's registered extensions.
  *                 Must outlive every evaluation the returned evaluator performs.
  * @param limits Per-evaluation memory and instruction ceilings.
@@ -162,5 +172,62 @@ export auto make_evaluator(host_api api, contract_resolver resolver, sandbox_lim
  */
 export auto make_contract_resolver(const extension::registry& source, std::unordered_map<std::string, std::string> contract_ids)
     -> contract_resolver;
+
+// ---- Lua activities (ADR-0031) -----------------------------------------------------------------------------------
+
+/// The first Lua activity surface: the `lua-5.5-v5` standard library, `json` and `regex`; `input`; `capability.call`;
+/// and `require` of the activity's modules. Versioned apart from the workflow surfaces.
+export inline constexpr std::string_view activity_surface_v1{"lua-5.5-activity-v1"};
+
+/// Whether this build runs activities written for @p surface.
+/// @param surface An activity surface name.
+/// @return `true` for `lua-5.5-activity-v1`.
+export [[nodiscard]] auto serves_activity_surface(std::string_view surface) noexcept -> bool;
+
+/// A Lua activity's ceilings, per attempt. Larger than a workflow evaluation's: an activity does work, a workflow
+/// decides.
+export struct activity_limits {
+  std::size_t   memory_bytes_{std::size_t{64} * 1024U * 1024U}; ///< Most bytes its Lua state may hold.
+  std::uint64_t instructions_{100'000'000};                     ///< Approximate VM instructions per attempt.
+};
+
+/// How a running Lua activity reaches its capabilities. Both functions block the Lua thread until the call settles;
+/// the host runs them over `capability::attempt_calls`.
+export struct activity_bridge {
+  /// Makes a call, under its options.
+  std::function<capability::call_outcome(std::string const& name, json::value input, capability::call_options const& options)>
+      call_;
+  /// Records that a check found an unclear once call happened, with its value.
+  std::function<capability::call_outcome(std::string const& name, json::value input, json::value value)> record_checked_;
+};
+
+/// How a Lua activity's attempt ended.
+export enum class activity_ending : std::uint8_t {
+  succeeded, ///< It returned a value: `result_json_`.
+  failed,    ///< It raised, or hit a limit: `error_json_`.
+  unclear,   ///< A once call's outcome is unclear and it had no check: `unclear_` says park or fail.
+};
+
+/// The end of one attempt of a Lua activity.
+export struct activity_outcome {
+  activity_ending     ending_{};     ///< How it ended.
+  std::string         result_json_;  ///< For `succeeded`, the value it returned, as canonical JSON.
+  std::string         error_json_;   ///< For `failed`, `{"code", "message", "retryable"}`.
+  bool                retryable_{};  ///< For `failed`, whether the workflow's retry policy may run it again.
+  store::unclear_call unclear_{};    ///< For `unclear`, park or fail.
+  std::string         unclear_json_; ///< For `unclear`, the call that was unclear, as a failure value.
+};
+
+/// Runs one attempt of a Lua activity, in a fresh state, on the calling thread, which it blocks (ADR-0031 §2). The code
+/// returns the activity's value; a value it raises with a string `code` is its failure, with `retryable` false unless
+/// it says so; any other error is `activity_error`. A limit is `resource_exhausted`, retryable.
+/// @param code The activity's pinned code.
+/// @param input_json The activity's input.
+/// @param bridge Its capabilities.
+/// @param limits Its ceilings.
+/// @param stop Ends the code at its next instruction check when it fires.
+/// @return How the attempt ended.
+export auto run_activity(const store::lua_activity_code& code, std::string_view input_json, const activity_bridge& bridge,
+                         activity_limits limits, std::stop_token stop) -> activity_outcome;
 
 } // namespace centurion::engine::lua
