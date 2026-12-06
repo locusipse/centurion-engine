@@ -1131,7 +1131,9 @@ struct server::state {
       to.closing_ = true;
       return;
     }
-    to.principal_ = std::format("unix:{}:{}", uid, hello->scope_);
+    // The daemon's own uid, the only one admitted, is principals by scope (ADR-0027): `--principal alice` in-process is
+    // the same owner. Another uid would be `unix:<uid>:<scope>`.
+    to.principal_ = uid == ::geteuid() ? hello->scope_ : std::format("unix:{}:{}", uid, hello->scope_);
     to.greeted_   = true;
     auto ops      = std::vector<std::string>{operation_names.begin(), operation_names.end()};
     send(to,

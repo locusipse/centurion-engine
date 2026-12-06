@@ -1,6 +1,7 @@
 # ADR 0014 — A shared engine daemon: transport, principals and remote activity workers
 
-**Status** · Accepted
+**Status** · Accepted. Its principal format (`unix:<uid>:<scope>` for the
+daemon's own uid) is superseded by [ADR-0027](0027-own-uid-callers-are-principals-by-scope.md).
 
 ## Context
 

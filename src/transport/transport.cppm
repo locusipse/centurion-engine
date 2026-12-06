@@ -3,12 +3,14 @@
 /// in docs/protocol.md over a runtime.
 ///
 /// A daemon takes the lock for its database, opens and starts a runtime, then starts a `server` over it. The server
-/// accepts connections from the daemon's own uid only, handshakes, and serves the read side of protocol 1:
-/// `run.get`, `run.list`, `run.follow` and `activity.pending`. A principal sees only the runs it owns.
+/// accepts connections from the daemon's own uid only, handshakes, and serves protocol 1 but for the worker operations:
+/// reads, follows, starts, run control and answers. A caller's principal is its scope (ADR-0027), and a principal
+/// sees only the runs it owns.
 ///
 /// Threads: one I/O thread accepts, reads and writes frames and never touches the store. Reads run on a small pool,
 /// each thread with its own connection to the database, so the runtime's connection stays the scheduler's
-/// (ADR-0013). Followers are woken by the runtime's run notifier, with a fallback scan for writes it can't see.
+/// (ADR-0013). Mutations are posted to the scheduler's thread (`runtime::post`). Followers are woken by the runtime's
+/// run notifier, with a fallback scan for writes it can't see.
 export module centurion.engine.transport;
 
 import std;

@@ -44,16 +44,16 @@ The stop signals are blocked before any thread starts and received with
 
 `centurion-workflow` doesn't serve `example.render@1`, and it doesn't need
 to: `run start` only records the run. The daemon picks it up within its
-fallback scan (1 s), and runs it. Starts still go through the database file
-until ADR-0014's phase 2 adds them to the socket.
+fallback scan (1 s), and runs it.
 
-An owner follows a run over the socket with the C++ client
-(`centurion.engine.client`): every event so far, then each new one as it
-commits, until the run settles. Over the socket a caller's principal is
-`unix:<uid>:<scope>`, so a run it follows must be owned by that principal.
-The test starts one as a script run with `--principal unix:<uid>:carol`: a
-script run is owned by whoever starts it, while `bundle.json` can't name a
-uid ahead of time.
+A caller can also go through the daemon's socket with the C++ client
+(`centurion.engine.client`): start a bundle run (`run.start_bundle`), then
+follow it, getting every event so far and then each new one as it commits,
+until the run settles. A start over the socket is picked up at once. The
+caller's scope is its principal
+([ADR-0027](../../../docs/adr/0027-own-uid-callers-are-principals-by-scope.md)),
+so scope `alice` is the same owner as `--principal alice`, and
+`bundle.json` authorizes her by that name.
 
 ## What the tests show
 
@@ -65,7 +65,8 @@ uid ahead of time.
   and the refusal doesn't even say the run exists;
 - a run started while the daemon is down stays `pending`, and runs when the
   daemon comes back;
-- a run's owner follows it over the socket to its end, and another
-  principal's follow is refused as if the run didn't exist.
+- `alice` starts a run over the socket and follows it to its end, and the
+  CLI reading the file as `--principal alice` sees it; `carol`, whom the
+  bundle doesn't authorize, is refused the start and the follow.
 
 `run list` shows each principal only the runs it owns.

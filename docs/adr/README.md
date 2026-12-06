@@ -33,7 +33,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0011](0011-deterministic-table-iteration-on-v5.md) | Deterministic table iteration on `lua-5.5-v5` | Accepted |
 | [0012](0012-consumer-run-budgets.md) | Consumers set a run's resource budget | Accepted |
 | [0013](0013-settled-waits-read-on-the-scheduler-thread.md) | A settled wait reads its run on the scheduler's thread | Accepted |
-| [0014](0014-shared-engine-daemon.md) | A shared engine daemon: transport, principals and remote activity workers | Accepted |
+| [0014](0014-shared-engine-daemon.md) | A shared engine daemon: transport, principals and remote activity workers | Accepted; principal format superseded by 0027 |
 | [0015](0015-child-workflows-and-fan-out.md) | Child workflows and fan-out | Accepted |
 | [0016](0016-stop-returns-interrupted-evaluations.md) | Stopping the scheduler returns the runs it interrupted | Accepted |
 | [0017](0017-claim-only-what-a-lane-can-take.md) | A claim takes only what its type's limit has room for | Accepted |
@@ -45,6 +45,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0023](0023-deduplicated-starts-and-exclusive-keys.md) | Deduplicated starts and exclusive keys | Accepted |
 | [0024](0024-proven-overruns-settle-in-full.md) | A proven outcome settles its actual size, marked as an overrun | Accepted |
 | [0025](0025-consumer-binaries-share-the-engine-commands.md) | Consumer binaries share the engine's commands | Accepted |
+| [0027](0027-own-uid-callers-are-principals-by-scope.md) | A daemon's own-uid callers are principals by scope | Accepted |
 
 The first consumer was called herdr-prompter until 2026-12-01 and is now
 [impulsor](https://github.com/locumipsum/impulsor) (binary
