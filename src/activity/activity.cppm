@@ -48,6 +48,13 @@ export struct execution_result {
   std::string                              error_message_; /**< Redacted failure diagnostic. */
   std::optional<std::string>               error_json_;    /**< Canonical structured failure JSON. */
   std::optional<std::chrono::milliseconds> retry_after_;   /**< Relative durable retry delay. */
+  /// A failed attempt whose effect's outcome is unclear and must not be repeated blindly: the activity waits in
+  /// `reconciliation_required` whatever its effect class. A Lua activity sets it for a once call it can't settle
+  /// (ADR-0031).
+  bool park_{};
+  /// With `park_`, how long the park waits for the run's owner before it fails with `effect_outcome_unknown`; none
+  /// waits for ever.
+  std::optional<std::chrono::milliseconds> park_timeout_{};
 };
 
 /// The delay before an activity's failed attempt is retried, or nothing if it isn't (ADR-0020). Under the legacy

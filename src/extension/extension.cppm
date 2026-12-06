@@ -100,6 +100,24 @@ public:
 export using activity_factory = std::function<std::unique_ptr<activity_handler>()>;
 
 /**
+ * @brief A Lua activity's code, as the host registers it (ADR-0031).
+ *
+ * The runtime runs it: `runtime::open` binds every registered Lua activity to its runner. Each activity pins the code
+ * its first attempt ran, so registering other code later changes only activities that haven't started.
+ */
+export struct lua_activity_source {
+  std::string                           surface_{"lua-5.5-activity-v1"}; /**< The activity surface it was written for. */
+  std::string                           source_;                         /**< The activity's Lua source. */
+  std::vector<store::definition_module> modules_{};      /**< What it may `require`, sorted by name, each with its digest. */
+  std::size_t                           memory_bytes_{}; /**< Its Lua state's ceiling per attempt; zero is the engine's. */
+  std::uint64_t                         instructions_{}; /**< Its instruction ceiling per attempt; zero is the engine's. */
+};
+
+/** @brief Makes the per-attempt factory of one registered Lua activity: the runtime's runner. */
+export using lua_activity_runner =
+    std::function<activity_factory(const std::string& qualified_name, const lua_activity_source& source)>;
+
+/**
  * @brief Derive the durable frozen-contract tuple persisted for one descriptor.
  *
  * The capability set is canonicalized to a sorted, de-duplicated JSON array so two spellings of the
@@ -144,6 +162,7 @@ export class registry {
     std::optional<std::vector<std::string>> authorized_capabilities_;
     std::shared_ptr<std::atomic_size_t>     live_instances_;
     std::function<std::size_t()>            capacity_;
+    std::optional<lua_activity_source>      lua_{};
   };
 
   mutable std::shared_mutex              _mutex;
@@ -164,6 +183,31 @@ public:
    */
   auto register_extension(activity_descriptor descriptor, activity_factory factory, async::executor& executor,
                           std::function<std::size_t()> capacity = {}) -> std::expected<void, error>;
+
+  /**
+   * @brief Register a Lua activity: a contract whose implementation is Lua code over capabilities (ADR-0031).
+   *
+   * It is authorized and called like any contract. Its effect class must be `idempotent`: its retries are made safe
+   * call by call. It runs once a runtime opened over this registry binds it; until then a dispatch is refused.
+   * @param descriptor Frozen contract identity, with the effect `idempotent`.
+   * @param source Its code, which must be non-empty.
+   * @return Success, or a descriptor validation, duplicate, or incompatible-registration error.
+   */
+  auto register_lua_activity(activity_descriptor descriptor, lua_activity_source source) -> std::expected<void, error>;
+
+  /**
+   * @brief Bind every registered Lua activity to the runtime's runner, which runs it on @p executor.
+   * @param runner Makes each activity's per-attempt factory.
+   * @param executor Executor every attempt of a Lua activity starts on; it outlives the bound registry's use.
+   */
+  auto bind_lua_activities(const lua_activity_runner& runner, async::executor& executor) -> void;
+
+  /**
+   * @brief Report how many Lua attempts may run at once: the sum of the registered Lua activities' concurrency
+   * ceilings, which the registry enforces. A runtime gives each its own thread.
+   * @return The sum; zero when none is registered.
+   */
+  [[nodiscard]] auto lua_activity_slots() const -> std::size_t;
 
   /**
    * @brief Record the exact capability grant authorizing invocation of a registered contract.

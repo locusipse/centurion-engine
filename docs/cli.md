@@ -271,6 +271,69 @@ records. A call whose input or output would pass it is recorded without its
 payloads, as `ceiling`; the call itself isn't refused. `run effects` lists a
 run's calls.
 
+### Lua activities
+
+A Lua activity is an activity contract whose implementation is Lua code over
+the run's capabilities
+([ADR-0031](adr/0031-lua-activities-over-capabilities.md)). The host
+registers it with `registry::register_lua_activity(descriptor, source)`: the
+source, the modules it may `require`, the surface it was written for
+(`lua-5.5-activity-v1`) and, optionally, its own memory and instruction
+ceilings. Its effect class must be `idempotent`. A workflow calls it as it
+calls any activity, with `workflow.activity(...)` and ADR-0020's options;
+nothing changes on the workflow side. The `lua-activity`
+[example](../src/examples/lua-activity/README.md) shows one.
+
+`lua-5.5-activity-v1` gives the code:
+
+- `input`, the activity's input, decoded;
+- `capability.call(name, input, options)`, which returns the capability's
+  value, decoded, or raises a failure value, `{code, message, retryable}`,
+  that `pcall` can catch;
+- `require(name)` over its modules and the host's;
+- the standard library of `lua-5.5-v5`, `json` and `regex`; no `io`, `os`,
+  clock or randomness except through capabilities.
+
+The code's return value is the activity's result. An error it raises with a
+string `code` is its failure, retryable only if it says `retryable = true`;
+any other error is `activity_error`, not retryable. The memory and
+instruction ceilings (64 MiB and 100 million instructions by default) fail
+the attempt with `resource_exhausted`, retryable, and the attempt's
+cancellation or timeout stops the code at its next instruction check.
+
+A retry starts the code from the top. Each `capability.call` then follows
+these rules, by its position in the attempt's call order and the digest of
+its input:
+
+1. A call an earlier attempt finished returns that value, recorded
+   `memoized`, without calling the capability. The value comes from the
+   record when the record is the value (`output_is_value`), and otherwise
+   from the worker's memory while the process lives.
+2. `fresh = true` calls the capability again.
+3. A call that was started and never settled, or that failed, runs again.
+4. Except a once call (`once = true`, or a capability whose default is
+   `once`; `again = true` overrides that default). If its outcome is
+   unclear, its `check` function, if given, is called with the input and
+   returns `{happened = true, value = ...}`, recorded as the call's result,
+   or `{happened = false}`, and the call runs. Without a check, the activity
+   parks in `reconciliation_required`, or fails with
+   `effect_outcome_unknown`: the run's `unclear` setting decides, and a
+   call's `unclear = "park"` or `"fail"` overrides it. The run's
+   `park_timeout_ms` fails a park nobody reconciled in time. A once call
+   that finished but whose value is gone (after a restart under `metadata`
+   capture) is unclear too.
+
+The first attempt pins the code it ran, with its modules, and every retry
+runs the pinned code, even if the host has registered other code since.
+
+The Lua runs on a thread of its own, one for every attempt the registered
+Lua activities may run at once, and blocks there on each capability call,
+which runs on the runtime's Lua executor. Lua activities run in the engine's
+worker only: a remote worker doesn't serve them. They are meant for a
+runtime whose scheduler runs on its thread (`start`, `run_until_settled`, a
+daemon): under `drain`, the effect log is written from the draining thread,
+so a call made after a drain returns waits for the next one.
+
 ## Client mode
 
 When a daemon serves the database (`serve` holds its lock), `run start` and

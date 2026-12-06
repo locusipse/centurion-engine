@@ -6,6 +6,7 @@ import std;
 import centurion.engine.async;
 import centurion.engine.crypto;
 import centurion.engine.log;
+import centurion.engine.json;
 import centurion.engine.lua;
 import centurion.engine.notify;
 
@@ -123,6 +124,12 @@ struct run_reading {
 
 /// @cond internal
 struct runtime::state {
+  // Lua activities (ADR-0031): an attempt starts on `lua_home`, where its capability calls run, and its Lua runs on
+  // `lua_threads`, which it blocks. Declared first, so they are destroyed after everything that posts to them.
+  std::unique_ptr<async::thread_executor>   lua_home;
+  std::unique_ptr<async::blocking_executor> lua_threads;
+  // Values of finished capability calls whose record isn't the value, for retries in this process (ADR-0032 §4).
+  capability::value_memory                       values;
   runtime_options                                options;
   crypto::uuid_v7_source                         uuids;
   std::function<std::string()>                   identifiers;
@@ -197,6 +204,203 @@ auto settle_recovered_activities(store::activity_repository& activities, const s
 
 /// @cond internal
 struct internals {
+  // An attempt's capability calls, over the run's grants (ADR-0030, ADR-0032). Reads the store: call it where the store
+  // is used.
+  static auto calls_for(runtime::state& s, store::activity_claim const& claim, std::stop_token cancellation,
+                        async::executor* store_executor) -> std::expected<capability::attempt_calls, error> {
+    auto grants = s.workflows->grants(claim.activity_.run_id_);
+    if (!grants) {
+      return std::unexpected(
+          error(error_code::store, std::format("the run's grants can't be read: {}", grants.error().message())));
+    }
+    return capability::attempt_calls(
+        s.capabilities, *s.effects,
+        capability::attempt_scope{.run_id_         = claim.activity_.run_id_,
+                                  .activity_id_    = claim.activity_.id_,
+                                  .attempt_id_     = claim.attempt_.id_,
+                                  .grants_         = std::move(*grants),
+                                  .cancellation_   = std::move(cancellation),
+                                  .deadline_       = std::nullopt,
+                                  .store_executor_ = store_executor},
+        [] { return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()); },
+        std::addressof(s.values));
+  }
+
+  static auto store_executor(runtime::state& s) -> async::executor* {
+    // The scheduler's thread while it runs, else the drain's executor, which the draining thread runs.
+    if (s.executor) {
+      return s.executor.get();
+    }
+    return s.manual.get();
+  }
+
+  // Runs a capability call on @p target and blocks the calling thread until it is done: a Lua activity's thread blocks
+  // on each call while the call runs on the activity's executor. A capability that throws has an outcome nobody saw,
+  // so the call fails retryable and its record stays `started`: a retry applies the call's rule (ADR-0031 §3).
+  static auto block_on(async::executor& target, async::task<capability::call_outcome> work) -> capability::call_outcome {
+    std::optional<capability::call_outcome> out;
+    auto                                    thrown = std::string{};
+    {
+      async::task_scope scope(target);
+      if (!scope.spawn(deliver(std::move(work), out))) {
+        return std::unexpected(
+            capability::capability_failure{.code_ = "cancelled", .message_ = "the runtime is stopping", .retryable_ = true});
+      }
+      for (auto const& failure : scope.join().failures_) {
+        try {
+          std::rethrow_exception(failure);
+        } catch (std::exception const& raised) {
+          thrown = raised.what();
+        } catch (...) {
+          thrown = "a non-standard exception";
+        }
+      }
+    }
+    if (out) {
+      return std::move(*out);
+    }
+    return std::unexpected(capability::capability_failure{
+        .code_ = "capability_error", .message_ = std::format("the capability threw: {}", thrown), .retryable_ = true});
+  }
+
+  template <typename T> static auto deliver(async::task<T> work, std::optional<T>& out) -> async::task<void> {
+    out = co_await std::move(work);
+  }
+
+  // Runs @p work against the store from its executor, and returns to the caller's.
+  template <typename Work> static auto on_store(async::executor* store, Work work) -> async::task<std::invoke_result_t<Work&>> {
+    if (store == nullptr) {
+      co_return work();
+    }
+    co_await async::resume_on(*store);
+    auto result = work();
+    co_await async::reschedule();
+    co_return result;
+  }
+
+  static auto failed(std::string_view code, std::string message, bool retryable) -> activity::execution_result {
+    auto failure = capability::capability_failure{.code_ = std::string(code), .message_ = message, .retryable_ = retryable};
+    return activity::execution_result{.status_        = activity::execution_status::failed,
+                                      .result_json_   = std::nullopt,
+                                      .error_class_   = std::string(code),
+                                      .error_message_ = std::move(message),
+                                      .error_json_    = capability::failure_json(failure),
+                                      .retry_after_   = std::nullopt};
+  }
+
+  // One attempt of a Lua activity (ADR-0031): pin its code, then run it on a Lua thread over the attempt's calls.
+  class lua_handler final : public extension::activity_handler {
+    runtime::state*                _state;
+    extension::lua_activity_source _source;
+
+  public:
+    lua_handler(runtime::state& s, extension::lua_activity_source source)
+        : _state(std::addressof(s)), _source(std::move(source)) {
+    }
+
+    auto execute(async::task_scope&, activity::activity_context context) -> async::task<activity::execution_result> override {
+      auto& s     = *_state;
+      auto* store = store_executor(s);
+      auto  calls = co_await on_store(store, [&] { return calls_for(s, context.claim_, context.cancellation_, store); });
+      if (!calls) {
+        co_return failed("effect_log_unavailable", std::string(calls.error().message()), true);
+      }
+      auto offered =
+          store::lua_activity_code{.surface_ = _source.surface_, .source_ = _source.source_, .modules_ = _source.modules_};
+      for (auto const& module : s.options.lua_modules_) {
+        if (!std::ranges::contains(offered.modules_, module.name_, &store::definition_module::name_)) {
+          offered.modules_.push_back(store::definition_module{
+              .name_ = module.name_, .source_sha256_ = crypto::sha256_hex(module.source_), .source_ = module.source_});
+        }
+      }
+      std::ranges::sort(offered.modules_, {}, &store::definition_module::name_);
+      auto const& activity_id = context.claim_.activity_.id_;
+      auto        pinned = co_await on_store(store, [&] { return s.effects->pin_lua_code(activity_id, offered, s.clock()); });
+      if (!pinned) {
+        co_return failed("effect_log_unavailable",
+                         std::format("the activity's code can't be pinned: {}", pinned.error().message()), true);
+      }
+      auto settings = co_await calls->settings();
+      if (!settings) {
+        co_return failed("effect_log_unavailable", "the run's effect settings can't be read", true);
+      }
+
+      auto& home   = *s.lua_home;
+      auto  bridge = lua::activity_bridge{
+          .call_ = [&](std::string const& name, json::value input,
+                       capability::call_options const& options) { return block_on(home, calls->call(name, input, options)); },
+          .record_checked_ = [&](std::string const& name, json::value input,
+                                 json::value value) { return block_on(home, calls->record_checked(name, input, value)); },
+      };
+      auto const limits = lua::activity_limits{
+          .memory_bytes_ = _source.memory_bytes_ != 0U ? _source.memory_bytes_ : lua::activity_limits{}.memory_bytes_,
+          .instructions_ = _source.instructions_ != 0U ? _source.instructions_ : lua::activity_limits{}.instructions_,
+      };
+      // The Lua runs on its own thread and blocks there on each call; the calls run here, on the home executor.
+      co_await async::resume_on(*s.lua_threads);
+      auto outcome = lua::run_activity(*pinned, context.claim_.activity_.input_json_, bridge, limits, context.cancellation_);
+      co_await async::reschedule();
+
+      switch (outcome.ending_) {
+      case lua::activity_ending::succeeded:
+        co_return activity::execution_result{.status_        = activity::execution_status::succeeded,
+                                             .result_json_   = std::move(outcome.result_json_),
+                                             .error_class_   = {},
+                                             .error_message_ = {},
+                                             .error_json_    = std::nullopt,
+                                             .retry_after_   = std::nullopt};
+      case lua::activity_ending::failed: {
+        auto parsed = json::document::parse(outcome.error_json_);
+        auto code   = std::string{"activity_error"};
+        auto text   = std::string{};
+        if (parsed) {
+          if (auto field = parsed->root().at_key("code"); field) {
+            code = std::string(field->get<std::string_view>().value_or("activity_error"));
+          }
+          if (auto field = parsed->root().at_key("message"); field) {
+            text = std::string(field->get<std::string_view>().value_or(""));
+          }
+        }
+        co_return activity::execution_result{.status_        = activity::execution_status::failed,
+                                             .result_json_   = std::nullopt,
+                                             .error_class_   = std::move(code),
+                                             .error_message_ = std::move(text),
+                                             .error_json_    = std::move(outcome.error_json_),
+                                             .retry_after_   = std::nullopt};
+      }
+      case lua::activity_ending::unclear:
+        break;
+      }
+      // ADR-0031 §3, rule 4: an unclear once call without a check parks the activity for its run's owner, or fails it.
+      if (outcome.unclear_ == store::unclear_call::fail) {
+        co_return failed("effect_outcome_unknown", "a once call's outcome is unclear, and the run fails such calls", false);
+      }
+      auto parked = failed("outcome_unclear", "a once call's outcome is unclear: the activity waits for its run's owner", false);
+      parked.error_json_   = std::move(outcome.unclear_json_);
+      parked.park_         = true;
+      parked.park_timeout_ = settings->park_timeout_;
+      co_return parked;
+    }
+  };
+
+  // Binds the registry's Lua activities to this runtime, and starts the threads they run on.
+  static auto bind_lua_activities(runtime::state& s, extension::registry& extensions) -> void {
+    auto const slots = extensions.lua_activity_slots();
+    if (slots == 0U) {
+      return;
+    }
+    // A thread for every attempt that may run at once, so a Lua attempt never waits for, or is refused, a thread.
+    s.lua_home    = std::make_unique<async::thread_executor>();
+    s.lua_threads = std::make_unique<async::blocking_executor>(
+        async::blocking_executor_config{.worker_count_ = slots, .queue_capacity_ = slots});
+    auto* const state = std::addressof(s);
+    extensions.bind_lua_activities(
+        [state](std::string const&, extension::lua_activity_source const& source) -> extension::activity_factory {
+          return [state, source] { return std::make_unique<lua_handler>(*state, source); };
+        },
+        *s.lua_home);
+  }
+
   static auto scheduler_parts(runtime::state& s) -> scheduler::parts {
     return scheduler::parts{
         .workflows_       = s.workflows.get(),
@@ -418,6 +622,7 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   std::optional<std::vector<std::string>>      resolvable_contracts;
   std::unordered_map<std::string, std::string> recorded_contract_ids;
   if (s.options.extensions_) {
+    internals::bind_lua_activities(s, *s.options.extensions_);
     auto const& extensions   = *s.options.extensions_;
     auto        contract_ids = extension::record_contract_ids(extensions, *s.activities, s.identifiers, utc_now());
     if (!contract_ids) {
@@ -849,11 +1054,7 @@ auto runtime::bundles() noexcept -> store::bundle_repository& {
 }
 
 auto runtime::store_executor() noexcept -> async::executor* {
-  // The scheduler's thread while it runs, else the drain's executor, which the draining thread runs.
-  if (_state->executor) {
-    return _state->executor.get();
-  }
-  return _state->manual.get();
+  return internals::store_executor(*_state);
 }
 
 auto runtime::effects() noexcept -> store::effect_repository& {
@@ -862,20 +1063,7 @@ auto runtime::effects() noexcept -> store::effect_repository& {
 
 auto runtime::attempt_calls_for(store::activity_claim const& claim, std::stop_token cancellation)
     -> std::expected<capability::attempt_calls, error> {
-  auto grants = _state->workflows->grants(claim.activity_.run_id_);
-  if (!grants) {
-    return std::unexpected(error(error_code::store, std::format("the run's grants can't be read: {}", grants.error().message())));
-  }
-  return capability::attempt_calls(
-      _state->capabilities, *_state->effects,
-      capability::attempt_scope{.run_id_         = claim.activity_.run_id_,
-                                .activity_id_    = claim.activity_.id_,
-                                .attempt_id_     = claim.attempt_.id_,
-                                .grants_         = std::move(*grants),
-                                .cancellation_   = std::move(cancellation),
-                                .deadline_       = std::nullopt,
-                                .store_executor_ = store_executor()},
-      [] { return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()); });
+  return internals::calls_for(*_state, claim, std::move(cancellation), store_executor());
 }
 
 auto runtime::pending_activities(std::optional<std::string_view> run_id)

@@ -7,6 +7,7 @@ module;
 module centurion.engine.store;
 
 import std;
+import centurion.engine.crypto;
 import :detail;
 
 namespace centurion::engine::store {
@@ -650,6 +651,161 @@ WHERE capture = 'full'
     return std::unexpected(constraint_error(connection, "prune the effect log"));
   }
   return static_cast<std::uint64_t>(sqlite3_changes(connection));
+}
+
+auto effect_repository::pin_lua_code(std::string_view activity_id, const lua_activity_code& offered, timestamp at)
+    -> std::expected<lua_activity_code, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot pin a Lua activity's code in a closed database"));
+  }
+  auto*              connection = _database->native_handle();
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin Lua activity pin"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto read_pin = [&]() -> std::expected<std::optional<lua_activity_code>, error> {
+    statement source;
+    if (auto prepared = source.prepare(connection, R"sql(
+SELECT activity_lua_sources.surface, lua_module_sources.source
+FROM activity_lua_sources
+INNER JOIN lua_module_sources ON lua_module_sources.source_sha256 = activity_lua_sources.source_sha256
+WHERE activity_lua_sources.activity_id = ?1
+)sql");
+        !prepared) {
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, source.get(), 1, activity_id, "bind pinned activity"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+    auto const step = sqlite3_step(source.get());
+    if (step == SQLITE_DONE) {
+      return std::optional<lua_activity_code>{};
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read a pinned Lua activity"));
+    }
+    auto      pinned = lua_activity_code{.surface_ = optional_text(source.get(), 0).value_or(std::string{}),
+                                         .source_  = optional_text(source.get(), 1).value_or(std::string{}),
+                                         .modules_ = {}};
+    statement modules;
+    if (auto prepared = modules.prepare(connection, R"sql(
+SELECT activity_lua_modules.name, activity_lua_modules.source_sha256, lua_module_sources.source
+FROM activity_lua_modules
+INNER JOIN lua_module_sources ON lua_module_sources.source_sha256 = activity_lua_modules.source_sha256
+WHERE activity_lua_modules.activity_id = ?1
+ORDER BY activity_lua_modules.name
+)sql");
+        !prepared) {
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, modules.get(), 1, activity_id, "bind pinned activity modules"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+    while (true) {
+      auto const next = sqlite3_step(modules.get());
+      if (next == SQLITE_DONE) {
+        break;
+      }
+      if (next != SQLITE_ROW) {
+        return std::unexpected(sqlite_error(connection, "read a pinned Lua activity's modules"));
+      }
+      pinned.modules_.push_back(definition_module{.name_          = optional_text(modules.get(), 0).value_or(std::string{}),
+                                                  .source_sha256_ = optional_text(modules.get(), 1).value_or(std::string{}),
+                                                  .source_        = optional_text(modules.get(), 2).value_or(std::string{})});
+    }
+    return std::optional{std::move(pinned)};
+  };
+
+  auto existing = read_pin();
+  if (!existing) {
+    return std::unexpected(std::move(existing.error()));
+  }
+  if (*existing) {
+    if (auto committed = transaction.commit("commit Lua activity pin read"); !committed) {
+      return std::unexpected(std::move(committed.error()));
+    }
+    return std::move(**existing);
+  }
+
+  statement store_source;
+  if (auto prepared = store_source.prepare(connection, R"sql(
+INSERT INTO lua_module_sources (source_sha256, source, created_at) VALUES (?1, ?2, ?3)
+ON CONFLICT (source_sha256) DO NOTHING
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  auto keep_source = [&](std::string_view digest, std::string_view text) -> std::expected<void, error> {
+    sqlite3_reset(store_source.get());
+    if (auto bound = bind_text(connection, store_source.get(), 1, digest, "bind activity source digest"); !bound) {
+      return bound;
+    }
+    if (auto bound = bind_text(connection, store_source.get(), 2, text, "bind activity source"); !bound) {
+      return bound;
+    }
+    if (sqlite3_bind_int64(store_source.get(), 3, to_milliseconds(at)) != SQLITE_OK ||
+        sqlite3_step(store_source.get()) != SQLITE_DONE) {
+      return std::unexpected(constraint_error(connection, "store a Lua activity source"));
+    }
+    return {};
+  };
+  auto const source_digest = crypto::sha256_hex(offered.source_);
+  if (auto kept = keep_source(source_digest, offered.source_); !kept) {
+    return std::unexpected(std::move(kept.error()));
+  }
+  statement pin;
+  if (auto prepared = pin.prepare(connection, R"sql(
+INSERT INTO activity_lua_sources (activity_id, surface, source_sha256, pinned_at) VALUES (?1, ?2, ?3, ?4)
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, pin.get(), 1, activity_id, "bind pin activity"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, pin.get(), 2, offered.surface_, "bind pin surface"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, pin.get(), 3, source_digest, "bind pin digest"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(pin.get(), 4, to_milliseconds(at)) != SQLITE_OK || sqlite3_step(pin.get()) != SQLITE_DONE) {
+    return std::unexpected(constraint_error(connection, "pin a Lua activity's source"));
+  }
+  statement pin_module;
+  if (auto prepared = pin_module.prepare(connection, R"sql(
+INSERT INTO activity_lua_modules (activity_id, name, source_sha256) VALUES (?1, ?2, ?3)
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  for (auto const& module : offered.modules_) {
+    auto const digest = crypto::sha256_hex(module.source_);
+    if (auto kept = keep_source(digest, module.source_); !kept) {
+      return std::unexpected(std::move(kept.error()));
+    }
+    sqlite3_reset(pin_module.get());
+    if (auto bound = bind_text(connection, pin_module.get(), 1, activity_id, "bind module pin activity"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (auto bound = bind_text(connection, pin_module.get(), 2, module.name_, "bind module pin name"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (auto bound = bind_text(connection, pin_module.get(), 3, digest, "bind module pin digest"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_step(pin_module.get()) != SQLITE_DONE) {
+      return std::unexpected(constraint_error(connection, "pin a Lua activity's module"));
+    }
+  }
+  auto pinned = read_pin();
+  if (!pinned) {
+    return std::unexpected(std::move(pinned.error()));
+  }
+  if (auto committed = transaction.commit("commit Lua activity pin"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return std::move(pinned->value());
 }
 
 } // namespace centurion::engine::store

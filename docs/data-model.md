@@ -14,7 +14,7 @@ same change.
 
 ## Overview
 
-Twenty-seven tables in five areas. Arrows point from a table to the table it
+Thirty tables in five areas. Arrows point from a table to the table it
 references.
 
 ```mermaid
@@ -44,6 +44,9 @@ flowchart LR
     activity_contracts
     activity_effect_records
     capability_calls
+    activity_lua_sources
+    activity_lua_modules
+    activity_park_deadlines
     durable_timers
     activity_attempt_resource_reservations
   end
@@ -68,6 +71,12 @@ flowchart LR
   run_effect_settings --> workflow_runs
   capability_calls --> activity_attempts
   capability_calls --> capability_calls
+  activity_lua_sources --> activities_t
+  activity_lua_sources --> lua_module_sources
+  activity_lua_modules --> activity_lua_sources
+  activity_lua_modules --> lua_module_sources
+  activity_park_deadlines --> activities_t
+  activity_park_deadlines --> activity_attempts
   workflow_bundle_grants --> workflow_bundles
   workflow_child_groups --> workflow_runs
   workflow_child_items --> workflow_child_groups
@@ -261,6 +270,10 @@ erDiagram
   activity_attempts ||--o| activity_attempt_resource_reservations : "reserves"
   activity_attempts ||--o{ activity_effect_records : "records evidence of"
   activities ||--o{ activity_effect_records : "owns evidence"
+  activities ||--o| activity_lua_sources : "runs pinned Lua (ADR-0031)"
+  activity_lua_sources ||--o{ activity_lua_modules : "may require"
+  activities ||--o{ activity_park_deadlines : "fails a park at"
+  activity_attempts ||--o{ activity_park_deadlines : "parked by"
 
   activities {
     text id PK
@@ -306,6 +319,22 @@ erDiagram
     integer fire_at
     text status "pending, fired, cancelled"
   }
+  activity_lua_sources {
+    text activity_id PK, FK
+    text surface "lua-5.5-activity-v1"
+    text source_sha256 FK "lua_module_sources"
+    integer pinned_at
+  }
+  activity_lua_modules {
+    text activity_id PK, FK
+    text name PK
+    text source_sha256 FK "lua_module_sources"
+  }
+  activity_park_deadlines {
+    text activity_id PK, FK
+    text attempt_id PK, FK
+    integer expires_at
+  }
   activity_attempt_resource_reservations {
     text attempt_id PK, FK
     text run_id FK
@@ -324,6 +353,8 @@ erDiagram
 | `activity_contracts` | The frozen contract an extension activity was registered with | Immutable; an activity pinned to a contract must agree with its effect class |
 | `activity_effect_records` | Evidence of external effects: the intent before an effect, checkpoints while it runs, and evidence of what happened (Centurion ADR-0045/0046) | One record per `(attempt_id, operation_key)`; repeating identical content is idempotent; changed content is refused |
 | `durable_timers` | Timers that survive restarts: an activity's retry, or a run's `workflow.sleep` ([ADR-0021](adr/0021-durable-timers.md)) | A retry timer names its activity, at most one pending per activity; a sleep names its run and command key, unique in the run |
+| `activity_lua_sources`, `activity_lua_modules` | The code a Lua activity's first attempt ran: its surface, source and modules ([ADR-0031](adr/0031-lua-activities-over-capabilities.md)) | Written once by the first attempt, then read by every retry, so memoization by position compares the same code; sources are stored once per digest in `lua_module_sources`; immutable and never deleted (schema triggers) |
+| `activity_park_deadlines` | When an activity parked for an unclear once call fails if nobody reconciles it ([ADR-0031](adr/0031-lua-activities-over-capabilities.md)) | Written with the park, from the run's `park_timeout_ms`; the scheduler fails a still-parked activity with `effect_outcome_unknown` once it passes; immutable and never deleted |
 | `activity_attempt_resource_reservations` | The bytes an attempt reserved against its root's budget, and how they settled | Settled exactly once; a completion whose result or evidence exceeds the reservation is refused, and the worker fails the activity with `result_exceeds_reservation`; an attempt whose usage is unknown stays `uncertain` until reconciled; a proven or reconciled outcome above its reservation settles in full and is marked `overran` ([ADR-0024](adr/0024-proven-overruns-settle-in-full.md)) |
 
 ## Requests, ownership, control and interactions
@@ -553,12 +584,14 @@ stateDiagram-v2
   running --> failed: non-retryable failure
   running --> waiting_retry: retryable failure, safe effect
   running --> reconciliation_required: unresolved failure, unsafe effect
+  running --> reconciliation_required: handler parks it, any effect (ADR-0031)
   running --> pending: lease expired or released, safe to repeat
   running --> reconciliation_required: lease expired or released, unsafe to repeat
   waiting_retry --> pending: retry timer fires
   pending --> failed: timeout_at passed (ADR-0020)
   waiting_retry --> failed: timeout_at passed (ADR-0020)
   reconciliation_required --> completed: reconciled outcome accepted
+  reconciliation_required --> failed: park deadline passed (ADR-0031)
   pending --> cancelled
   running --> cancelled
   waiting_retry --> cancelled
@@ -584,6 +617,12 @@ activity is scheduled:
 
 An `attempt_timeout_ms` fails only the attempt, as a retryable
 `attempt_timed_out`.
+
+A Lua activity whose once call's outcome is unclear parks, whatever its
+effect class ([ADR-0031](adr/0031-lua-activities-over-capabilities.md)). If
+its run sets `park_timeout_ms`, a scheduler pass fails it with
+`effect_outcome_unknown` once the deadline in `activity_park_deadlines`
+passes, unless the run's owner reconciled it first.
 
 ### Attempts, timers and reservations
 

@@ -1668,4 +1668,284 @@ auto make_contract_resolver(const extension::registry& source, std::unordered_ma
   };
 }
 
+// ---- Lua activities (ADR-0031) -----------------------------------------------------------------------------------
+
+namespace {
+
+// The boundary a once call raises when its outcome is unclear and it has no check: not catchable by `pcall`.
+constinit char unclear_call_sentinel{};
+
+struct activity_state {
+  const activity_bridge*                        bridge_{};
+  std::optional<std::string>                    result_json_;
+  std::optional<capability::capability_failure> unclear_;
+};
+
+auto activity_of(lua_State* state) -> activity_state& {
+  return *static_cast<activity_state*>(lua_touserdata(state, lua_upvalueindex(1)));
+}
+
+auto failure_text(const capability::capability_failure& failure) -> std::string {
+  json::writer out;
+  out.begin_object();
+  out.key("code").value(std::string_view{failure.code_});
+  out.key("message").value(std::string_view{failure.message_});
+  out.key("retryable").value(failure.retryable_);
+  out.end_object();
+  return out.finish().value_or(std::string{R"({"code":"internal","message":"","retryable":false})"});
+}
+
+// Raises a failure value, `{code = …, message = …, retryable = …}`, that `pcall` can catch.
+auto raise_failure(lua_State* state, const capability::capability_failure& failure) -> int {
+  lua_createtable(state, 0, 3);
+  lua_pushlstring(state, failure.code_.data(), failure.code_.size());
+  lua_setfield(state, -2, "code");
+  lua_pushlstring(state, failure.message_.data(), failure.message_.size());
+  lua_setfield(state, -2, "message");
+  lua_pushboolean(state, failure.retryable_ ? 1 : 0);
+  lua_setfield(state, -2, "retryable");
+  return lua_error(state);
+}
+
+auto push_value(lua_State* state, const capability::capability_result& result) -> void {
+  auto text = json::minify(result.value_.root());
+  if (!text) {
+    luaL_error(state, "capability.call: the capability returned a value that isn't JSON");
+    return;
+  }
+  sandbox::push_json_text(state, *text, "capability.call");
+}
+
+// `capability.call(name, input, options)` (ADR-0031 §2, §3).
+auto call_capability(lua_State* state) -> int {
+  sandbox::refuse_while_unwinding(state, "capability.call");
+  auto&       activity = activity_of(state);
+  std::size_t length{};
+  const auto* raw_name = luaL_checklstring(state, 1, &length);
+  auto const  name     = std::string(raw_name, length);
+  luaL_checkany(state, 2);
+  auto const input_json = lua_isnil(state, 2) ? std::string{"null"} : sandbox::encode_json_value(state, 2);
+
+  capability::call_options options;
+  bool                     has_check = false;
+  if (!lua_isnoneornil(state, 3)) {
+    luaL_checktype(state, 3, LUA_TTABLE);
+    auto unknown = unknown_keys(state, 3, {"again", "check", "fresh", "once", "unclear"});
+    if (!unknown.empty()) {
+      return luaL_error(state, "capability.call: unknown option '%s'", unknown.front().c_str());
+    }
+    auto flag = [&](const char* key) {
+      lua_getfield(state, 3, key);
+      if (!lua_isnil(state, -1) && !lua_isboolean(state, -1)) {
+        luaL_error(state, "capability.call: option '%s' must be a boolean", key);
+      }
+      auto const set = lua_toboolean(state, -1) != 0;
+      lua_pop(state, 1);
+      return set;
+    };
+    auto const again = flag("again");
+    auto const once  = flag("once");
+    if (again && once) {
+      return luaL_error(state, "capability.call: a call can't be both 'again' and 'once'");
+    }
+    if (again) {
+      options.rule_ = capability::call_default::run_again;
+    }
+    if (once) {
+      options.rule_ = capability::call_default::once;
+    }
+    options.fresh_ = flag("fresh");
+    lua_getfield(state, 3, "unclear");
+    if (!lua_isnil(state, -1)) {
+      auto const* text   = lua_isstring(state, -1) != 0 ? lua_tostring(state, -1) : nullptr;
+      auto        parsed = text == nullptr ? std::optional<store::unclear_call>{} : store::parse_unclear_call(text);
+      if (!parsed) {
+        return luaL_error(state, "capability.call: option 'unclear' must be \"park\" or \"fail\"");
+      }
+      options.unclear_ = *parsed;
+    }
+    lua_pop(state, 1);
+    lua_getfield(state, 3, "check");
+    if (!lua_isnil(state, -1)) {
+      luaL_checktype(state, -1, LUA_TFUNCTION);
+      has_check = true;
+    }
+    lua_pop(state, 1);
+  }
+
+  auto input = json::document::parse(input_json);
+  if (!input) {
+    return luaL_error(state, "capability.call: the input isn't JSON");
+  }
+  auto outcome = activity.bridge_->call_(name, input->root(), options);
+  if (!outcome && outcome.error().code_ == "outcome_unclear") {
+    if (!has_check) {
+      activity.unclear_ = std::move(outcome.error());
+      return sandbox::raise_boundary(state, std::addressof(unclear_call_sentinel));
+    }
+    // The check decides (ADR-0031 §3, rule 4): it is told the call's input, and says whether the call happened.
+    lua_getfield(state, 3, "check");
+    sandbox::push_json_text(state, input_json, "capability.call");
+    lua_call(state, 1, 1);
+    if (!lua_istable(state, -1)) {
+      return luaL_error(state, "capability.call: a check returns {happened = true, value = ...} or {happened = false}");
+    }
+    lua_getfield(state, -1, "happened");
+    if (!lua_isboolean(state, -1)) {
+      return luaL_error(state, "capability.call: a check's 'happened' must be a boolean");
+    }
+    auto const happened = lua_toboolean(state, -1) != 0;
+    lua_pop(state, 1);
+    if (happened) {
+      lua_getfield(state, -1, "value");
+      auto const value_json = lua_isnil(state, -1) ? std::string{"null"} : sandbox::encode_json_value(state, -1);
+      lua_pop(state, 2);
+      auto value = json::document::parse(value_json);
+      if (!value) {
+        return luaL_error(state, "capability.call: a check's value isn't JSON");
+      }
+      outcome = activity.bridge_->record_checked_(name, input->root(), value->root());
+    } else {
+      lua_pop(state, 1);
+      options.checked_ = true;
+      outcome          = activity.bridge_->call_(name, input->root(), options);
+    }
+  }
+  if (!outcome) {
+    return raise_failure(state, outcome.error());
+  }
+  push_value(state, *outcome);
+  return 1;
+}
+
+// Runs the activity's chunk, argument 1, and keeps its value as canonical JSON.
+auto activity_main(lua_State* state) -> int {
+  auto& activity = activity_of(state);
+  lua_pushvalue(state, 1);
+  lua_call(state, 0, 1);
+  activity.result_json_ = lua_isnil(state, -1) ? std::string{"null"} : sandbox::encode_json_value(state, -1);
+  return 0;
+}
+
+auto failed_outcome(std::string_view code, std::string_view message, bool retryable) -> activity_outcome {
+  auto failure =
+      capability::capability_failure{.code_ = std::string(code), .message_ = std::string(message), .retryable_ = retryable};
+  auto outcome        = activity_outcome{};
+  outcome.ending_     = activity_ending::failed;
+  outcome.error_json_ = failure_text(failure);
+  outcome.retryable_  = retryable;
+  return outcome;
+}
+
+// The activity's own error: a value with a string `code` is a failure value; anything else is `activity_error`.
+auto raised_outcome(lua_State* state) -> activity_outcome {
+  if (lua_istable(state, -1)) {
+    lua_getfield(state, -1, "code");
+    if (lua_type(state, -1) == LUA_TSTRING) {
+      auto const code = std::string(lua_tostring(state, -1));
+      lua_getfield(state, -2, "message");
+      auto const message = lua_type(state, -1) == LUA_TSTRING ? std::string(lua_tostring(state, -1)) : std::string{};
+      lua_getfield(state, -3, "retryable");
+      auto const retryable = lua_toboolean(state, -1) != 0;
+      if (!code.empty()) {
+        return failed_outcome(code, message, retryable);
+      }
+    }
+  }
+  auto const message = lua_type(state, -1) == LUA_TSTRING ? std::string(lua_tostring(state, -1))
+                                                          : std::format("the activity raised a {}", luaL_typename(state, -1));
+  return failed_outcome("activity_error", message, false);
+}
+
+} // namespace
+
+auto serves_activity_surface(std::string_view surface) noexcept -> bool {
+  return surface == activity_surface_v1;
+}
+
+auto run_activity(const store::lua_activity_code& code, std::string_view input_json, const activity_bridge& bridge,
+                  activity_limits limits, std::stop_token stop) -> activity_outcome {
+  if (!serves_activity_surface(code.surface_)) {
+    return failed_outcome("unsupported_activity_surface",
+                          std::format("this engine doesn't run activities written for {}", code.surface_), false);
+  }
+  allocator_state allocation{.limit_ = limits.memory_bytes_};
+  auto*           state = lua_newstate(limited_allocate, std::addressof(allocation), workflow_hash_seed);
+  if (!state) {
+    return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
+  }
+  const auto                                        close_state = [](lua_State* value) { lua_close(value); };
+  std::unique_ptr<lua_State, decltype(close_state)> owner(state, close_state);
+  sandbox::control control{.remaining_instructions_ = limits.instructions_, .memory_limit_ = limits.memory_bytes_};
+  control.cancellation_ = std::move(stop);
+  sandbox::attach(state, control);
+  lua_sethook(state, sandbox::instruction_hook, LUA_MASKCOUNT, static_cast<int>(sandbox::hook_granularity));
+
+  lua_pushcfunction(state, sandbox::open_v5);
+  if (lua_pcall(state, 0, 0, 0) != LUA_OK) {
+    return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
+  }
+  activity_state activity{.bridge_ = std::addressof(bridge), .result_json_ = std::nullopt, .unclear_ = std::nullopt};
+  lua_createtable(state, 0, 1);
+  lua_pushlightuserdata(state, std::addressof(activity));
+  lua_pushcclosure(state, call_capability, 1);
+  lua_setfield(state, -2, "call");
+  lua_setglobal(state, "capability");
+  install_require(state, code.modules_);
+
+  // `input` is the activity's input, decoded. Decoding allocates, so it runs protected.
+  lua_pushcfunction(state, [](lua_State* inner) -> int {
+    std::size_t length{};
+    const auto* text = lua_tolstring(inner, 1, &length);
+    sandbox::push_json_text(inner, std::string_view(text, length), "the activity's input");
+    lua_setglobal(inner, "input");
+    return 0;
+  });
+  lua_pushlstring(state, input_json.data(), input_json.size());
+  if (auto const decoded = lua_pcall(state, 1, 0, 0); decoded != LUA_OK) {
+    return decoded == LUA_ERRMEM ? failed_outcome("resource_exhausted", "the activity's memory limit was reached", true)
+                                 : failed_outcome("invalid_input", "the activity's input isn't JSON", false);
+  }
+
+  lua_pushlightuserdata(state, std::addressof(activity));
+  lua_pushcclosure(state, activity_main, 1);
+  if (auto const loaded = luaL_loadbufferx(state, code.source_.data(), code.source_.size(), "=activity", "t"); loaded != LUA_OK) {
+    if (loaded == LUA_ERRMEM) {
+      return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
+    }
+    return failed_outcome("invalid_activity_source", lua_tostring(state, -1) != nullptr ? lua_tostring(state, -1) : "", false);
+  }
+  auto const status = lua_pcall(state, 1, 0, 0);
+  if (status == LUA_OK && activity.result_json_) {
+    auto outcome         = activity_outcome{};
+    outcome.ending_      = activity_ending::succeeded;
+    outcome.result_json_ = std::move(*activity.result_json_);
+    return outcome;
+  }
+  // The engine's own unwinds first: they decide, whatever error value reached the top.
+  switch (control.unwinding_) {
+  case sandbox::unwind::boundary:
+    if (control.boundary_ == std::addressof(unclear_call_sentinel) && activity.unclear_) {
+      auto outcome          = activity_outcome{};
+      outcome.ending_       = activity_ending::unclear;
+      outcome.unclear_      = activity.unclear_->unclear_.value_or(store::unclear_call::park);
+      outcome.unclear_json_ = failure_text(*activity.unclear_);
+      return outcome;
+    }
+    return failed_outcome("activity_error", "the activity stopped at an unknown boundary", false);
+  case sandbox::unwind::budget:
+    return failed_outcome("resource_exhausted", "the activity's instruction limit was reached", true);
+  case sandbox::unwind::memory:
+    return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
+  case sandbox::unwind::stopped:
+    return failed_outcome("cancelled", "the attempt was stopped", true);
+  case sandbox::unwind::none:
+    break;
+  }
+  if (status == LUA_ERRMEM) {
+    return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
+  }
+  return raised_outcome(state);
+}
+
 } // namespace centurion::engine::lua

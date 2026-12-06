@@ -623,7 +623,7 @@ auto activity_worker::record_failure(execution_state& execution, const execution
   // this from the activity row and is authoritative; this only decides whether a timer is offered.
   const auto repetition_is_safe = state->claim_.activity_.effect_ == store::activity_effect::pure ||
                                   state->claim_.activity_.effect_ == store::activity_effect::idempotent;
-  const auto parked             = unresolved && !repetition_is_safe;
+  const auto parked             = result.park_ || (unresolved && !repetition_is_safe);
   const auto delay              = parked ? std::nullopt : retry_delay(state->claim_.activity_, result);
   const auto retry_at           = delay ? std::optional<store::timestamp>(finished_at + *delay) : std::nullopt;
   auto       failed             = _repository->fail(store::fail_activity_request{
@@ -641,6 +641,10 @@ auto activity_worker::record_failure(execution_state& execution, const execution
       .event_payload_json_ = failed_payload(state->claim_, result, retry_at),
       .failed_at_          = finished_at,
       .unresolved_         = unresolved,
+      .park_               = result.park_,
+      .park_expires_at_    = result.park_ && result.park_timeout_
+                                 ? std::optional<store::timestamp>(finished_at + *result.park_timeout_)
+                                 : std::nullopt,
   });
   if (!failed) {
     if (expected_control_fence(*_repository, state->claim_, failed.error()))

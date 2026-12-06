@@ -179,6 +179,67 @@ auto activity_descriptor::qualified_name() const -> std::string {
   return std::format("{}.{}@{}", namespace_, name_, contract_version_);
 }
 
+auto registry::register_lua_activity(activity_descriptor descriptor, lua_activity_source source) -> std::expected<void, error> {
+  if (descriptor.namespace_.empty() || descriptor.name_.empty() || descriptor.contract_version_ == 0 ||
+      descriptor.input_schema_digest_.empty() || descriptor.result_schema_digest_.empty()) {
+    return std::unexpected(
+        error(error_code::invalid_descriptor, "extension descriptor requires a namespace, name, version, and schema digests"));
+  }
+  if (descriptor.max_concurrent_attempts_ == 0) {
+    return std::unexpected(error(error_code::invalid_descriptor, "extension descriptor requires a positive concurrency ceiling"));
+  }
+  if (descriptor.effect_ != store::activity_effect::idempotent) {
+    return std::unexpected(error(error_code::invalid_descriptor,
+                                 "a Lua activity's effect is idempotent: its retries are made safe call by call (ADR-0031)"));
+  }
+  if (source.source_.empty()) {
+    return std::unexpected(error(error_code::invalid_factory, "a Lua activity requires its source"));
+  }
+  std::ranges::sort(source.modules_, {}, &store::definition_module::name_);
+  const auto       qualified = descriptor.qualified_name();
+  std::unique_lock lock(_mutex);
+  const auto       found = _entries.find(qualified);
+  if (found != _entries.end()) {
+    if (found->second.descriptor_ == descriptor) {
+      return std::unexpected(
+          error(error_code::duplicate_descriptor, std::format("extension {} is already registered", qualified)));
+    }
+    return std::unexpected(error(error_code::incompatible_descriptor,
+                                 std::format("extension {} is already registered with an inconsistent descriptor", qualified)));
+  }
+  _entries.emplace(qualified, entry{
+                                  .descriptor_              = std::move(descriptor),
+                                  .factory_                 = {},
+                                  .executor_                = nullptr,
+                                  .authorized_capabilities_ = std::nullopt,
+                                  .live_instances_          = std::make_shared<std::atomic_size_t>(0),
+                                  .capacity_                = {},
+                                  .lua_                     = std::move(source),
+                              });
+  return {};
+}
+
+auto registry::bind_lua_activities(const lua_activity_runner& runner, async::executor& executor) -> void {
+  std::unique_lock lock(_mutex);
+  for (auto& [qualified, registered] : _entries) {
+    if (registered.lua_) {
+      registered.factory_  = runner(qualified, *registered.lua_);
+      registered.executor_ = std::addressof(executor);
+    }
+  }
+}
+
+auto registry::lua_activity_slots() const -> std::size_t {
+  std::shared_lock lock(_mutex);
+  auto             slots = std::size_t{};
+  for (auto const& [qualified, registered] : _entries) {
+    if (registered.lua_) {
+      slots += registered.descriptor_.max_concurrent_attempts_;
+    }
+  }
+  return slots;
+}
+
 auto registry::register_extension(activity_descriptor descriptor, activity_factory factory, async::executor& executor,
                                   std::function<std::size_t()> capacity) -> std::expected<void, error> {
   if (descriptor.namespace_.empty() || descriptor.name_.empty() || descriptor.contract_version_ == 0 ||
@@ -407,6 +468,9 @@ auto registry::adapt(std::string qualified_name) const -> std::expected<activity
 
     if (!authorized) {
       co_return refused("unauthorized", std::format("extension {} is registered but not authorized", qualified_name));
+    }
+    if (!factory || target_executor == nullptr) {
+      co_return refused("unbound_lua_activity", std::format("no runtime runs the Lua activity {} here", qualified_name));
     }
     if (context.claim_.activity_.effect_ != descriptor.effect_) {
       co_return refused("effect_mismatch", "scheduled effect class does not match the frozen extension descriptor");

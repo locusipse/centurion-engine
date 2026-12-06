@@ -64,8 +64,8 @@ repository.
 | `workflow` | domain | `centurion.workflow` | P3 | built |
 | `activity` | domain | `centurion.activity` | P3 | built |
 | `extension` | domain | `centurion.extension` | P3 | built |
-| `capability` | domain | (new, [ADR-0030](adr/0030-capabilities-and-grants-on-the-run.md)) the capability interface a host implements, the registry of what a runtime serves, the grant check every call passes, and an attempt's calls recorded in the effect log ([ADR-0032](adr/0032-the-effect-log.md)). The engine ships no capability | after P4 | built |
-| `lua` | domain | `centurion.lua` | P3 | built |
+| `capability` | domain | (new, [ADR-0030](adr/0030-capabilities-and-grants-on-the-run.md)) the capability interface a host implements, the registry of what a runtime serves, the grant check every call passes, and an attempt's calls recorded in the effect log ([ADR-0032](adr/0032-the-effect-log.md)) under ADR-0031's retry rules. The engine ships no capability | after P4 | built |
+| `lua` | domain | `centurion.lua`; also runs Lua activities on `lua-5.5-activity-v1` ([ADR-0031](adr/0031-lua-activities-over-capabilities.md)) | P3 | built |
 | `scheduler` | domain | (new, [ADR-0009](adr/0009-runtime-scheduling-policies.md)) the pass and when it runs; replaces the workflow and activity supervisors and takes run-control reconciliation from `runtime` | after P4 | built |
 | `runtime` | domain | minimal composition (plan 3.4): recovery, bundle loading and starts, and starting the scheduler | P4 | built |
 | `client` | domain | (new, [ADR-0014](adr/0014-shared-engine-daemon.md)) the daemon's C++ client: connect, handshake, call an operation, follow a run, and serve activities as a remote worker ([protocol](protocol.md)) | after P4 | built |
@@ -92,7 +92,7 @@ and `bundle.cpp`).
 
 Domain edges, declared in `src/CMakeLists.txt` and enforced at configure
 time: `workflow`, `activity`, `extension` and `lua` build on `store`;
-`extension` builds on `activity`; `capability` builds on `store`; `lua` builds on `workflow` and `extension`;
+`extension` builds on `activity`; `capability` builds on `store`; `lua` builds on `workflow`, `extension` and `capability`;
 `scheduler` builds on `workflow` and `activity`; `runtime` builds on all of
 them. Tests may cross these edges (the workflow worker's tests evaluate
 through `lua`).

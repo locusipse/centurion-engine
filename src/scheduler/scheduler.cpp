@@ -22,7 +22,7 @@ auto store_error(std::string_view step, std::string_view message) -> error {
 auto pass_report::idle() const noexcept -> bool {
   return evaluations_started_ == 0U && activities_started_ == 0U && evaluations_in_flight_ == 0U && activities_in_flight_ == 0U &&
          children_started_ == 0U && child_groups_resolved_ == 0U && children_cancelled_ == 0U && runs_closed_ == 0U &&
-         activities_timed_out_ == 0U && sleeps_fired_ == 0U && signal_waits_settled_ == 0U;
+         activities_timed_out_ == 0U && parks_expired_ == 0U && sleeps_fired_ == 0U && signal_waits_settled_ == 0U;
 }
 
 namespace {
@@ -284,6 +284,12 @@ auto scheduler::pass(limits const& bounds) -> std::expected<pass_report, error> 
     return std::unexpected(store_error("expire timed-out activities", timed_out.error().message()));
   }
   report.activities_timed_out_ = *timed_out;
+  // ADR-0031: a park with a deadline nobody reconciled by then fails.
+  auto parks = p.activities_->expire_parks(now, [&p] { return p.identifiers_(); });
+  if (!parks) {
+    return std::unexpected(store_error("expire parks", parks.error().message()));
+  }
+  report.parks_expired_ = *parks;
 
   // 4. Admission.
   auto admitted = p.workflow_worker_->admit_pending();

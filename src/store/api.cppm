@@ -1304,6 +1304,13 @@ export struct fail_activity_request {
    * the worker returned or its host died.
    */
   bool unresolved_{};
+  /**
+   * Park the activity in `reconciliation_required` whatever its effect class: the handler knows an effect's outcome
+   * is unclear and must not be repeated blindly. A Lua activity sets it for a once call it can't settle (ADR-0031).
+   */
+  bool park_{};
+  /** With `park_`, when an unreconciled park fails with `effect_outcome_unknown` (`expire_parks`); none waits. */
+  std::optional<timestamp> park_expires_at_{};
 };
 
 /** @brief Authoritative request to cancel a non-terminal activity. */
@@ -1467,6 +1474,9 @@ export class activity_repository {
   mutable std::mutex _hook_mutex;
   event_hook         _hook;
 
+  auto expire_due(timestamp now, const std::function<std::string()>& new_event_id, std::string_view scan,
+                  std::string_view statuses, std::string_view error_json) -> std::expected<std::size_t, error>;
+
 public:
   /**
    * @brief Attach an activity repository to an open database.
@@ -1607,6 +1617,18 @@ public:
    * @return Number of activities expired.
    */
   auto expire_timed_out(timestamp now, const std::function<std::string()>& new_event_id) -> std::expected<std::size_t, error>;
+
+  /**
+   * @brief Fail every parked activity whose park deadline has passed (ADR-0031).
+   *
+   * A Lua activity parks when a once call's outcome is unclear; its run's park timeout sets the deadline. Each fails
+   * with `effect_outcome_unknown`, which isn't retryable, as `expire_timed_out` fails a timed-out one. A run with a
+   * control intent is left for its control to settle. A park the run's owner reconciled first is not touched.
+   * @param now Scan time.
+   * @param new_event_id Returns a new event identifier, once per expired activity.
+   * @return Number of activities failed.
+   */
+  auto expire_parks(timestamp now, const std::function<std::string()>& new_event_id) -> std::expected<std::size_t, error>;
 
   /**
    * @brief Reconcile all expired running leases according to effect class.
@@ -2342,6 +2364,13 @@ export struct capability_call_start {
   timestamp     started_at_;                 /**< When the call starts. */
 };
 
+/** @brief A Lua activity's code: what its attempts run (ADR-0031). */
+export struct lua_activity_code {
+  std::string                    surface_; /**< The activity surface it was written for, such as `lua-5.5-activity-v1`. */
+  std::string                    source_;  /**< The activity's source. */
+  std::vector<definition_module> modules_; /**< What it may `require`, each with its digest. */
+};
+
 /** @brief One recorded capability call. */
 export struct capability_call {
   std::int64_t                id_{};                 /**< Its place in the log; increases with time. */
@@ -2453,6 +2482,19 @@ public:
    * @return How many calls lost their payloads, or a store error.
    */
   auto prune(timestamp now) -> std::expected<std::uint64_t, error>;
+
+  /**
+   * @brief Pin a Lua activity's code at its first attempt, or read the code already pinned (ADR-0031 §3).
+   *
+   * Memoization matches calls by position, so every attempt of an activity runs the same code. The first call stores
+   * @p offered; every later one returns what was stored, whatever it offers.
+   * @param activity_id The activity.
+   * @param offered The code the host serves now: its surface, source and modules.
+   * @param at When it is pinned.
+   * @return The pinned code, its modules sorted by name, or a store error.
+   */
+  auto pin_lua_code(std::string_view activity_id, const lua_activity_code& offered, timestamp at)
+      -> std::expected<lua_activity_code, error>;
 };
 
 } // namespace centurion::engine::store

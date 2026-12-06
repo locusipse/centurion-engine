@@ -131,7 +131,8 @@ auto run_script(runtime::runtime& host, script_request const& request) -> std::e
                                                                        .name_           = request.file_.stem().string(),
                                                                        .engine_version_ = request.engine_version_,
                                                                        .input_json_     = request.input_json_,
-                                                                       .principal_      = request.principal_});
+                                                                       .principal_      = request.principal_,
+                                                                       .grants_         = request.grants_});
   if (!started) {
     return std::unexpected(started.error());
   }
