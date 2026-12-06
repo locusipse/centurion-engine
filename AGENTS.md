@@ -28,10 +28,18 @@ Find the area you're touching and read that source of truth first.
 | Consumers' workflow shapes and hosting, what's supported, the gaps, and the examples planned | [docs/use-cases.md](docs/use-cases.md) |
 | Toolchain, presets, sanitizers, editor setup | [docs/toolchain.md](docs/toolchain.md) |
 | Engine semantics: replay, the Lua host surfaces, activities | [docs/cli.md#host-surfaces](docs/cli.md#host-surfaces), [docs/data-model.md](docs/data-model.md) and the [ADRs](docs/adr/README.md) |
+| Raising a need, handing off work, or items addressed to this repository | [Centurion's inbox](https://github.com/locusipse/products/tree/main/centurion/inbox), per [the inbox pattern](https://github.com/locusipse/project-standards/blob/main/general/inbox.md) |
 
 Register every new README or guide in this table or from a linked document.
 One source of truth per fact: link, don't duplicate. Update docs in the same
 change as the code they describe.
+
+## Owning product and inbox
+
+Centurion owns this repository ([product map](https://github.com/locusipse/products/blob/main/AGENTS.md#product-map)). To raise a need or hand
+off work, add a file to [Centurion's inbox](https://github.com/locusipse/products/tree/main/centurion/inbox) in the products repository.
+Before starting work, check that inbox for items addressed to this
+repository. How it works: [the inbox pattern](https://github.com/locusipse/project-standards/blob/main/general/inbox.md).
 
 ## Rules
 
