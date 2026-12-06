@@ -30,7 +30,7 @@ src/cmds/centurion-workflow ──► src/<domain> ──► src/libs/<library> 
 
 | Layer | Directory | Holds |
 |---|---|---|
-| lib | `src/libs/<library>/` | facilities with no workflow concepts: version, error, JSON, logging, async, notify, crypto, command-line parsing |
+| lib | `src/libs/<library>/` | facilities with no workflow concepts: version, error, JSON, logging, async, notify, crypto, command-line parsing, the daemon protocol's wire format |
 | domain | `src/<domain>/` | the engine itself: store, workflow, lua, activity, extension, the scheduler, the runtime composition, and the command families any binary can add |
 | cmd | `src/cmds/<command>/` | a binary: its entry point and the assembly of its command tree |
 | example | `src/examples/<example>/` | a small consumer of the engine, built and tested but never installed ([examples](../src/examples/README.md)) |
@@ -54,6 +54,7 @@ repository.
 | `version` | lib | (new) | P0 | built |
 | `async` | lib | `centurion.async`, without `io_executor` | P1 | built |
 | `notify` | lib | `centurion.notify` | P1 | built |
+| `wire` | lib | (new, [ADR-0014](adr/0014-shared-engine-daemon.md)) the daemon protocol's framing, handshake and envelope ([protocol](protocol.md)) | after P4 | built |
 | `crypto` | lib | `centurion.crypto` | P1 | built |
 | `error` | lib | `etc.error` | before P2 | built |
 | `json` | lib | `etc.json` (over Glaze) | before P2 | built |
