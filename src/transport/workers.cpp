@@ -114,6 +114,13 @@ auto read_remote_contracts(std::filesystem::path const& file)
     if (!space || !name || !input || !result) {
       return std::unexpected(where("namespace, name, input_schema_digest and result_schema_digest are non-empty strings"));
     }
+    auto const digest = [](std::string const& text) {
+      return text.size() == 64 &&
+             std::ranges::all_of(text, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+    };
+    if (!digest(*input) || !digest(*result)) {
+      return std::unexpected(where("a schema digest is a SHA-256, 64 lowercase hexadecimal digits"));
+    }
     if (!contract || *contract == 0 || *contract > std::numeric_limits<std::uint32_t>::max()) {
       return std::unexpected(where("version is a positive integer"));
     }

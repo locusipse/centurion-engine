@@ -729,7 +729,7 @@ TEST_CASE("a remote contracts file is read strictly", "[transport][workers]") {
     return file;
   };
   auto read = transport::read_remote_contracts(write(R"({"schema_version":1,"contracts":[
-    {"namespace":"media","name":"probe","version":2,"input_schema_digest":"i","result_schema_digest":"r",
+    {"namespace":"media","name":"probe","version":2,"input_schema_digest":"0000000000000000000000000000000000000000000000000000000000000000","result_schema_digest":"0000000000000000000000000000000000000000000000000000000000000000",
      "effect":"at_most_once","result_nullable":true,"max_concurrent_attempts":3,"capabilities":["fs.read"],
      "intent_before_effect":true}]})"));
   REQUIRE(read.has_value());
@@ -750,18 +750,24 @@ TEST_CASE("a remote contracts file is read strictly", "[transport][workers]") {
   };
   refused("[]", "schema_version must be 1");
   refused(R"({"schema_version":1,"contracts":{}})", "contracts must be an array");
-  refused(R"({"schema_version":1,"contracts":[{"namespace":"a","name":"b","version":1,"input_schema_digest":"i",
-    "result_schema_digest":"r","effect":"pure","extra":1}]})",
-          "contracts[0]: unknown field \"extra\"");
-  refused(R"({"schema_version":1,"contracts":[{"namespace":"a","name":"b","version":1,"input_schema_digest":"i",
-    "result_schema_digest":"r","effect":"risky"}]})",
-          "effect is pure");
-  refused(R"({"schema_version":1,"contracts":[{"namespace":"a","name":"b","version":0,"input_schema_digest":"i",
-    "result_schema_digest":"r","effect":"pure"}]})",
-          "version is a positive integer");
+  refused(R"({"schema_version":1,"contracts":[{"namespace":"a","name":"b","version":1,"input_schema_digest":"sha256:x",
+    "result_schema_digest":"0000000000000000000000000000000000000000000000000000000000000000","effect":"pure"}]})",
+          "a schema digest is a SHA-256");
+  refused(
+      R"({"schema_version":1,"contracts":[{"namespace":"a","name":"b","version":1,"input_schema_digest":"0000000000000000000000000000000000000000000000000000000000000000",
+    "result_schema_digest":"0000000000000000000000000000000000000000000000000000000000000000","effect":"pure","extra":1}]})",
+      "contracts[0]: unknown field \"extra\"");
+  refused(
+      R"({"schema_version":1,"contracts":[{"namespace":"a","name":"b","version":1,"input_schema_digest":"0000000000000000000000000000000000000000000000000000000000000000",
+    "result_schema_digest":"0000000000000000000000000000000000000000000000000000000000000000","effect":"risky"}]})",
+      "effect is pure");
+  refused(
+      R"({"schema_version":1,"contracts":[{"namespace":"a","name":"b","version":0,"input_schema_digest":"0000000000000000000000000000000000000000000000000000000000000000",
+    "result_schema_digest":"0000000000000000000000000000000000000000000000000000000000000000","effect":"pure"}]})",
+      "version is a positive integer");
   refused(R"({"schema_version":1,"contracts":[
-    {"namespace":"a","name":"b","version":1,"input_schema_digest":"i","result_schema_digest":"r","effect":"pure"},
-    {"namespace":"a","name":"b","version":1,"input_schema_digest":"i","result_schema_digest":"r","effect":"pure"}]})",
+    {"namespace":"a","name":"b","version":1,"input_schema_digest":"0000000000000000000000000000000000000000000000000000000000000000","result_schema_digest":"0000000000000000000000000000000000000000000000000000000000000000","effect":"pure"},
+    {"namespace":"a","name":"b","version":1,"input_schema_digest":"0000000000000000000000000000000000000000000000000000000000000000","result_schema_digest":"0000000000000000000000000000000000000000000000000000000000000000","effect":"pure"}]})",
           "contracts[1]: a.b@1 is listed twice");
   CHECK_FALSE(transport::read_remote_contracts(space.path_ / "missing.json").has_value());
 }
