@@ -1,16 +1,16 @@
 /// @file
-/// @brief The `centurion-workflow` invocation context, exit codes and handler signature.
+/// @brief The invocation context, exit codes, global options and handler signature the engine's commands share.
 ///
-/// Every handler in this binary takes the parsed arguments and a `context` and returns an
+/// Every command handler takes the parsed arguments and a `context` and returns an
 /// `exit_code`. `bind` adapts one to the CLI library's handler, building the context from the
 /// global options (`--database`, `--principal`, `--json`) for each invocation.
-export module centurion.engine.cmd.centurion_workflow.context;
+export module centurion.engine.commands.context;
 
 import std;
 import centurion.engine.cli;
 import centurion.engine.runtime;
 
-namespace centurion::engine::cmd::centurion_workflow {
+namespace centurion::engine::commands {
 
 /// Process exit codes. Run outcomes map onto them so scripts can branch on them (docs/cli.md).
 export enum class exit_code : std::uint8_t {
@@ -31,14 +31,26 @@ export struct context {
   std::ostream&            err_;       ///< Standard error.
 };
 
-/// A handler in this binary.
+/// A command handler.
 export using handler = std::function<exit_code(cli::arguments const&, context&)>;
 
-/// Declares the global options on @p application. The database defaults to
-/// `$CENTURION_WORKFLOW_DATABASE`, else `centurion-workflow.db`.
+/// A binary's defaults for the global options (ADR-0025): each binary names its own database.
+export struct global_defaults {
+  std::string database_variable_;  ///< The environment variable that names the database, such as `CENTURION_WORKFLOW_DATABASE`.
+  std::string database_file_;      ///< The database file when that variable is unset or empty.
+  std::string principal_{"local"}; ///< The acting principal when `--principal` is not given.
+};
+
+/// `centurion-workflow`'s defaults: `$CENTURION_WORKFLOW_DATABASE`, else `centurion-workflow.db`, as `local`.
+export inline global_defaults const centurion_workflow_defaults{
+    .database_variable_ = "CENTURION_WORKFLOW_DATABASE", .database_file_ = "centurion-workflow.db", .principal_ = "local"};
+
+/// Declares the global options (`--database`, `--principal`, `--json`) on @p application. The database defaults to
+/// the value of `defaults.database_variable_`, else `defaults.database_file_`.
 /// @param application The application.
+/// @param defaults The binary's defaults.
 /// @return Success, or the registration failure.
-export auto add_globals(cli::application& application) -> std::expected<void, std::string>;
+export auto add_globals(cli::application& application, global_defaults const& defaults) -> std::expected<void, std::string>;
 
 /// Adapts @p implementation to the CLI library, opening its context from @p base and the globals.
 /// @param base The runtime composition every invocation starts from.
@@ -46,4 +58,4 @@ export auto add_globals(cli::application& application) -> std::expected<void, st
 /// @return The CLI library handler.
 export [[nodiscard]] auto bind(runtime::runtime_options base, handler implementation) -> cli::handler;
 
-} // namespace centurion::engine::cmd::centurion_workflow
+} // namespace centurion::engine::commands

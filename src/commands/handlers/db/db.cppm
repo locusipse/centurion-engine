@@ -1,12 +1,12 @@
 /// @file
-/// @brief The `db` command family of `centurion-workflow`: create and inspect the engine schema.
-export module centurion.engine.cmd.centurion_workflow.handlers.db;
+/// @brief The `db` command family: create and inspect the engine schema.
+export module centurion.engine.commands.handlers.db;
 
 import std;
 import centurion.engine.cli;
 import centurion.engine.runtime;
 
-namespace centurion::engine::cmd::centurion_workflow::handlers {
+namespace centurion::engine::commands::handlers {
 
 /// Registers the `db` commands on @p application.
 /// @param application The application.
@@ -15,4 +15,4 @@ namespace centurion::engine::cmd::centurion_workflow::handlers {
 export auto add_db_commands(cli::application& application, runtime::runtime_options const& base)
     -> std::expected<void, std::string>;
 
-} // namespace centurion::engine::cmd::centurion_workflow::handlers
+} // namespace centurion::engine::commands::handlers

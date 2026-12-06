@@ -1,10 +1,10 @@
 /// @file
 /// @brief Implements the shared handler helpers.
-module centurion.engine.cmd.centurion_workflow.handlers.shared;
+module centurion.engine.commands.handlers.shared;
 
 import std;
 
-namespace centurion::engine::cmd::centurion_workflow::handlers {
+namespace centurion::engine::commands::handlers {
 
 using runtime::error_code;
 
@@ -232,4 +232,4 @@ auto open_runtime(context& invocation) -> std::expected<runtime::runtime, runtim
   return runtime::runtime::open(invocation.options_);
 }
 
-} // namespace centurion::engine::cmd::centurion_workflow::handlers
+} // namespace centurion::engine::commands::handlers

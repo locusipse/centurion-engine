@@ -1,16 +1,16 @@
 /// @file
 /// @brief Implements the `run` command family.
-module centurion.engine.cmd.centurion_workflow.handlers.run;
+module centurion.engine.commands.handlers.run;
 
 import std;
-import centurion.engine.cmd.centurion_workflow.context;
-import centurion.engine.cmd.centurion_workflow.handlers.shared;
+import centurion.engine.commands.context;
+import centurion.engine.commands.handlers.shared;
 import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.store;
 import centurion.engine.workflow;
 
-namespace centurion::engine::cmd::centurion_workflow::handlers {
+namespace centurion::engine::commands::handlers {
 
 namespace {
 
@@ -402,4 +402,4 @@ auto add_run_commands(cli::application& application, runtime::runtime_options co
   return {};
 }
 
-} // namespace centurion::engine::cmd::centurion_workflow::handlers
+} // namespace centurion::engine::commands::handlers
