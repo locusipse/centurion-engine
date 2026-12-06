@@ -675,6 +675,16 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
     return std::unexpected(error(error_code::store, "the script's definition cannot be read back"));
   }
 
+  // With a key, the start goes through the request ledger: a retry of the same start returns the first run, and the
+  // key reused for another start is a conflict. The digest covers what the start decides, as a bundle start's does.
+  auto identity = std::optional<store::request_identity>{};
+  if (!request.request_key_.empty()) {
+    identity = store::request_identity{
+        .scope_            = request.principal_,
+        .key_              = request.request_key_,
+        .operation_digest_ = crypto::sha256_hex(std::format("run.start\n{}\n{}\n{}\n{}\n{}", request.name_, source_sha256,
+                                                            engine_version, *canonical_input, request.auto_resume_))};
+  }
   auto const run_id  = host.new_identifier();
   auto       created = host.workflows().create_run(
       store::new_workflow_run{.id_                    = run_id,
@@ -691,9 +701,17 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
                               .event_id_              = host.new_identifier(),
                               .correlation_id_        = run_id,
                               .started_payload_json_  = started_payload(**definition, *canonical_input),
-                              .created_at_            = now});
+                              .created_at_            = now},
+      identity);
   if (!created) {
     return std::unexpected(from_store(created.error()));
+  }
+  if (created->id_ != run_id) {
+    // A replay: the first start added the owner.
+    if (auto committed = transaction.commit("commit script run replay"); !committed) {
+      return std::unexpected(from_store(committed.error()));
+    }
+    return std::move(*created);
   }
   if (auto owned = host.controls().add_owner(store::new_run_owner{.run_id_       = run_id,
                                                                   .principal_    = request.principal_,

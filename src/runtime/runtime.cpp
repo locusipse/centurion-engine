@@ -146,6 +146,10 @@ struct runtime::state {
   std::unique_ptr<async::task_scope>             scope;
   std::mutex                                     outcome_mutex;
   std::optional<std::string>                     scheduler_failure;
+  // Work posted to run on the scheduler's thread between passes (`post`), while the loop accepts it.
+  std::mutex                        jobs_mutex;
+  std::deque<std::function<void()>> jobs;
+  bool                              jobs_accepted{};
   // What `run_until_settled` watches: the latest pass, and whether the loop has ended.
   std::mutex                            watch_mutex;
   std::condition_variable               watch_cv;
@@ -210,6 +214,8 @@ struct internals {
   static auto run_scheduler(runtime::state& s) -> async::task<void> {
     auto result = co_await s.scheduler->run(s.options.scheduling_, [&s](scheduler::pass_report const& report) {
       // Between passes, on the scheduler's thread: the only thread that uses the connection while it runs.
+      // Posted work runs first, so the readings below see what it did.
+      run_jobs(s);
       auto ids = std::vector<std::string>{};
       {
         std::scoped_lock lock(s.watch_mutex);
@@ -249,11 +255,30 @@ struct internals {
       std::scoped_lock lock(s.outcome_mutex);
       s.scheduler_failure = std::format("scheduler: {}", result.error().message());
     }
+    // Work posted before the loop stopped accepting it still runs, here, once: the loop has ended, so the connection
+    // is free. From now on `post` runs work on its caller's thread.
+    {
+      std::scoped_lock lock(s.jobs_mutex);
+      s.jobs_accepted = false;
+    }
+    run_jobs(s);
     {
       std::scoped_lock lock(s.watch_mutex);
       s.loop_ended = true;
     }
     s.watch_cv.notify_all();
+  }
+
+  // Runs the posted work queued so far, in the order it was posted.
+  static auto run_jobs(runtime::state& s) -> void {
+    auto taken = std::deque<std::function<void()>>{};
+    {
+      std::scoped_lock lock(s.jobs_mutex);
+      taken.swap(s.jobs);
+    }
+    for (auto& job : taken) {
+      job();
+    }
   }
 
   // What an idle process's unsettled run waits on, in one line.
@@ -509,8 +534,14 @@ auto runtime::start() -> std::expected<void, error> {
     s.latest_pass.reset();
     s.loop_ended = false;
   }
+  {
+    std::scoped_lock lock(s.jobs_mutex);
+    s.jobs_accepted = true;
+  }
   s.scope = std::make_unique<async::task_scope>(*s.executor);
   if (!s.scope->spawn(internals::run_scheduler(s))) {
+    std::scoped_lock lock(s.jobs_mutex);
+    s.jobs_accepted = false;
     return std::unexpected(error(error_code::execution, "the runtime scope refused the scheduler"));
   }
   return {};
@@ -537,6 +568,20 @@ auto runtime::stop() -> std::expected<void, error> {
     return std::unexpected(error(error_code::shutdown, *s.scheduler_failure));
   }
   return {};
+}
+
+auto runtime::post(std::function<void()> job) -> void {
+  auto& s = *_state;
+  {
+    std::scoped_lock lock(s.jobs_mutex);
+    if (s.jobs_accepted) {
+      s.jobs.push_back(std::move(job));
+      // Under the lock: the loop can't end, and the scheduler can't go away, until it is released.
+      s.scheduler->wake();
+      return;
+    }
+  }
+  job();
 }
 
 auto runtime::running() const noexcept -> bool {

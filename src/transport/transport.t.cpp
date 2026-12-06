@@ -262,7 +262,9 @@ TEST_CASE("the handshake answers welcome, or an error and a close", "[transport]
   auto const welcome = greeted.hello("app");
   CHECK(welcome.protocol_ == 1);
   CHECK(welcome.principal_ == principal("app"));
-  CHECK(welcome.ops_ == std::vector<std::string>{"run.get", "run.list", "run.follow", "activity.pending"});
+  CHECK(welcome.ops_ == std::vector<std::string>{"bundle.list", "run.start_bundle", "run.start_script", "run.get", "run.list",
+                                                 "run.follow", "run.pause", "run.resume", "run.cancel", "interaction.list",
+                                                 "interaction.answer", "activity.pending"});
   CHECK(welcome.limits_.max_frame_bytes_ == wire::default_max_frame_bytes);
 
   auto future = client{socket};
@@ -510,4 +512,133 @@ TEST_CASE("too many open requests are refused as resource_exhausted", "[transpor
       break;
     }
   }
+}
+
+TEST_CASE("a script start over the socket is idempotent on its request key", "[transport][mutations]") {
+  auto served = served_daemon{};
+  auto alice  = client{served.server_->socket()};
+  alice.hello("alice");
+  auto const start = [&](std::uint64_t id, std::string_view key, std::string_view source) {
+    return alice.call(
+        id, "run.start_script",
+        std::format(R"({{"name":"echo","source":{},"engine_version":"lua-5.5-v9","input":{{"n":1}},"request_key":"{}"}})",
+                    json::writer{}.value(source).finish().value(), key));
+  };
+  constexpr auto echo  = "return workflow.complete(workflow.input())";
+  auto           first = start(1, "k1", echo);
+  REQUIRE(first.outcome_.has_value());
+  auto const run = field(*first.outcome_, "/run/id");
+  CHECK(field(*first.outcome_, "/run/input") == R"({"n":1})");
+
+  // The same start under the same key is the same run; the key reused for another start is a conflict.
+  auto again = start(2, "k1", echo);
+  REQUIRE(again.outcome_.has_value());
+  CHECK(field(*again.outcome_, "/run/id") == run);
+  auto other = start(3, "k1", "return workflow.complete('{}')");
+  REQUIRE_FALSE(other.outcome_.has_value());
+  CHECK(other.outcome_.error().code_ == wire::status::conflict);
+
+  auto keyless = alice.call(4, "run.start_script", R"({"name":"echo","source":"return 1"})");
+  REQUIRE_FALSE(keyless.outcome_.has_value());
+  CHECK(keyless.outcome_.error().code_ == wire::status::invalid);
+  CHECK(keyless.outcome_.error().message_ == R"(missing arg "request_key")");
+
+  auto const id = run.substr(1, run.size() - 2);
+  served.wait_until(id, store::run_status::completed);
+  auto got = alice.call(5, "run.get", std::format(R"({{"run_id":"{}"}})", id));
+  REQUIRE(got.outcome_.has_value());
+  CHECK(field(*got.outcome_, "/run/result") == R"({"n":1})");
+
+  auto bob = client{served.server_->socket()};
+  bob.hello("bob");
+  auto hidden = bob.call(1, "run.get", std::format(R"({{"run_id":"{}"}})", id));
+  REQUIRE_FALSE(hidden.outcome_.has_value());
+  CHECK(hidden.outcome_.error().code_ == wire::status::not_found);
+
+  // No bundle is installed: the catalog is empty, and a bundle start is refused as not_found.
+  auto bundles = alice.call(6, "bundle.list");
+  REQUIRE(bundles.outcome_.has_value());
+  CHECK(*bundles.outcome_ == R"({"bundles":[]})");
+  auto unknown = alice.call(7, "run.start_bundle", R"({"bundle":"render","input":{},"request_key":"b1"})");
+  REQUIRE_FALSE(unknown.outcome_.has_value());
+  CHECK(unknown.outcome_.error().code_ == wire::status::not_found);
+}
+
+TEST_CASE("run control over the socket is the owner's, fenced on a sequence, and replays on its key", "[transport][mutations]") {
+  auto       served = served_daemon{};
+  auto const run    = served.start(waits_for_signal, principal("alice"));
+  served.wait_until(run, store::run_status::waiting_signal);
+  auto alice = client{served.server_->socket()};
+  alice.hello("alice");
+  auto bob = client{served.server_->socket()};
+  bob.hello("bob");
+
+  auto refused = bob.call(1, "run.cancel", std::format(R"({{"run_id":"{}","request_key":"c1"}})", run));
+  REQUIRE_FALSE(refused.outcome_.has_value());
+  CHECK(refused.outcome_.error().code_ == wire::status::not_found);
+
+  auto stale = alice.call(1, "run.pause", std::format(R"({{"run_id":"{}","request_key":"p0","expected_sequence":1}})", run));
+  REQUIRE_FALSE(stale.outcome_.has_value());
+  CHECK(stale.outcome_.error().code_ == wire::status::conflict);
+  auto const current =
+      field(*alice.call(2, "run.get", std::format(R"({{"run_id":"{}"}})", run)).outcome_, "/run/last_event_sequence");
+  CHECK(stale.outcome_.error().details_json_ == std::format(R"({{"sequence":{}}})", current));
+
+  auto paused = alice.call(3, "run.pause", std::format(R"({{"run_id":"{}","request_key":"p1"}})", run));
+  REQUIRE(paused.outcome_.has_value());
+  served.wait_until(run, store::run_status::paused);
+  auto resumed = alice.call(4, "run.resume", std::format(R"({{"run_id":"{}","request_key":"r1"}})", run));
+  REQUIRE(resumed.outcome_.has_value());
+  served.wait_until(run, store::run_status::waiting_signal);
+
+  auto cancelled = alice.call(5, "run.cancel", std::format(R"({{"run_id":"{}","request_key":"c1"}})", run));
+  REQUIRE(cancelled.outcome_.has_value());
+  CHECK(field(*cancelled.outcome_, "/replayed") == "false");
+  served.wait_until(run, store::run_status::cancelled);
+  auto replayed = alice.call(6, "run.cancel", std::format(R"({{"run_id":"{}","request_key":"c1"}})", run));
+  REQUIRE(replayed.outcome_.has_value());
+  CHECK(field(*replayed.outcome_, "/replayed") == "true");
+}
+
+TEST_CASE("interactions are listed for their owner and answered over the socket", "[transport][mutations]") {
+  auto       served = served_daemon{};
+  auto const run    = served.start(
+      R"lua(return workflow.complete(workflow.interact("approve", [[{"version":1,"prompt":"Go?","type":"approval"}]])))lua",
+      principal("alice"));
+  served.wait_until(run, store::run_status::waiting_user);
+  auto alice = client{served.server_->socket()};
+  alice.hello("alice");
+  auto bob = client{served.server_->socket()};
+  bob.hello("bob");
+
+  auto listed = alice.call(1, "interaction.list");
+  REQUIRE(listed.outcome_.has_value());
+  CHECK(field(*listed.outcome_, "/interactions/0/run_id") == std::format("\"{}\"", run));
+  CHECK(field(*listed.outcome_, "/interactions/0/type") == R"("approval")");
+  CHECK(field(*listed.outcome_, "/interactions/0/prompt") == R"("Go?")");
+  auto const id  = field(*listed.outcome_, "/interactions/0/id");
+  auto       got = alice.call(2, "run.get", std::format(R"({{"run_id":"{}"}})", run));
+  REQUIRE(got.outcome_.has_value());
+  CHECK(field(*got.outcome_, "/interactions/0/id") == id);
+
+  auto none = bob.call(1, "interaction.list");
+  REQUIRE(none.outcome_.has_value());
+  CHECK(*none.outcome_ == R"({"interactions":[]})");
+  auto hidden = bob.call(2, "interaction.list", std::format(R"({{"run_id":"{}"}})", run));
+  REQUIRE_FALSE(hidden.outcome_.has_value());
+  CHECK(hidden.outcome_.error().code_ == wire::status::not_found);
+  auto stolen =
+      bob.call(3, "interaction.answer", std::format(R"({{"interaction_id":{},"answer":"approve","request_key":"a1"}})", id));
+  REQUIRE_FALSE(stolen.outcome_.has_value());
+
+  auto answered =
+      alice.call(3, "interaction.answer", std::format(R"({{"interaction_id":{},"answer":"approve","request_key":"a1"}})", id));
+  REQUIRE(answered.outcome_.has_value());
+  CHECK(field(*answered.outcome_, "/outcome") == R"("answered")");
+  CHECK(field(*answered.outcome_, "/released") == "true");
+  auto replayed =
+      alice.call(4, "interaction.answer", std::format(R"({{"interaction_id":{},"answer":"approve","request_key":"a1"}})", id));
+  REQUIRE(replayed.outcome_.has_value());
+  CHECK(field(*replayed.outcome_, "/replayed") == "true");
+  served.wait_until(run, store::run_status::completed);
 }
