@@ -1,9 +1,12 @@
 # The `centurion-workflow` CLI
 
-`centurion-workflow` runs the engine in-process against one SQLite file.
-There's no daemon: a command that needs workflows to make progress (`--wait`,
-`serve`) runs the engine's scheduler itself, and every other command reads or writes
-the store and exits. Read-only commands can run against the same file at any
+`centurion-workflow` runs the engine in-process against one SQLite file. A
+command that needs workflows to make progress (`--wait`) runs the engine's
+scheduler itself, and every other command reads or writes the store and exits.
+`serve` is the engine daemon
+([ADR-0014](adr/0014-shared-engine-daemon.md)): it owns the database and
+serves the [protocol](protocol.md) on a socket. Commands don't connect to it
+yet; that is client mode, in ADR-0014's rollout phase 2. Read-only commands can run against the same file at any
 time, because the database is in WAL mode.
 
 The binary lives in `src/cmds/centurion-workflow/` ([layout](#layout)). It
@@ -39,7 +42,7 @@ drives `centurion.engine.runtime`
 | `interaction answer <id> <answer> [--lineage REF] [--key K]` | answer one: `approve` or `reject`, one of a choice's options, or any text for a question. An answer it doesn't take exits with the usage code. A run waiting on it becomes runnable, and continues at the next scheduler pass |
 | `run replay <id> [--source FILE]` | re-evaluate the run against its frozen source, or against `FILE`, and report any divergence; read-only |
 | `run export <id>` | JSON lines: the run, its definition and source, every event, every activity, and every interaction |
-| `serve` | recover, then run workflows until interrupted (SIGINT or SIGTERM) |
+| `serve [--socket PATH] [--max-frame-bytes N]` | the engine daemon: take the daemon lock (`<database>.serve.lock`; a second `serve` on the same file exits 1 with `conflict: database is served by pid N`), recover, run workflows, and serve the [protocol](protocol.md) on an owner-only socket (`<database>.sock` by default, at most 103 bytes) until interrupted (SIGINT or SIGTERM). Stopping removes the socket and ends open streams with `shutdown` |
 
 ### Bundles
 

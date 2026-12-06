@@ -9,6 +9,7 @@ module centurion.engine.commands.handlers.serve;
 import std;
 import centurion.engine.commands.context;
 import centurion.engine.commands.handlers.shared;
+import centurion.engine.transport;
 
 namespace centurion::engine::commands::handlers {
 
@@ -23,7 +24,28 @@ extern "C" auto request_stop(int) -> void {
 // ---------------------------------------------------------------------------
 // handlers
 
-auto serve(cli::arguments const&, context& invocation) -> exit_code {
+auto serve(cli::arguments const& args, context& invocation) -> exit_code {
+  auto options = transport::serve_options{};
+  if (auto socket = args.value("socket")) {
+    options.socket_ = *socket;
+  }
+  if (auto limit = args.value("max-frame-bytes")) {
+    auto bytes               = std::size_t{};
+    auto const [end, status] = std::from_chars(limit->data(), limit->data() + limit->size(), bytes);
+    if (status != std::errc{} || end != limit->data() + limit->size()) {
+      invocation.err_ << std::format("error: --max-frame-bytes is not a number: {}\n", *limit);
+      return exit_code::usage;
+    }
+    options.max_frame_bytes_ = bytes;
+  }
+  // One daemon per database (ADR-0014): take the lock before opening anything.
+  auto const database = invocation.options_.database_.path_;
+  auto       lock     = transport::daemon_lock::acquire(database);
+  if (!lock) {
+    auto const conflict = lock.error().code() == transport::error_code::conflict;
+    invocation.err_ << std::format("error: {}{}\n", conflict ? "conflict: " : "", lock.error().message());
+    return exit_code::failure;
+  }
   auto host = open_runtime(invocation);
   if (!host) {
     return fail(invocation, host.error());
@@ -40,10 +62,16 @@ auto serve(cli::arguments const&, context& invocation) -> exit_code {
   if (auto started = host->start(); !started) {
     return fail(invocation, started.error());
   }
-  invocation.err_ << "serving; interrupt to stop\n";
+  auto listening = transport::server::start(*host, *lock, std::move(options));
+  if (!listening) {
+    static_cast<void>(host->stop());
+    return fail(invocation, listening.error().message());
+  }
+  invocation.err_ << std::format("serving {} on {}; interrupt to stop\n", database.string(), listening->socket().string());
   while (!stop_requested.load()) {
     std::this_thread::sleep_for(std::chrono::milliseconds{100});
   }
+  listening->stop();
   if (auto stopped = host->stop(); !stopped) {
     return fail(invocation, stopped.error());
   }
@@ -53,8 +81,12 @@ auto serve(cli::arguments const&, context& invocation) -> exit_code {
 } // namespace
 
 auto add_serve_commands(cli::application& application, runtime::runtime_options const& base) -> std::expected<void, std::string> {
-  return application.add(
-      cli::command{.path_ = {"serve"}, .help_ = "recover, then run workflows until interrupted", .handler_ = bind(base, serve)});
+  return application.add(cli::command{
+      .path_    = {"serve"},
+      .help_    = "take the daemon lock, recover, then run workflows and serve the socket until interrupted",
+      .options_ = {{.name_ = "socket", .help_ = "socket path (default: <database>.sock)"},
+                   {.name_ = "max-frame-bytes", .help_ = "largest protocol frame, at most 64 MiB", .default_ = "8388608"}},
+      .handler_ = bind(base, serve)});
 }
 
 } // namespace centurion::engine::commands::handlers

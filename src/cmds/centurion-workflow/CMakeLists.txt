@@ -14,6 +14,7 @@ centurion_engine_add_executable(centurion_workflow
     SQLite::SQLite3
     centurion_engine::scheduler
     centurion_engine::store
+    centurion_engine::transport
     centurion_engine::workflow
     centurion_engine::crypto
     centurion_engine::json)
