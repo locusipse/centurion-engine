@@ -103,7 +103,7 @@ is no definition command today, so this is its first.
   [use cases](../use-cases.md) (media-vault's workflows).
 - Centurion [ADR-0061](https://github.com/locumipsum/centurion/blob/main/docs/adr/0061-lua-evals-beside-the-code.md)
   (proposed): the evals that need this.
-- [ADR-0031](0031-lua-activities-over-capabilities.md) (proposed): Lua
+- [ADR-0031](0031-lua-activities-over-capabilities.md): Lua
   activities `require` modules through the same mechanism, and pin their
   sources in the same content-addressed store.
 - `src/lua/` (the sandbox), `src/store/` (definitions), `src/runtime/`
