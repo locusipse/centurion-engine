@@ -211,7 +211,7 @@ the families it wants.
 
 ### Building another binary
 
-A consumer such as planar-impulsor builds its own binary the same way. It
+A consumer such as impulsor builds its own binary the same way. It
 uses `centurion.engine.cli` for parsing and `centurion.engine.runtime` for
 the engine, writes its own handlers, and supplies its activities through
 `runtime_options::extensions_`, which turns on the contract-resolving host

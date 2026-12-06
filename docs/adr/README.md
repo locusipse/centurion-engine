@@ -46,7 +46,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0024](0024-proven-overruns-settle-in-full.md) | A proven outcome settles its actual size, marked as an overrun | Accepted |
 
 The first consumer was called herdr-prompter until 2026-12-01 and is now
-[planar-impulsor](https://github.com/locumipsum/planar-impulsor) (binary
+[impulsor](https://github.com/locumipsum/impulsor) (binary
 `impulsor`, activities `impulsor.<name>@1`). Accepted ADRs keep the old name
 as written.
 

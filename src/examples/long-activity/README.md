@@ -3,7 +3,7 @@
 An activity that works for longer than its lease. The engine renews the
 attempt's lease every heartbeat interval while the handler runs, so one
 attempt keeps its claim however long it takes. This is shape S17 in
-[docs/use-cases.md](../../../docs/use-cases.md): planar-impulsor waits up to
+[docs/use-cases.md](../../../docs/use-cases.md): impulsor waits up to
 an hour for an agent's turn, and media-vault holds 30 s leases with 10 s
 heartbeats.
 

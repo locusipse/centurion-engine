@@ -128,7 +128,7 @@ What a consumer may and may not do with the engine's tables is in
 
 The engine is built and in use. Its consumers:
 
-- [planar-impulsor](https://github.com/locumipsum/planar-impulsor), the first,
+- [impulsor](https://github.com/locumipsum/impulsor), the first,
   in use: it drives live chats with coding agents from Lua scenarios.
 - Centurion, from which the engine was extracted, planned: a harness
   substrate whose loops are Lua workflows over native activities
