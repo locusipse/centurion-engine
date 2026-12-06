@@ -959,8 +959,9 @@ LIMIT ?2
   }
 }
 
-auto workflow_repository::owned_runs_page(std::string_view principal, bool live_only, std::optional<std::string_view> before_id,
-                                          std::size_t limit) const -> std::expected<std::vector<workflow_run>, error> {
+auto workflow_repository::owned_runs_page(std::string_view principal, run_filter const& filter,
+                                          std::optional<std::string_view> before_id, std::size_t limit) const
+    -> std::expected<std::vector<workflow_run>, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot page workflow runs in a closed database"));
   }
@@ -980,6 +981,7 @@ SELECT id, definition_id, parent_run_id, root_run_id, continued_from_run_id,
 FROM workflow_runs
 WHERE EXISTS (SELECT 1 FROM run_owners WHERE run_owners.run_id = workflow_runs.id AND run_owners.principal = ?3)
   AND (?4 = 0 OR status NOT IN ('completed', 'failed', 'cancelled', 'nondeterministic'))
+  AND (?5 IS NULL OR status = ?5)
   AND (?1 IS NULL
    OR (created_at, id) < ((SELECT created_at FROM workflow_runs WHERE id = ?1), ?1))
 ORDER BY created_at DESC, id DESC
@@ -998,8 +1000,12 @@ LIMIT ?2
   if (auto bound = bind_text(connection, query.get(), 3, principal, "bind run page principal"); !bound) {
     return std::unexpected(std::move(bound.error()));
   }
-  if (sqlite3_bind_int(query.get(), 4, live_only ? 1 : 0) != SQLITE_OK) {
+  if (sqlite3_bind_int(query.get(), 4, filter.live_only_ ? 1 : 0) != SQLITE_OK) {
     return std::unexpected(sqlite_error(connection, "bind run page filter"));
+  }
+  auto const status = filter.status_ ? std::optional<std::string>{std::string{status_name(*filter.status_)}} : std::nullopt;
+  if (auto bound = bind_optional_text(connection, query.get(), 5, status, "bind run page status"); !bound) {
+    return std::unexpected(std::move(bound.error()));
   }
   std::vector<workflow_run> result;
   while (true) {

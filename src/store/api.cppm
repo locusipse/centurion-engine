@@ -448,6 +448,12 @@ export using event_hook = std::function<void(std::string_view run_id, std::uint6
 /** @brief Observation hook invoked whenever a workflow definition lookup is performed. */
 export using definition_lookup_hook = std::function<void()>;
 
+/** @brief Which of a principal's runs `workflow_repository::owned_runs_page` reads. Both conditions apply when both are set. */
+export struct run_filter {
+  bool live_only_{}; /**< Only runs that haven't ended: not `completed`, `failed`, `cancelled` or `nondeterministic`. */
+  std::optional<run_status> status_{}; /**< Only runs in this status. */
+};
+
 /** @brief Typed access to workflow definitions, run projections, and history. */
 export class workflow_repository {
   database*              _database;
@@ -571,14 +577,14 @@ public:
    * A run is the principal's when `run_owners` names it as an owner, through any lineage. Runs it doesn't own are
    * absent, as if they didn't exist.
    * @param principal The owning principal.
-   * @param live_only Only runs that haven't ended (`completed`, `failed`, `cancelled` and `nondeterministic` are
-   *                  left out).
+   * @param filter Which of its runs: every one, those that haven't ended, or those in one status.
    * @param before_id Optional exclusive cursor: the last run of the previous page.
    * @param limit Maximum rows, from one through 1000.
    * @return Runs ordered by creation time and identifier, descending, or a store error.
    */
-  [[nodiscard]] auto owned_runs_page(std::string_view principal, bool live_only, std::optional<std::string_view> before_id,
-                                     std::size_t limit) const -> std::expected<std::vector<workflow_run>, error>;
+  [[nodiscard]] auto owned_runs_page(std::string_view principal, run_filter const& filter,
+                                     std::optional<std::string_view> before_id, std::size_t limit) const
+      -> std::expected<std::vector<workflow_run>, error>;
 
   /**
    * @brief List runnable workflow projections for deterministic worker admission.

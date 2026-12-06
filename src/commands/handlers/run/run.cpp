@@ -45,7 +45,8 @@ auto run_list(cli::arguments const& args, context& invocation) -> exit_code {
   if (!host) {
     return fail(invocation, host.error());
   }
-  auto runs = host->workflows().owned_runs_page(invocation.principal_, !args.flag("all"), std::nullopt, 1000);
+  auto runs = host->workflows().owned_runs_page(
+      invocation.principal_, store::run_filter{.live_only_ = !args.flag("all"), .status_ = std::nullopt}, std::nullopt, 1000);
   if (!runs) {
     return fail(invocation, runs.error().message());
   }
