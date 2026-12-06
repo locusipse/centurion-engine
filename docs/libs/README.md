@@ -67,3 +67,15 @@ replaceable sink. A consumer calls `set_sink` to route engine messages into
 its own logging; without one, messages go to stderr through Quill's
 background thread, which starts on the first message the default sink
 receives. Messages below the minimum level are never formatted.
+
+## `centurion.engine.wire`
+
+New, for the daemon ([ADR-0014](../adr/0014-shared-engine-daemon.md)). It
+holds the protocol's framing (`encode_frame`, `frame_reader`), the handshake
+(`hello`, `welcome`, `negotiate`) and the message envelope (`request`,
+`response`, `event`, `end`, `cancel`, `error`), encoded and parsed over
+`centurion.engine.json`. It has no sockets and no workflow concepts: the
+daemon's transport and its client both use it. Operation arguments and
+results pass through as JSON text. The contract is the
+[protocol](../protocol.md), and the golden frames under
+`src/libs/wire/testdata/golden/` pin it.
