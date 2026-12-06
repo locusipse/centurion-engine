@@ -1,15 +1,15 @@
 /// @file
 /// @brief Implements the `interaction` command family.
-module centurion.engine.cmd.centurion_workflow.handlers.interaction;
+module centurion.engine.commands.handlers.interaction;
 
 import std;
-import centurion.engine.cmd.centurion_workflow.context;
-import centurion.engine.cmd.centurion_workflow.handlers.shared;
+import centurion.engine.commands.context;
+import centurion.engine.commands.handlers.shared;
 import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.store;
 
-namespace centurion::engine::cmd::centurion_workflow::handlers {
+namespace centurion::engine::commands::handlers {
 
 namespace {
 
@@ -207,4 +207,4 @@ auto add_interaction_commands(cli::application& application, runtime::runtime_op
   return {};
 }
 
-} // namespace centurion::engine::cmd::centurion_workflow::handlers
+} // namespace centurion::engine::commands::handlers

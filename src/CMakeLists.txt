@@ -9,6 +9,7 @@ add_subdirectory(extension)
 add_subdirectory(lua)
 add_subdirectory(scheduler)
 add_subdirectory(runtime)
+add_subdirectory(commands)
 add_subdirectory(cmds/centurion-workflow)
 
 # Small consumers of the engine, each a binary with its own tests
@@ -32,4 +33,8 @@ foreach(_ce_domain IN ITEMS store workflow activity)
 endforeach()
 foreach(_ce_domain IN ITEMS store workflow activity extension lua scheduler)
   centurion_engine_allow_domain_dependency(runtime ${_ce_domain})
+endforeach()
+# The command families (ADR-0025) drive the runtime and read what it stores.
+foreach(_ce_domain IN ITEMS store workflow scheduler runtime)
+  centurion_engine_allow_domain_dependency(commands ${_ce_domain})
 endforeach()

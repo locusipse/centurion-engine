@@ -4,13 +4,13 @@ module;
 
 #include <csignal>
 
-module centurion.engine.cmd.centurion_workflow.handlers.serve;
+module centurion.engine.commands.handlers.serve;
 
 import std;
-import centurion.engine.cmd.centurion_workflow.context;
-import centurion.engine.cmd.centurion_workflow.handlers.shared;
+import centurion.engine.commands.context;
+import centurion.engine.commands.handlers.shared;
 
-namespace centurion::engine::cmd::centurion_workflow::handlers {
+namespace centurion::engine::commands::handlers {
 
 namespace {
 
@@ -57,4 +57,4 @@ auto add_serve_commands(cli::application& application, runtime::runtime_options 
       cli::command{.path_ = {"serve"}, .help_ = "recover, then run workflows until interrupted", .handler_ = bind(base, serve)});
 }
 
-} // namespace centurion::engine::cmd::centurion_workflow::handlers
+} // namespace centurion::engine::commands::handlers

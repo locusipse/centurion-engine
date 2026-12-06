@@ -5,13 +5,14 @@
 #include <sqlite3.h>
 
 import centurion.engine.cmd.centurion_workflow.application;
-import centurion.engine.cmd.centurion_workflow.context;
+import centurion.engine.commands;
 import centurion.engine.runtime;
 import std;
 
 namespace {
 
-namespace cw = centurion::engine::cmd::centurion_workflow;
+namespace cw     = centurion::engine::cmd::centurion_workflow;
+namespace cmdlib = centurion::engine::commands;
 
 class workspace {
   std::filesystem::path _path;
@@ -113,7 +114,7 @@ TEST_CASE("the command set installs, runs, replays and exports a bundle", "[cli]
   CHECK(invoke(space, {"bundle", "list"}).out_.find("greet@1  (published)") != std::string::npos);
 
   auto refused = invoke(space, {"run", "start", "greet", "--input", "{}"});
-  CHECK(refused.code_ == static_cast<int>(cw::exit_code::failure));
+  CHECK(refused.code_ == static_cast<int>(cmdlib::exit_code::failure));
   CHECK(refused.err_ == "error: invalid_argument: input is missing required field who\n");
 
   auto ran = invoke(space, {"run", "start", "greet", "--input", R"({"who":"x"})", "--wait", "--timeout", "20"});
@@ -130,7 +131,7 @@ TEST_CASE("the command set installs, runs, replays and exports a bundle", "[cli]
 
   space.write("edited.lua", "return workflow.complete('{\"who\":\"y\"}')\n");
   auto diverged = invoke(space, {"run", "replay", run_id, "--source", space.path("edited.lua")});
-  CHECK(diverged.code_ == static_cast<int>(cw::exit_code::diverged));
+  CHECK(diverged.code_ == static_cast<int>(cmdlib::exit_code::diverged));
   CHECK(diverged.out_.starts_with("nondeterministic: "));
 
   auto exported = invoke(space, {"run", "export", run_id});
@@ -150,7 +151,7 @@ TEST_CASE("a script waiting on an answer exits as waiting and can be cancelled",
       R"lua(return workflow.complete(workflow.interact("approve", [[{"version":1,"prompt":"Go?","type":"approval"}]])))lua");
   CHECK(invoke(space, {"script", "check", space.path("ask.lua")}).out_.starts_with("first evaluation: request_interaction"));
   auto waiting = invoke(space, {"script", "run", space.path("ask.lua"), "--wait", "--timeout", "20"});
-  CHECK(waiting.code_ == static_cast<int>(cw::exit_code::run_waiting));
+  CHECK(waiting.code_ == static_cast<int>(cmdlib::exit_code::run_waiting));
   CHECK(waiting.out_.find("waiting_user") != std::string::npos);
 
   auto const run_id    = first_run_id(space);
@@ -168,7 +169,7 @@ return workflow.complete(result))lua");
   auto const began   = std::chrono::steady_clock::now();
   auto       blocked = invoke(space, {"script", "run", space.path("act.lua"), "--wait", "--timeout", "60"});
   CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds{30});
-  CHECK(blocked.code_ == static_cast<int>(cw::exit_code::run_waiting));
+  CHECK(blocked.code_ == static_cast<int>(cmdlib::exit_code::run_waiting));
   CHECK(blocked.out_.find("waiting_activity") != std::string::npos);
   CHECK(blocked.err_.find("blocked: it waits on activity type unserved.type (pure)") != std::string::npos);
 
@@ -178,10 +179,10 @@ return workflow.complete(result))lua");
 
 TEST_CASE("usage errors exit with the usage code", "[cli]") {
   workspace space;
-  CHECK(invoke(space, {}).code_ == static_cast<int>(cw::exit_code::usage));
-  CHECK(invoke(space, {"run"}).code_ == static_cast<int>(cw::exit_code::usage));
-  CHECK(invoke(space, {"run", "show"}).code_ == static_cast<int>(cw::exit_code::usage));
-  CHECK(invoke(space, {"bundle", "publish", "greet"}).code_ == static_cast<int>(cw::exit_code::usage));
+  CHECK(invoke(space, {}).code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(invoke(space, {"run"}).code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(invoke(space, {"run", "show"}).code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(invoke(space, {"bundle", "publish", "greet"}).code_ == static_cast<int>(cmdlib::exit_code::usage));
   CHECK(invoke(space, {"--help"}).code_ == 0);
 }
 
@@ -193,7 +194,7 @@ TEST_CASE("run control retries a run that moved since it was read", "[cli][e2e][
       "ask.lua",
       R"lua(return workflow.complete(workflow.interact("approve", [[{"version":1,"prompt":"Go?","type":"approval"}]])))lua");
   REQUIRE(invoke(space, {"script", "run", space.path("ask.lua"), "--wait", "--timeout", "20"}).code_ ==
-          static_cast<int>(cw::exit_code::run_waiting));
+          static_cast<int>(cmdlib::exit_code::run_waiting));
   auto const run_id = first_run_id(space);
 
   move_run_once_under_next_control(space, run_id);
@@ -211,7 +212,7 @@ TEST_CASE("run control with a caller's key doesn't retry a conflict", "[cli][e2e
       "ask.lua",
       R"lua(return workflow.complete(workflow.interact("approve", [[{"version":1,"prompt":"Go?","type":"approval"}]])))lua");
   REQUIRE(invoke(space, {"script", "run", space.path("ask.lua"), "--wait", "--timeout", "20"}).code_ ==
-          static_cast<int>(cw::exit_code::run_waiting));
+          static_cast<int>(cmdlib::exit_code::run_waiting));
   auto const run_id = first_run_id(space);
 
   move_run_once_under_next_control(space, run_id);
@@ -227,13 +228,13 @@ TEST_CASE("run signal delivers to a run waiting on a receive, and refuses bad na
             .out_.starts_with("first evaluation: receive_signal"));
   auto waiting =
       invoke(space, {"script", "run", space.path("wait.lua"), "--engine-version", "lua-5.5-v9", "--wait", "--timeout", "20"});
-  CHECK(waiting.code_ == static_cast<int>(cw::exit_code::run_waiting));
+  CHECK(waiting.code_ == static_cast<int>(cmdlib::exit_code::run_waiting));
   CHECK(waiting.out_.find("waiting_signal") != std::string::npos);
   CHECK(waiting.err_.find("it waits for a signal") != std::string::npos);
 
   auto const run_id = first_run_id(space);
   auto       bad    = invoke(space, {"run", "signal", run_id, "no spaces"});
-  CHECK(bad.code_ == static_cast<int>(cw::exit_code::usage));
+  CHECK(bad.code_ == static_cast<int>(cmdlib::exit_code::usage));
   auto sent = invoke(space, {"run", "signal", run_id, "proceed", "--payload", R"({"ok":true})", "--key", "s-1"});
   INFO(sent.err_);
   CHECK(sent.code_ == 0);
@@ -250,7 +251,7 @@ TEST_CASE("interaction list and answer release a run waiting on an approval (S9)
       "ask.lua",
       R"lua(return workflow.complete(workflow.interact("approve", [[{"version":1,"prompt":"Ship it?","type":"approval"}]])))lua");
   auto waiting = invoke(space, {"script", "run", space.path("ask.lua"), "--wait", "--timeout", "20"});
-  REQUIRE(waiting.code_ == static_cast<int>(cw::exit_code::run_waiting));
+  REQUIRE(waiting.code_ == static_cast<int>(cmdlib::exit_code::run_waiting));
   auto const run_id = first_run_id(space);
 
   auto listed = invoke(space, {"interaction", "list"});
@@ -261,7 +262,7 @@ TEST_CASE("interaction list and answer release a run waiting on an approval (S9)
   auto const interaction_id = listed.out_.substr(0, listed.out_.find(' '));
 
   // An answer the interaction doesn't take is a usage error, and leaves it pending.
-  CHECK(invoke(space, {"interaction", "answer", interaction_id, "maybe"}).code_ == static_cast<int>(cw::exit_code::usage));
+  CHECK(invoke(space, {"interaction", "answer", interaction_id, "maybe"}).code_ == static_cast<int>(cmdlib::exit_code::usage));
   auto answered = invoke(space, {"interaction", "answer", interaction_id, "approve", "--key", "a-1"});
   INFO(answered.err_);
   REQUIRE(answered.code_ == 0);
@@ -273,5 +274,5 @@ TEST_CASE("interaction list and answer release a run waiting on an approval (S9)
   CHECK(invoke(space, {"interaction", "list"}).out_.empty());
   auto history = invoke(space, {"interaction", "list", "--status", "answered", "--json"});
   CHECK(history.out_.find(R"("response":"approve")") != std::string::npos);
-  CHECK(invoke(space, {"interaction", "list", "--status", "done"}).code_ == static_cast<int>(cw::exit_code::usage));
+  CHECK(invoke(space, {"interaction", "list", "--status", "done"}).code_ == static_cast<int>(cmdlib::exit_code::usage));
 }
