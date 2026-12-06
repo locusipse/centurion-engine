@@ -1,8 +1,9 @@
 # Extraction plan: centurion-engine
 
-Status: P0 to P4 and P6 done; P5 (Centurion consumes the engine) in
-progress, re-scoped on 2026-12-05 by Centurion
-[ADR-0058](https://github.com/locumipsum/centurion/blob/main/docs/adr/0058-centurion-consumes-centurion-engine.md). Survey baseline: `rdrsss/centurion` at `b98cb4aa`
+Status: P0 to P6 done. P5 (Centurion consumes the engine) was re-scoped by
+Centurion
+[ADR-0058](https://github.com/locumipsum/centurion/blob/main/docs/adr/0058-centurion-consumes-centurion-engine.md)
+and done on 2026-12-05 (centurion pull request #28). Survey baseline: `rdrsss/centurion` at `b98cb4aa`
 (November 2026). Every module size, dependency and migration fact below was
 read from that checkout. Where this plan goes beyond the code, it says so.
 
