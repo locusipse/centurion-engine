@@ -355,6 +355,18 @@ runtime::runtime(runtime&& other) noexcept                    = default;
 auto runtime::operator=(runtime&& other) noexcept -> runtime& = default;
 
 auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
+  // Host modules (ADR-0029): valid names, each once, kept sorted so every definition records them in one order.
+  std::ranges::sort(options.lua_modules_, {}, &lua_module::name_);
+  for (auto const& module : options.lua_modules_) {
+    if (!valid_module_name(module.name_) || module.source_.empty()) {
+      return std::unexpected(error(error_code::registration,
+                                   std::format("host module '{}': a module needs a valid name and a source", module.name_)));
+    }
+  }
+  if (auto const twice = std::ranges::adjacent_find(options.lua_modules_, {}, &lua_module::name_);
+      twice != options.lua_modules_.end()) {
+    return std::unexpected(error(error_code::registration, std::format("host module '{}' is registered twice", twice->name_)));
+  }
   auto opened = store::database::open(options.database_);
   if (!opened) {
     return std::unexpected(error(error_code::open, std::string(opened.error().message())));
@@ -446,6 +458,8 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   auto v8_resolver = v5_resolver;
   // `lua-5.5-v9` (ADR-0022) is v8 plus signals, with the same resolver.
   auto v9_resolver = v5_resolver;
+  // `lua-5.5-v10` (ADR-0029) is v9 plus `require` of the definition's frozen modules, with the same resolver.
+  auto v10_resolver = v5_resolver;
   if (auto registered =
           register_lua(lua::host_api::durable_v5, lua::make_evaluator(lua::host_api::durable_v5, std::move(v5_resolver)), false);
       !registered) {
@@ -468,6 +482,11 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   }
   if (auto registered =
           register_lua(lua::host_api::durable_v9, lua::make_evaluator(lua::host_api::durable_v9, std::move(v9_resolver)), false);
+      !registered) {
+    return std::unexpected(std::move(registered.error()));
+  }
+  if (auto registered = register_lua(lua::host_api::durable_v10,
+                                     lua::make_evaluator(lua::host_api::durable_v10, std::move(v10_resolver)), false);
       !registered) {
     return std::unexpected(std::move(registered.error()));
   }
@@ -887,6 +906,10 @@ auto runtime::default_engine_version() const -> std::string {
 
 auto runtime::budget() const noexcept -> run_budget const& {
   return _state->options.budget_;
+}
+
+auto runtime::lua_modules() const noexcept -> std::span<const lua_module> {
+  return _state->options.lua_modules_;
 }
 
 auto runtime::capabilities() const noexcept -> capability::registry const& {

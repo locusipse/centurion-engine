@@ -34,6 +34,80 @@ static_assert(LUA_VERSION_NUM == 505, "centurion.engine.lua must be built agains
 using sandbox::hook_granularity;
 constexpr auto workflow_hash_seed = 0x43454E54U;
 
+// Whether @p api is @p first or a later host surface. The surfaces are declared in release order, and each is a
+// superset of the one before it.
+constexpr auto since(host_api api, host_api first) noexcept -> bool {
+  return std::to_underlying(api) >= std::to_underlying(first);
+}
+
+// ---- `require` (ADR-0029) ---------------------------------------------------------------------------------------
+
+// Marks a module whose source is still running, so a cycle is named rather than recursing.
+constinit char module_loading_sentinel{};
+
+// `require(name)`: runs a module of the definition's frozen map once per evaluation and returns what it returned.
+// Upvalue 1 is the definition's module list, upvalue 2 the per-evaluation table of loaded values.
+auto require_module(lua_State* state) -> int {
+  const auto* modules = static_cast<const std::vector<store::definition_module>*>(lua_touserdata(state, lua_upvalueindex(1)));
+  std::size_t length  = 0;
+  const auto* raw     = luaL_checklstring(state, 1, &length);
+  const auto  name    = std::string_view(raw, length);
+  lua_settop(state, 1);
+
+  lua_pushvalue(state, 1);
+  if (lua_rawget(state, lua_upvalueindex(2)) != LUA_TNIL) {
+    if (lua_touserdata(state, -1) == static_cast<void*>(std::addressof(module_loading_sentinel))) {
+      return luaL_error(state, "module '%s' is required while it is still loading (a require cycle)", raw);
+    }
+    return 1;
+  }
+  lua_pop(state, 1);
+
+  const auto found = std::ranges::lower_bound(*modules, name, {}, &store::definition_module::name_);
+  if (found == modules->end() || found->name_ != name) {
+    return luaL_error(state, "module '%s' is not in this workflow's definition", raw);
+  }
+
+  lua_pushvalue(state, 1);
+  lua_pushlightuserdata(state, std::addressof(module_loading_sentinel));
+  lua_rawset(state, lua_upvalueindex(2));
+
+  const auto* chunk = lua_pushfstring(state, "=%s", raw);
+  if (const auto loaded = luaL_loadbufferx(state, found->source_.data(), found->source_.size(), chunk, "t"); loaded != LUA_OK) {
+    if (loaded == LUA_ERRMEM) {
+      return lua_error(state);
+    }
+    return luaL_error(state, "module '%s' does not load: %s", raw, lua_tostring(state, -1));
+  }
+  lua_pushvalue(state, 1);
+  // Protected only to take the loading mark off before the error goes on: a failed module isn't cached, so a script
+  // that catches the failure and requires it again sees the failure again, not a cycle. The same error object is
+  // raised again, and an engine unwind (a durable boundary, the instruction budget, the memory limit) is tracked in
+  // the evaluation, not the error, so it still ends the evaluation.
+  if (lua_pcall(state, 1, 1, 0) != LUA_OK) {
+    lua_pushvalue(state, 1);
+    lua_pushnil(state);
+    lua_rawset(state, lua_upvalueindex(2));
+    return lua_error(state);
+  }
+  if (lua_isnil(state, -1)) {
+    lua_pop(state, 1);
+    lua_pushboolean(state, 1);
+  }
+  lua_pushvalue(state, 1);
+  lua_pushvalue(state, -2);
+  lua_rawset(state, lua_upvalueindex(2));
+  return 1;
+}
+
+// Sets the global `require` over @p modules, which must outlive the evaluation.
+auto install_require(lua_State* state, const std::vector<store::definition_module>& modules) -> void {
+  lua_pushlightuserdata(state, const_cast<void*>(static_cast<const void*>(std::addressof(modules))));
+  lua_newtable(state);
+  lua_pushcclosure(state, require_module, 2);
+  lua_setglobal(state, "require");
+}
+
 struct allocator_state {
   std::size_t used_{};
   std::size_t limit_{};
@@ -1231,8 +1305,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
 
   // `lua-5.5-v5` opens its standard-library subset and `json` (ADR-0007) before the `workflow` table is set, so
   // nothing the libraries do can touch it. Opening allocates, so it runs protected against the memory limit.
-  if (api == host_api::durable_v5 || api == host_api::durable_v6 || api == host_api::durable_v7 || api == host_api::durable_v8 ||
-      api == host_api::durable_v9) {
+  if (since(api, host_api::durable_v5)) {
     lua_pushcfunction(state, sandbox::open_v5);
     if (lua_pcall(state, 0, 0, 0) != LUA_OK) {
       return failure_result("lua_memory_limit");
@@ -1242,7 +1315,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
   lua_createtable(state, 0,
                   api == host_api::completion_v0                               ? 1
                   : api == host_api::durable_v1                                ? 3
-                  : api == host_api::durable_v9                                ? 15
+                  : since(api, host_api::durable_v9)                           ? 15
                   : api == host_api::durable_v8                                ? 14
                   : api == host_api::durable_v7                                ? 12
                   : api == host_api::durable_v6                                ? 10
@@ -1258,9 +1331,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
     lua_pushlightuserdata(state, std::addressof(execution));
     lua_pushcclosure(state, run_activity, 1);
     lua_setfield(state, -2, "activity");
-    if (api == host_api::durable_v2 || api == host_api::durable_v3 || api == host_api::durable_v4 ||
-        api == host_api::durable_v5 || api == host_api::durable_v6 || api == host_api::durable_v7 ||
-        api == host_api::durable_v8 || api == host_api::durable_v9) {
+    if (since(api, host_api::durable_v2)) {
       lua_pushlightuserdata(state, std::addressof(execution));
       lua_pushcclosure(state, run_interaction, 1);
       lua_setfield(state, -2, "interact");
@@ -1268,8 +1339,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
     // Registered only for `durable_v4`. An older definition therefore finds `workflow.hold` nil and
     // calling it is an ordinary "attempt to call a nil value" runtime error -- the surface it was
     // admitted with, rather than a capability it silently gained because a newer one exists.
-    if (api == host_api::durable_v4 || api == host_api::durable_v5 || api == host_api::durable_v6 ||
-        api == host_api::durable_v7 || api == host_api::durable_v8 || api == host_api::durable_v9) {
+    if (since(api, host_api::durable_v4)) {
       lua_pushlightuserdata(state, std::addressof(execution));
       lua_pushcclosure(state, hold_liveness, 1);
       lua_setfield(state, -2, "hold");
@@ -1278,8 +1348,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
       lua_setfield(state, -2, "release");
     }
     // ADR-0015: registered only for `durable_v6`, so an older definition keeps the surface it was admitted with.
-    if (api == host_api::durable_v6 || api == host_api::durable_v7 || api == host_api::durable_v8 ||
-        api == host_api::durable_v9) {
+    if (since(api, host_api::durable_v6)) {
       for (auto const& [name, function] : std::initializer_list<std::pair<const char*, lua_CFunction>>{
                {"children", run_children}, {"child", run_child}, {"child_result", child_result}, {"start", start_detached_run}}) {
         lua_pushlightuserdata(state, std::addressof(execution));
@@ -1288,7 +1357,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
       }
     }
     // ADR-0020: registered from `durable_v7`.
-    if (api == host_api::durable_v7 || api == host_api::durable_v8 || api == host_api::durable_v9) {
+    if (since(api, host_api::durable_v7)) {
       execution.call_options_ = true;
       for (auto const& [name, function] : std::initializer_list<std::pair<const char*, lua_CFunction>>{
                {"try_activity", try_activity}, {"fail", fail_workflow}}) {
@@ -1298,7 +1367,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
       }
     }
     // ADR-0021: registered from `durable_v8`.
-    if (api == host_api::durable_v8 || api == host_api::durable_v9) {
+    if (since(api, host_api::durable_v8)) {
       for (auto const& [name, function] :
            std::initializer_list<std::pair<const char*, lua_CFunction>>{{"sleep", sleep_for}, {"sleep_until", sleep_until}}) {
         lua_pushlightuserdata(state, std::addressof(execution));
@@ -1307,13 +1376,18 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
       }
     }
     // ADR-0022: registered from `durable_v9`.
-    if (api == host_api::durable_v9) {
+    if (since(api, host_api::durable_v9)) {
       lua_pushlightuserdata(state, std::addressof(execution));
       lua_pushcclosure(state, receive_signal, 1);
       lua_setfield(state, -2, "receive");
     }
   }
   lua_setglobal(state, "workflow");
+
+  // ADR-0029: from `durable_v10`, `require` loads the definition's frozen modules, and nothing else.
+  if (since(api, host_api::durable_v10)) {
+    install_require(state, context.definition_.modules_);
+  }
 
   const auto load_status =
       luaL_loadbufferx(state, context.definition_.source_.data(), context.definition_.source_.size(), "workflow", "t");
@@ -1535,6 +1609,8 @@ auto engine_version(host_api api) noexcept -> std::string_view {
     return "lua-5.5-v8";
   case host_api::durable_v9:
     return "lua-5.5-v9";
+  case host_api::durable_v10:
+    return "lua-5.5-v10";
   }
   std::unreachable();
 }
@@ -1544,8 +1620,7 @@ auto make_evaluator(sandbox_limits limits) -> std::expected<workflow::evaluator,
 }
 
 auto make_evaluator(host_api api, sandbox_limits limits) -> std::expected<workflow::evaluator, std::string> {
-  if (api == host_api::durable_v3 || api == host_api::durable_v4 || api == host_api::durable_v5 || api == host_api::durable_v6 ||
-      api == host_api::durable_v7 || api == host_api::durable_v8 || api == host_api::durable_v9) {
+  if (since(api, host_api::durable_v3)) {
     return std::unexpected(std::format("the {} host surface requires a contract resolver", engine_version(api)));
   }
   if (limits.memory_bytes_ < 64U * 1024U || limits.instructions_ < hook_granularity) {
@@ -1559,9 +1634,8 @@ auto make_evaluator(host_api api, sandbox_limits limits) -> std::expected<workfl
 
 auto make_evaluator(host_api api, contract_resolver resolver, sandbox_limits limits)
     -> std::expected<workflow::evaluator, std::string> {
-  if (api != host_api::durable_v3 && api != host_api::durable_v4 && api != host_api::durable_v5 && api != host_api::durable_v6 &&
-      api != host_api::durable_v7 && api != host_api::durable_v8 && api != host_api::durable_v9) {
-    return std::unexpected("a contract resolver is accepted only for the durable_v3 to durable_v9 host surfaces");
+  if (!since(api, host_api::durable_v3)) {
+    return std::unexpected("a contract resolver is accepted only for the durable_v3 and later host surfaces");
   }
   if (!resolver) {
     return std::unexpected(std::format("the {} host surface requires a non-empty contract resolver", engine_version(api)));

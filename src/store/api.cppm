@@ -59,20 +59,28 @@ export enum class run_control_intent {
   cancel, /**< Fence owned work and converge the owned tree to cancellation. */
 };
 
+/** @brief One Lua module frozen into a workflow definition's module map (ADR-0029). */
+export struct definition_module {
+  std::string name_;          /**< Dotted module name: `a-z`, `0-9`, `_` and `.`, 1 to 128 characters. */
+  std::string source_sha256_; /**< Lowercase hexadecimal SHA-256 of `source_`. */
+  std::string source_;        /**< Exact frozen module source, as stored content-addressed. */
+};
+
 /** @brief Immutable workflow definition persisted for deterministic replay. */
 export struct workflow_definition {
-  std::string                id_;                    /**< Definition-version identifier. */
-  std::string                name_;                  /**< Human-readable workflow name. */
-  std::uint64_t              version_;               /**< Monotonic version within the name. */
-  std::string                source_;                /**< Exact frozen Lua source. */
-  std::string                source_sha256_;         /**< Lowercase hexadecimal source digest. */
-  std::string                lua_version_;           /**< Compatible Lua runtime version. */
-  std::string                engine_version_;        /**< Compatible engine replay version. */
-  std::string                capabilities_json_;     /**< Declared host capabilities as JSON. */
-  std::string                default_policy_json_;   /**< Definition-owned policy defaults as JSON. */
-  workflow_origin            origin_;                /**< Definition provenance. */
-  std::optional<std::string> created_by_session_id_; /**< Optional authoring session identifier. */
-  timestamp                  created_at_;            /**< Definition creation time. */
+  std::string                    id_;                    /**< Definition-version identifier. */
+  std::string                    name_;                  /**< Human-readable workflow name. */
+  std::uint64_t                  version_;               /**< Monotonic version within the name. */
+  std::string                    source_;                /**< Exact frozen Lua source. */
+  std::string                    source_sha256_;         /**< Lowercase hexadecimal source digest. */
+  std::string                    lua_version_;           /**< Compatible Lua runtime version. */
+  std::string                    engine_version_;        /**< Compatible engine replay version. */
+  std::string                    capabilities_json_;     /**< Declared host capabilities as JSON. */
+  std::string                    default_policy_json_;   /**< Definition-owned policy defaults as JSON. */
+  workflow_origin                origin_;                /**< Definition provenance. */
+  std::optional<std::string>     created_by_session_id_; /**< Optional authoring session identifier. */
+  timestamp                      created_at_;            /**< Definition creation time. */
+  std::vector<definition_module> modules_{}; /**< Frozen module map, sorted by name; empty before `lua-5.5-v10` (ADR-0029). */
 };
 
 /** @brief Bounded workflow-definition metadata safe for discovery pages. */

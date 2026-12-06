@@ -6,6 +6,7 @@ import std;
 import centurion.engine.cli;
 import centurion.engine.runtime;
 import centurion.engine.commands.handlers.bundle;
+import centurion.engine.commands.handlers.definition;
 import centurion.engine.commands.handlers.db;
 import centurion.engine.commands.handlers.interaction;
 import centurion.engine.commands.handlers.run;
@@ -27,6 +28,9 @@ auto add_commands(cli::application& application, runtime::runtime_options const&
       break;
     case family::script:
       added = handlers::add_script_commands(application, base);
+      break;
+    case family::definition:
+      added = handlers::add_definition_commands(application, base);
       break;
     case family::run:
       added = handlers::add_run_commands(application, base);

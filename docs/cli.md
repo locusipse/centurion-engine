@@ -31,8 +31,9 @@ drives `centurion.engine.runtime`
 | `bundle install <dir>` | install and publish one bundle directory, or every bundle directory directly under `<dir>` |
 | `bundle list` | the bundles the principal may start; the published version is marked |
 | `bundle publish <name@ver>` / `bundle retire <name@ver>` | choose the version a bare-name start selects, or stop admitting new runs of a version |
-| `script check <file> [--input JSON] [--engine-version V]` | evaluate the script once against an empty history and store nothing: what a new run's first step would decide, including syntax and runtime errors |
-| `script run <file> [--input JSON] [--engine-version V] [--grants JSON] [--wait] [--timeout S] [--local]` | install the script as a `generated` definition named `script:<stem>` and start a run of it, owned by the principal; through the daemon when one serves the database ([client mode](#client-mode)). `--grants` gives the run its [capability grants](#capabilities-and-grants) |
+| `script check <file> [--input JSON] [--engine-version V] [--modules DIR]` | evaluate the script once against an empty history and store nothing: what a new run's first step would decide, including syntax and runtime errors |
+| `script run <file> [--input JSON] [--engine-version V] [--modules DIR] [--grants JSON] [--wait] [--timeout S] [--local]` | install the script as a `generated` definition named `script:<stem>` and start a run of it, owned by the principal; through the daemon when one serves the database ([client mode](#client-mode)). `--modules` freezes every other `.lua` file under `DIR` as one of its [modules](#lua-modules), on `lua-5.5-v10` and later. `--grants` gives the run its [capability grants](#capabilities-and-grants) |
+| `definition modules <id> [--source NAME]` | the [modules](#lua-modules) a definition froze, each with its digest, or with `--source` one module's stored source |
 | `run start <name[@ver]> [--input JSON] [--key K] [--wait] [--timeout S] [--local]` | start a bundle run: the published version, or the version named; through the daemon when one serves the database |
 | `run list [--all]` | the runs the principal owns that aren't finished, or all the runs it owns, newest first; other principals' runs never appear ([ADR-0014](adr/0014-shared-engine-daemon.md#principals-and-isolation)). An operator who wants every run reads the file with `run export` or SQL |
 | `run show <id>` | one run: status, result, error, its [grants](#capabilities-and-grants), and its pending activities, marked by whether this binary serves them |
@@ -150,6 +151,10 @@ a run waiting on that name takes it in the send's own transaction, and
 otherwise it stays in the inbox (at most 1,000 unread per run) for the next
 receive. A send to an ended run is refused.
 
+`lua-5.5-v10` is v9 plus `require(name)`
+([ADR-0029](adr/0029-lua-modules-frozen-with-the-run.md)), and is always
+served; see [Lua modules](#lua-modules).
+
 The engine's own binary registers no activities, so its runs can complete,
 interact, hold and release. A run that schedules an activity waits in
 `waiting_activity` until a process that serves that activity's type and
@@ -160,6 +165,40 @@ activity type <type> (<effect>), which no handler in this process serves`.
 `run show` lists the run's pending activities and whether this binary serves
 them. The binary can share a database with a consumer that serves its own
 activities, and never takes the consumer's work.
+
+### Lua modules
+
+On `lua-5.5-v10` and later a workflow can `require` Lua modules
+([ADR-0029](adr/0029-lua-modules-frozen-with-the-run.md)). They come from:
+
+- **The bundle:** every `.lua` file in the bundle directory, at any depth,
+  other than the entry. A module is named by its path with `/` as `.` and
+  without `.lua`: `lib/batch.lua` is `lib.batch`. A name is 1 to 128
+  characters of `a-z`, `0-9`, `_` and `.`, and a file that can't be named
+  that way refuses the bundle. `script run --modules DIR` and `script check
+  --modules DIR` read a directory the same way, leaving the script out.
+- **The host:** `runtime_options::lua_modules_`, added to every `lua-5.5-v10`
+  or later definition installed through that runtime. A name that is both
+  the workflow's own and a host module is refused.
+
+Modules are frozen with the definition: each source is stored once by
+digest, and the definition records its name-to-digest map, which is part of
+its identity. Reinstalling a bundle with a changed module under the same
+version is refused, as a changed entry is, and a script run with changed
+modules gets a new definition. A run loads modules only from its
+definition's map, so replay never reads the bundle directory or the host's
+current modules.
+
+`require(name)` runs a module once per evaluation, in the same sandbox and
+under the same memory and instruction limits, and returns what it returned
+(`true` when it returned nothing); a second `require` returns the same
+value. A name not in the map, a cycle, a module that doesn't load (source
+only, never bytecode) and a module that raises are all errors the script can
+catch with `pcall`. A module that failed isn't cached, so requiring it again
+fails again. There is no `package` table and no file access.
+
+Bundles before `lua-5.5-v10` are read as before: their other `.lua` files
+are not modules, and they have no `require`.
 
 ### Capabilities and grants
 
@@ -258,6 +297,7 @@ src/commands/                      centurion.engine.commands: the command famili
   handlers/db/                     db migrate, db status
   handlers/bundle/                 bundle install, list, publish, retire
   handlers/script/                 script check, script run
+  handlers/definition/             definition modules
   handlers/run/                    run start, list, show, history, pause, resume, cancel, replay, export
   handlers/interaction/            interaction list, interaction answer
   handlers/serve/                  serve

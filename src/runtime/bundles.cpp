@@ -449,6 +449,101 @@ auto parse_bundle_manifest(std::string_view text) -> std::expected<bundle_manife
   return manifest;
 }
 
+// ---------------------------------------------------------------------------
+// Lua modules (ADR-0029)
+
+auto loads_modules(std::string_view engine_version) -> bool {
+  constexpr auto prefix = std::string_view{"lua-5.5-v"};
+  if (!engine_version.starts_with(prefix)) {
+    return false;
+  }
+  auto const    digits      = engine_version.substr(prefix.size());
+  std::uint64_t number      = 0;
+  auto const [end, failure] = std::from_chars(digits.data(), digits.data() + digits.size(), number);
+  return failure == std::errc{} && end == digits.data() + digits.size() && number >= 10U;
+}
+
+auto valid_module_name(std::string_view name) -> bool {
+  return !name.empty() && name.size() <= 128U && std::ranges::all_of(name, [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.';
+  });
+}
+
+auto read_lua_modules(std::filesystem::path const& directory, std::optional<std::filesystem::path> entry)
+    -> std::expected<std::vector<store::definition_module>, error> {
+  std::error_code failure;
+  if (!std::filesystem::is_directory(directory, failure)) {
+    return std::unexpected(error(error_code::not_found, std::format("{} is not a directory", directory.string())));
+  }
+  auto const root     = std::filesystem::weakly_canonical(directory, failure);
+  auto const excluded = entry ? std::optional{std::filesystem::weakly_canonical(*entry, failure)} : std::nullopt;
+  std::vector<store::definition_module> modules;
+  auto                                  walk = std::filesystem::recursive_directory_iterator(root, failure);
+  for (; !failure && walk != std::filesystem::recursive_directory_iterator(); walk.increment(failure)) {
+    auto const& file = *walk;
+    if (!file.is_regular_file(failure) || file.path().extension() != ".lua") {
+      continue;
+    }
+    auto const path = std::filesystem::weakly_canonical(file.path(), failure);
+    if (excluded && path == *excluded) {
+      continue;
+    }
+    if (!stays_within(root, path)) {
+      return invalid(std::format("module file '{}' resolves outside {}", file.path().string(), directory.string()));
+    }
+    // `lib/batch.lua` is `lib.batch`.
+    auto relative = path.lexically_relative(root);
+    relative.replace_extension();
+    std::string name;
+    for (auto const& part : relative) {
+      name += name.empty() ? part.string() : "." + part.string();
+    }
+    if (!valid_module_name(name)) {
+      return invalid(std::format("'{}' can't be a module: a module name is 1 to 128 characters of a-z, 0-9, '_' and '.'",
+                                 path.lexically_relative(root).string()));
+    }
+    auto source = read_file(path);
+    if (!source) {
+      return std::unexpected(std::move(source.error()));
+    }
+    if (source->empty()) {
+      return invalid(std::format("module '{}' is empty", name));
+    }
+    auto digest = crypto::sha256_hex(*source);
+    modules.push_back(
+        store::definition_module{.name_ = std::move(name), .source_sha256_ = std::move(digest), .source_ = std::move(*source)});
+  }
+  if (failure) {
+    return std::unexpected(
+        error(error_code::not_found, std::format("cannot read {}: {}", directory.string(), failure.message())));
+  }
+  std::ranges::sort(modules, {}, &store::definition_module::name_);
+  if (auto const twice = std::ranges::adjacent_find(modules, {}, &store::definition_module::name_); twice != modules.end()) {
+    return invalid(std::format("two files are both module '{}'", twice->name_));
+  }
+  return modules;
+}
+
+auto with_host_modules(std::vector<store::definition_module> own, std::span<const lua_module> host)
+    -> std::expected<std::vector<store::definition_module>, error> {
+  for (auto const& module : host) {
+    if (std::ranges::contains(own, module.name_, &store::definition_module::name_)) {
+      return invalid(
+          std::format("module '{}' is both the workflow's own and a host module; a name means one thing", module.name_));
+    }
+    own.push_back(store::definition_module{
+        .name_ = module.name_, .source_sha256_ = crypto::sha256_hex(module.source_), .source_ = module.source_});
+  }
+  std::ranges::sort(own, {}, &store::definition_module::name_);
+  for (auto const& module : own) {
+    if (!valid_module_name(module.name_) || module.source_.empty() ||
+        module.source_sha256_ != crypto::sha256_hex(module.source_)) {
+      return invalid(std::format("module '{}' needs a valid name, a source and its digest", module.name_));
+    }
+  }
+  return own;
+}
+
 auto read_bundle(std::filesystem::path const& directory) -> std::expected<bundle_manifest, error> {
   auto text = read_file(directory / manifest_file);
   if (!text) {
@@ -469,12 +564,21 @@ auto read_bundle(std::filesystem::path const& directory) -> std::expected<bundle
   manifest->source_                = std::move(*source);
   manifest->source_sha256_         = crypto::sha256_hex(manifest->source_);
   manifest->input_contract_sha256_ = crypto::sha256_hex(manifest->input_contract_json_);
+  // ADR-0029: on `lua-5.5-v10` and later, every other `.lua` file is a module. Older bundles are read as before, so a
+  // bundle that already carries other Lua files keeps meaning what it meant.
+  if (loads_modules(manifest->engine_version_)) {
+    auto modules = read_lua_modules(directory, entry);
+    if (!modules) {
+      return std::unexpected(std::move(modules.error()));
+    }
+    manifest->modules_ = std::move(*modules);
+  }
   return manifest;
 }
 
 auto install_bundles(store::bundle_repository& bundles, std::filesystem::path const& directory,
-                     const std::function<std::string()>& identifiers, store::timestamp installed_at)
-    -> std::expected<std::vector<installed_bundle_report>, error> {
+                     const std::function<std::string()>& identifiers, store::timestamp installed_at,
+                     std::span<const lua_module> host_modules) -> std::expected<std::vector<installed_bundle_report>, error> {
   std::error_code failure;
   if (!std::filesystem::is_directory(directory, failure)) {
     return std::unexpected(error(error_code::not_found, std::format("{} is not a directory", directory.string())));
@@ -506,6 +610,13 @@ auto install_bundles(store::bundle_repository& bundles, std::filesystem::path co
     if (!manifest) {
       return named(manifest.error());
     }
+    if (loads_modules(manifest->engine_version_)) {
+      auto modules = with_host_modules(std::move(manifest->modules_), host_modules);
+      if (!modules) {
+        return named(modules.error());
+      }
+      manifest->modules_ = std::move(*modules);
+    }
     auto installed = bundles.install(store::install_workflow_bundle_request{
         .id_           = identifiers(),
         .identity_     = store::workflow_bundle_identity{.name_                  = manifest->name_,
@@ -525,7 +636,8 @@ auto install_bundles(store::bundle_repository& bundles, std::filesystem::path co
                                                     .default_policy_json_   = "{}",
                                                     .origin_                = store::workflow_origin::file,
                                                     .created_by_session_id_ = std::nullopt,
-                                                    .created_at_            = installed_at},
+                                                    .created_at_            = installed_at,
+                                                    .modules_               = manifest->modules_},
         .installed_at_ = installed_at,
     });
     if (!installed) {
@@ -730,6 +842,33 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
   }
   auto const grants_line = grants_digest_line(*grants);
 
+  // ADR-0029: modules load from `lua-5.5-v10`, with the host's added to the script's own.
+  auto modules = std::vector<store::definition_module>{};
+  if (loads_modules(engine_version)) {
+    auto merged = with_host_modules(request.modules_, host.lua_modules());
+    if (!merged) {
+      return std::unexpected(std::move(merged.error()));
+    }
+    modules = std::move(*merged);
+  } else if (!request.modules_.empty()) {
+    return invalid(std::format("modules need lua-5.5-v10 or later, not {}", engine_version));
+  }
+  // The module map's names and digests, as one digest; empty without modules, so a start without them keeps the
+  // request digest it always had.
+  auto modules_digest = std::string{};
+  if (!modules.empty()) {
+    auto listing = std::string{};
+    for (auto const& module : modules) {
+      listing += std::format("{}\n{}\n", module.name_, module.source_sha256_);
+    }
+    modules_digest = crypto::sha256_hex(listing);
+  }
+  auto const same_modules = [&modules](store::workflow_definition const& stored) {
+    return std::ranges::equal(stored.modules_, modules, [](auto const& one, auto const& other) {
+      return one.name_ == other.name_ && one.source_sha256_ == other.source_sha256_;
+    });
+  };
+
   auto admitted = resolve_budget(host.budget(), request.budget_);
   if (!admitted) {
     return std::unexpected(std::move(admitted.error()));
@@ -760,7 +899,11 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
       }
       next_version = std::max(next_version, summary.version_ + 1);
       if (summary.source_sha256_ == source_sha256 && summary.engine_version_ == engine_version) {
-        definition_id = summary.id_;
+        if (modules.empty()) {
+          definition_id = summary.id_;
+        } else if (auto stored = host.workflows().definition(summary.id_); stored && *stored && same_modules(**stored)) {
+          definition_id = summary.id_;
+        }
       }
     }
     if (page->size() < 101) {
@@ -782,7 +925,8 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
                                                                                   .default_policy_json_ = "{}",
                                                                                   .origin_ = store::workflow_origin::generated,
                                                                                   .created_by_session_id_ = std::nullopt,
-                                                                                  .created_at_            = now});
+                                                                                  .created_at_            = now,
+                                                                                  .modules_               = modules});
     if (!inserted) {
       return std::unexpected(from_store(inserted.error()));
     }
@@ -800,11 +944,10 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
     identity = store::request_identity{
         .scope_            = request.principal_,
         .key_              = request.request_key_,
-        .operation_digest_ = crypto::sha256_hex(
-            grants_line.empty() ? std::format("run.start\n{}\n{}\n{}\n{}\n{}", request.name_, source_sha256, engine_version,
-                                              *canonical_input, request.auto_resume_)
-                                : std::format("run.start\n{}\n{}\n{}\n{}\n{}\ngrants {}", request.name_, source_sha256,
-                                              engine_version, *canonical_input, request.auto_resume_, grants_line))};
+        .operation_digest_ = crypto::sha256_hex(std::format("run.start\n{}\n{}\n{}\n{}\n{}{}{}", request.name_, source_sha256,
+                                                            engine_version, *canonical_input, request.auto_resume_,
+                                                            modules_digest.empty() ? std::string{} : "\n" + modules_digest,
+                                                            grants_line.empty() ? std::string{} : "\ngrants " + grants_line))};
   }
   auto const run_id  = host.new_identifier();
   auto       created = host.workflows().create_run(
@@ -849,12 +992,21 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
   return std::move(*created);
 }
 
-auto check_script(runtime& host, std::string_view source, std::string_view engine_version, std::string_view input_json)
-    -> std::expected<workflow::evaluation_result, error> {
+auto check_script(runtime& host, std::string_view source, std::string_view engine_version, std::string_view input_json,
+                  std::vector<store::definition_module> modules) -> std::expected<workflow::evaluation_result, error> {
   auto const version      = engine_version.empty() ? host.default_engine_version() : std::string{engine_version};
   auto const registration = host.evaluators().find(version);
   if (!registration) {
     return invalid(std::format("this runtime serves no engine version {}", version));
+  }
+  if (loads_modules(version)) {
+    auto merged = with_host_modules(std::move(modules), host.lua_modules());
+    if (!merged) {
+      return std::unexpected(std::move(merged.error()));
+    }
+    modules = std::move(*merged);
+  } else if (!modules.empty()) {
+    return invalid(std::format("modules need lua-5.5-v10 or later, not {}", version));
   }
   auto const now     = utc_now();
   auto const context = workflow::evaluation_context{
@@ -869,7 +1021,8 @@ auto check_script(runtime& host, std::string_view source, std::string_view engin
                                                 .default_policy_json_   = "{}",
                                                 .origin_                = store::workflow_origin::generated,
                                                 .created_by_session_id_ = std::nullopt,
-                                                .created_at_            = now},
+                                                .created_at_            = now,
+                                                .modules_               = std::move(modules)},
       .run_        = store::workflow_run{.id_                      = "00000000-0000-7000-8000-000000000001",
                                          .definition_id_           = "00000000-0000-7000-8000-000000000000",
                                          .parent_run_id_           = std::nullopt,

@@ -7,23 +7,39 @@ import centurion.engine.commands.context;
 import centurion.engine.commands.handlers.shared;
 import centurion.engine.crypto;
 import centurion.engine.json;
+import centurion.engine.store;
 import centurion.engine.workflow;
 
 namespace centurion::engine::commands::handlers {
 
 namespace {
 
+// `--modules DIR` (ADR-0029): every `.lua` file under it, other than the script itself, is one of its modules.
+auto script_modules(cli::arguments const& args, std::filesystem::path const& script)
+    -> std::expected<std::vector<store::definition_module>, runtime::error> {
+  auto const directory = args.value("modules");
+  if (!directory) {
+    return std::vector<store::definition_module>{};
+  }
+  return runtime::read_lua_modules(*directory, script);
+}
+
 auto script_check(cli::arguments const& args, context& invocation) -> exit_code {
-  auto source = read_text(*args.value("file"));
+  auto const path   = std::filesystem::path{*args.value("file")};
+  auto       source = read_text(path);
   if (!source) {
     return fail(invocation, source.error());
+  }
+  auto modules = script_modules(args, path);
+  if (!modules) {
+    return fail(invocation, modules.error());
   }
   auto host = open_runtime(invocation);
   if (!host) {
     return fail(invocation, host.error());
   }
-  auto result =
-      runtime::check_script(*host, *source, args.value("engine-version").value_or(""), args.value("input").value_or("{}"));
+  auto result = runtime::check_script(*host, *source, args.value("engine-version").value_or(""),
+                                      args.value("input").value_or("{}"), std::move(*modules));
   if (!result) {
     return fail(invocation, result.error());
   }
@@ -63,6 +79,10 @@ auto script_run(cli::arguments const& args, context& invocation) -> exit_code {
   if (!source) {
     return fail(invocation, source.error());
   }
+  auto modules = script_modules(args, path);
+  if (!modules) {
+    return fail(invocation, modules.error());
+  }
   // ADR-0030: the run's grants, as a JSON array of {"capability": NAME, "limits": {…}}.
   auto grants = runtime::parse_grants_json(args.value("grants").value_or("[]"));
   if (!grants) {
@@ -83,6 +103,13 @@ auto script_run(cli::arguments const& args, context& invocation) -> exit_code {
     request.begin_object().key("name").value(path.stem().string()).key("source").value(std::string_view{*source});
     if (auto const version = args.value("engine-version")) {
       request.key("engine_version").value(*version);
+    }
+    if (!modules->empty()) {
+      request.key("modules").begin_object();
+      for (auto const& module : *modules) {
+        request.key(module.name_).value(std::string_view{module.source_});
+      }
+      request.end_object();
     }
     if (!grants->empty()) {
       request.key("grants").begin_array();
@@ -106,6 +133,7 @@ auto script_run(cli::arguments const& args, context& invocation) -> exit_code {
                                                                     .engine_version_ = args.value("engine-version").value_or(""),
                                                                     .input_json_     = args.value("input").value_or("{}"),
                                                                     .principal_      = invocation.principal_,
+                                                                    .modules_        = std::move(*modules),
                                                                     .grants_         = std::move(*grants)});
   if (!run) {
     return fail(invocation, run.error());
@@ -127,17 +155,20 @@ auto add_script_commands(cli::application& application, runtime::runtime_options
   auto const version =
       cli::option_spec{.name_ = "engine-version",
                        .help_ = "Lua host surface, such as lua-5.5-v5 (default: lua-5.5-v4 with extensions, else lua-5.5-v2)"};
+  auto const modules = cli::option_spec{.name_ = "modules",
+                                        .help_ = "directory of the script's Lua modules, for lua-5.5-v10 and later (`require`)"};
   std::vector<cli::command> commands{
       {.path_        = {"script", "check"},
        .help_        = "evaluate a script once against an empty history, storing nothing",
        .positionals_ = {file},
-       .options_     = {input, version},
+       .options_     = {input, version, modules},
        .handler_     = bind(base, script_check)},
       {.path_        = {"script", "run"},
        .help_        = "install a script as a generated definition and start a run of it",
        .positionals_ = {file},
        .options_     = {input,
                         version,
+                        modules,
                         {.name_ = "grants",
                          .help_ = R"(the run's capability grants, as JSON: [{"capability":"NAME","limits":{...}}])"},
                         {.name_ = "wait",

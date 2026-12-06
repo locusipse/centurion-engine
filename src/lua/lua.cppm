@@ -82,12 +82,20 @@ export enum class host_api {
    * it issues one, and once it settled the call returns the received payload's JSON, or `nil` when it timed out.
    */
   durable_v9,
+  /**
+   * @brief V9 plus Lua modules, for `lua-5.5-v10` (ADR-0029).
+   *
+   * Adds `require(name)`, which runs a module of the definition's frozen module map once per evaluation, in the same
+   * sandbox and against the same limits, and returns what it returned. It resolves only through that map: there is no
+   * file access and no `package` table.
+   */
+  durable_v10,
 };
 
 /**
  * @brief Outcome of resolving one contract-qualified activity name against this host's registered extensions.
  *
- * Only `durable_v3` to `durable_v9` consult a resolver, and only when scheduling a new activity command: a replayed command
+ * Only `durable_v3` and later surfaces consult a resolver, and only when scheduling a new activity command: a replayed command
  * reuses the effect and contract row already recorded for it, so an uninstalled or redefined extension never
  * changes what an already-committed decision meant.
  */
@@ -130,7 +138,7 @@ export auto make_evaluator(sandbox_limits limits = {}) -> std::expected<workflow
 
 /**
  * @brief Create a fresh-state, source-only Lua workflow evaluator for a frozen host surface.
- * @param api Host-function compatibility surface. `durable_v3` to `durable_v9` are rejected here: they
+ * @param api Host-function compatibility surface. `durable_v3` and later surfaces are rejected here: they
  *            require a contract resolver, supplied through the other `make_evaluator` overload.
  * @param limits Per-evaluation memory and instruction ceilings.
  * @return Evaluator compatible with `engine_version(api)`, or a configuration diagnostic.
@@ -144,7 +152,7 @@ export auto make_evaluator(host_api api, sandbox_limits limits = {}) -> std::exp
  * never when replaying one already present in `evaluation_context::activities_`, so a host that no longer
  * registers or authorizes an extension a completed run once used can still replay that run's history.
  *
- * @param api Host-function compatibility surface; only `durable_v3` to `durable_v9` are accepted.
+ * @param api Host-function compatibility surface; only `durable_v3` and later surfaces are accepted.
  * @param resolver Resolves a contract-qualified activity name against this host's registered extensions.
  *                 Must outlive every evaluation the returned evaluator performs.
  * @param limits Per-evaluation memory and instruction ceilings.

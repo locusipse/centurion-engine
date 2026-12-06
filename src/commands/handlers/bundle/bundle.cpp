@@ -18,7 +18,7 @@ auto bundle_install(cli::arguments const& args, context& invocation) -> exit_cod
     return fail(invocation, host.error());
   }
   auto installed = runtime::install_bundles(
-      host->bundles(), *args.value("path"), [&host] { return host->new_identifier(); }, runtime::utc_now());
+      host->bundles(), *args.value("path"), [&host] { return host->new_identifier(); }, runtime::utc_now(), host->lua_modules());
   if (!installed) {
     return fail(invocation, installed.error());
   }

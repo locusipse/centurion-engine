@@ -85,7 +85,7 @@ INSERT INTO workflow_definitions (
   if (sqlite3_step(value) != SQLITE_DONE) {
     return std::unexpected(constraint_error(connection, "insert workflow definition"));
   }
-  return {};
+  return insert_definition_modules(connection, definition);
 }
 
 auto workflow_repository::definition(std::string_view id) const -> std::expected<std::optional<workflow_definition>, error> {
@@ -124,6 +124,10 @@ WHERE id = ?1
   auto record = read_definition_row(query.get());
   if (!record) {
     return std::unexpected(std::move(record.error()));
+  }
+  sqlite3_reset(query.get());
+  if (auto modules = load_definition_modules(connection, *record); !modules) {
+    return std::unexpected(std::move(modules.error()));
   }
   return std::optional<workflow_definition>{std::move(*record)};
 }
