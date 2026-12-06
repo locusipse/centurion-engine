@@ -107,6 +107,9 @@ struct capability_result {
   pass limits for a granted capability other than the parent's. Comparing two
   limit documents for "narrower" is the capability's business, so in this
   version a child may only drop grants, not change their limits.
+  **Known limit:** a child can't narrow a grant's limits. It will matter when
+  a build loop fans out over different paths, and needs a later decision
+  then.
 - **The host may refuse grants at start.** `runtime_options` gains a
   `grant_policy` callback that sees the caller's principal and the requested
   grants, and may refuse. That is the hook for a consumer's ceiling, such as
@@ -132,15 +135,34 @@ The engine ships the interface, the registry and the grant check. Its
 (a fake clock and a key-value lookup) and a Lua activity over them. No
 capability is part of the engine's library.
 
-### 5. Relation to contract authorization
+### 5. One authorization rule, for native and Lua activities alike
 
-`activity_descriptor::required_capabilities_` and `registry::authorize` stay
-as they are. They are host-level authorization of a native contract, checked
-when the host registers it, and they share the same name space: a contract
-that requires `process.exec` names the capability `process.exec`. **Open for
-the owner:** should dispatching a native contract also require the run to
-hold grants covering its required capabilities? That would change behaviour
-for runs started without grants, which is every run today.
+Anything that uses a capability needs the run's grant for it, whether a Lua
+activity or a native handler (decided by the owner on 2026-12-06).
+
+- **A native contract's `required_capabilities_` are capability names,** in
+  the same name space as registered capabilities. A contract that requires
+  `process.exec` names the capability `process.exec`.
+- **Dispatch checks the run's grants.** Before an attempt of a native contract
+  starts, the worker checks that the run holds a grant for every capability
+  the contract requires. If one is missing, the attempt fails with
+  `capability_not_granted`, not retryable, and the handler is never called.
+- **A name with no registered implementation** can still be required and
+  granted, as a permission with no limits. That is how today's
+  permission-style names keep working: impulsor's `impulsor.terminal`,
+  `impulsor.host.codex` and `impulsor.machine`.
+- **A native contract that requires no capability is unaffected.**
+- **Host registration stays.** `registry::authorize` still records that the
+  host admits an implementation. The run's grant now decides whether a given
+  run may use it.
+- **This changes behaviour for existing runs.** Every run today starts
+  without grants, so every run of a contract that requires a capability would
+  fail. The engine change therefore lands in step with its consumers:
+  - impulsor, whose activities require the three names above, requests those
+    grants when it starts runs, and bumps its engine pin in the same
+    coordinated change. Otherwise its runs stop;
+  - the engine's own examples and tests that declare capabilities, including
+    the remote-worker contracts files, are updated in the same change.
 
 ## Consequences
 
@@ -154,6 +176,8 @@ for runs started without grants, which is every run today.
   `grants` field. The protocol change is additive.
 - Limits are opaque to the engine. A capability that enforces its limits
   badly is a host bug the engine can't catch.
+- One authorization rule covers native and Lua activities, at the cost of a
+  coordinated release with impulsor (§5).
 
 ## Alternatives rejected
 

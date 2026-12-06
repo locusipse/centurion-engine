@@ -87,10 +87,15 @@ anything.
 - **Pruning waits for the activity.** A call's payload is pruned only once its
   activity can no longer be retried (completed, failed or cancelled), because
   memoization reads it.
-- **Memoizing needs the payload.** With capture at `metadata`, a finished
-  call can't be memoized, and it runs again on a retry. A once call in that
-  state counts as unclear, and goes to its check or stops the activity
-  (ADR-0031 §3).
+- **Without stored payloads, results stay in memory** (decided by the owner
+  on 2026-12-06). With capture at `metadata`, the worker keeps finished
+  calls' results in memory while the run is alive, so an ordinary retry still
+  memoizes, and nothing sensitive is written to disk.
+- **After a crash the memory is gone,** but the log still says which calls
+  finished. On the next attempt, a finished call whose rule is run-again runs
+  again. A finished once call with no stored result parks or fails, by the
+  run's default or the call's override (ADR-0031 §3, rule 4). It is never run
+  a second time blindly.
 
 ### 5. Size
 

@@ -50,8 +50,13 @@ without hashing twice and without running an import that already finished.
   doesn't change, and no workflow engine version is needed.
 - **Its contract's effect class is `idempotent`.** Repeating the activity is
   made safe call by call (§3), so the engine retries it under the workflow's
-  retry policy, and never parks it as a whole. A call whose outcome is unclear
-  stops the activity itself (§3).
+  retry policy, rather than parking it whenever it was dispatched. Only a
+  once call whose outcome is unclear parks it or fails it (§3, rule 4).
+
+- **Not retrying is the author's choice.** An activity fails as not
+  retryable with ADR-0020's failure values. The engine sets no rule about
+  which failures an activity should retry, for example after a bad reply from
+  a capability.
 
 ### 2. The activity sandbox
 
@@ -105,8 +110,14 @@ A retry starts the activity's Lua from the top, in a new attempt. Each
      The check returns `{happened = false}`, and the call runs; or
      `{happened = true, value = …}`, and the call returns that value, recorded
      as the call's result;
-   - without a check, the activity fails with `effect_outcome_unknown`, not
-     retryable, and the run's owner decides, as for a parked native activity.
+   - without a check, the activity **parks or fails**, and that is
+     configurable (decided by the owner on 2026-12-06). The run sets the
+     default at its start, and a call can override it with
+     `unclear = "park"` or `"fail"`. The overall default is park: the
+     activity waits in `reconciliation_required` for the run's owner, as a
+     parked native activity does, and a park timeout, set on the run, turns
+     it into a fail. A fail is `effect_outcome_unknown`, not retryable. A run
+     with nobody watching, such as one in CI, sets fail.
 5. **Each capability carries a default.** Its descriptor says `run_again` or
    `once` (ADR-0030). A call inherits it unless it says `once = true` or
    `again = true`. A clock defaults to run again; a capability that changes
