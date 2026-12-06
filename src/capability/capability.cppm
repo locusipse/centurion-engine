@@ -50,6 +50,10 @@ export struct capability_failure {
   std::string code_;        ///< Such as `capability_not_granted`, `timeout` or a capability's own code.
   std::string message_;     ///< For people.
   bool        retryable_{}; ///< Whether calling again may succeed.
+  /// Set only with the code `outcome_unclear`: an earlier attempt started this once call and recorded no result
+  /// (ADR-0031 §3, rule 4). The capability wasn't called and no position was taken. The caller runs its check, or ends
+  /// the attempt as this says: park it, or fail it with `effect_outcome_unknown`.
+  std::optional<store::unclear_call> unclear_{};
 };
 
 /// The outcome of one call.
@@ -128,17 +132,60 @@ export struct attempt_scope {
   async::executor* store_executor_{};
 };
 
+/// How one call is retried, chosen by its caller (ADR-0031 §3).
+export struct call_options {
+  /// `once` (`once = true` in Lua) or `run_again` (`again = true`) in place of the capability's default.
+  std::optional<call_default> rule_{};
+  bool                        fresh_{}; ///< Don't reuse an earlier attempt's finished call: call again.
+  /// For an unclear once call, park or fail in place of the run's setting.
+  std::optional<store::unclear_call> unclear_{};
+  /// The caller's check found that an earlier attempt's unclear call didn't happen: call it.
+  bool checked_{};
+};
+
+/// Values of finished calls whose record isn't the value, held in memory so a retry in this process can still reuse
+/// them (ADR-0032 §4): under `metadata` capture, past the ceiling, or when the capability redacted its record. Shared
+/// by a runtime's attempts and thread-safe. Bounded: the oldest values go first, and a call whose value is gone runs
+/// again, or for a once call is unclear.
+export class value_memory {
+  mutable std::mutex                            _mutex;
+  std::unordered_map<std::int64_t, std::string> _values;
+  std::deque<std::int64_t>                      _order;
+  std::size_t                                   _bytes{};
+  std::size_t                                   _limit;
+
+public:
+  /// Prepares an empty memory.
+  /// @param limit The most value bytes held at once.
+  explicit value_memory(std::size_t limit = std::size_t{64} * 1024U * 1024U);
+
+  /// Keeps the value of a finished call.
+  /// @param call_id The call's row in the effect log.
+  /// @param value_json The value the activity got.
+  auto remember(std::int64_t call_id, std::string value_json) -> void;
+
+  /// Returns a kept value.
+  /// @param call_id The call's row.
+  /// @return The value, or nothing when it was never kept or has gone.
+  [[nodiscard]] auto recall(std::int64_t call_id) const -> std::optional<std::string>;
+};
+
 /// One attempt's capability calls, each recorded in the effect log around the call (ADR-0032 §1). Calls are numbered
 /// from 0 in the order they are made. A call is written `started` before the capability is called and settled after;
 /// if the start can't be written, the capability isn't called. A call refused before it reaches a capability (no grant,
 /// nothing registered, a bad grant) is not recorded and takes no position. Not thread-safe: one attempt calls from one
 /// coroutine at a time.
 export class attempt_calls {
-  registry const*           _capabilities;
-  store::effect_repository* _effects;
-  attempt_scope             _scope;
-  clock_source              _clock;
-  std::uint64_t             _next_position{};
+  registry const*                                    _capabilities;
+  store::effect_repository*                          _effects;
+  attempt_scope                                      _scope;
+  clock_source                                       _clock;
+  value_memory*                                      _memory;
+  std::uint64_t                                      _next_position{};
+  std::optional<std::vector<store::capability_call>> _earlier;
+  std::optional<store::effect_settings>              _settings;
+
+  auto load_earlier() -> async::task<std::optional<capability_failure>>;
 
 public:
   /// Prepares an attempt's calls.
@@ -146,14 +193,32 @@ public:
   /// @param effects The effect log; outlives this object.
   /// @param scope The attempt, and the run's grants.
   /// @param clock The effect log's clock.
-  attempt_calls(registry const& capabilities, store::effect_repository& effects, attempt_scope scope, clock_source clock);
+  /// @param memory Values kept in memory for retries, or none; outlives this object.
+  attempt_calls(registry const& capabilities, store::effect_repository& effects, attempt_scope scope, clock_source clock,
+                value_memory* memory = nullptr);
 
-  /// Calls capability @p name for the attempt, and records the call.
+  /// Calls capability @p name for the attempt, and records the call, under ADR-0031's retry rules: a call an earlier
+  /// attempt of this activity finished at the same position with the same input returns that value, recorded as
+  /// `memoized`, unless it is `fresh`; an unfinished one runs again, unless it is a once call, which is unclear.
   /// @param name The capability.
   /// @param input The input; its document outlives the call.
-  /// @return The capability's outcome; a refusal; or `effect_log_unavailable`, retryable, when the log can't be written
-  /// before the call (the capability is then not called).
-  auto call(std::string name, json::value input) -> async::task<call_outcome>;
+  /// @param options The call's own retry rules.
+  /// @return The capability's or the reused outcome; a refusal; `outcome_unclear` with `unclear_` set; or
+  /// `effect_log_unavailable`, retryable, when the log can't be written before the call (the capability is then not
+  /// called).
+  auto call(std::string name, json::value input, call_options options = {}) -> async::task<call_outcome>;
+
+  /// Records that the caller's check found an unclear once call happened, with @p value as its result, without
+  /// calling the capability (ADR-0031 §3, rule 4). It takes the call's position, as `call` would have.
+  /// @param name The capability.
+  /// @param input The call's input.
+  /// @param value What the check says the call returned.
+  /// @return The value as the call's outcome, or a refusal as `call` gives.
+  auto record_checked(std::string name, json::value input, json::value value) -> async::task<call_outcome>;
+
+  /// Returns the run's effect settings, read once per attempt.
+  /// @return The settings, or nothing when they can't be read.
+  auto settings() -> async::task<std::optional<store::effect_settings>>;
 
   /// Returns the position the next recorded call will take.
   /// @return The count of calls recorded so far by this attempt.

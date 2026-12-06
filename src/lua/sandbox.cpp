@@ -777,7 +777,34 @@ auto charge(lua_State* state, std::uint64_t instructions) -> void {
 }
 
 auto instruction_hook(lua_State* state, lua_Debug* /*debug*/) -> void {
+  auto& evaluation = control_of(state);
+  if (evaluation.unwinding_ == unwind::none && evaluation.cancellation_.stop_requested()) {
+    evaluation.unwinding_ = unwind::stopped;
+    luaL_error(state, "the attempt was stopped");
+  }
   charge(state, hook_granularity);
+}
+
+auto push_json_text(lua_State* state, std::string_view text, char const* context) -> void {
+  auto parsed = json::document::parse(text);
+  if (!parsed) {
+    auto const message = std::string(parsed.error().message());
+    luaL_error(state, "%s: %s", context, message.c_str());
+    return;
+  }
+  push_json(state, parsed->root());
+}
+
+auto encode_json_value(lua_State* state, int index) -> std::string {
+  auto const absolute = lua_absindex(state, index);
+  lua_pushcfunction(state, json_encode);
+  lua_pushvalue(state, absolute);
+  lua_call(state, 1, 1);
+  auto        length  = std::size_t{};
+  auto const* text    = lua_tolstring(state, -1, &length);
+  auto        encoded = std::string(text, length);
+  lua_pop(state, 1);
+  return encoded;
 }
 
 auto open_v5(lua_State* state) -> int {

@@ -68,11 +68,12 @@ export [[nodiscard]] auto read_text(std::filesystem::path const& path) -> std::e
 
 /// A Lua file to run as a script run.
 export struct script_request {
-  std::filesystem::path     file_{};                            ///< The script.
-  std::string               input_json_{"{}"};                  ///< The run's input.
-  std::string               principal_{"local"};                ///< Who starts and owns the run.
-  std::chrono::milliseconds timeout_{std::chrono::seconds{30}}; ///< The longest wait for it to settle.
-  std::string               engine_version_{"lua-5.5-v5"};      ///< The Lua surface it runs on.
+  std::filesystem::path                file_{};                            ///< The script.
+  std::string                          input_json_{"{}"};                  ///< The run's input.
+  std::string                          principal_{"local"};                ///< Who starts and owns the run.
+  std::chrono::milliseconds            timeout_{std::chrono::seconds{30}}; ///< The longest wait for it to settle.
+  std::string                          engine_version_{"lua-5.5-v5"};      ///< The Lua surface it runs on.
+  std::vector<store::capability_grant> grants_{};                          ///< The capabilities the run may call (ADR-0030).
 };
 
 /// Starts @p request's script on its engine version, `lua-5.5-v5` unless it names another, and runs the engine

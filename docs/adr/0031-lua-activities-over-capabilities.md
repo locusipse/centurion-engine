@@ -139,6 +139,35 @@ In the engine's worker, on the activity executor, like a native handler. A
 remote worker (ADR-0014) serving Lua activities is not part of this
 decision.
 
+## Implementation notes (2026-12-06)
+
+Built as decided, with these choices where the decision left room:
+
+- **Not built yet:** Lua activities carried by a bundle (§1); the host
+  registers them. A remote worker doesn't serve them (§4).
+- **The code is pinned per activity,** at its first attempt, in
+  `activity_lua_sources` and `activity_lua_modules` (migration 0011). Every
+  attempt runs the pinned code, so the attempts don't each record its
+  digests again.
+- **Failure values are tables** on the activity surface,
+  `{code, message, retryable}`, as every value there is decoded. ADR-0020's
+  workflow surface keeps its JSON strings.
+- **A capability that throws** has an outcome nobody saw: the call fails
+  with `capability_error`, retryable, and its record stays `started`, so a
+  retry applies the call's rule.
+- **A check may call capabilities.** Those calls are recorded like any
+  other and take their positions before the call they check.
+- **Parking whatever the effect class:** a handler's result can ask to park
+  (`execution_result::park_`), and the store honours it for an `idempotent`
+  activity too. The park's deadline is in `activity_park_deadlines`, and the
+  scheduler fails an expired park with `effect_outcome_unknown`.
+- **Default ceilings:** 64 MiB of Lua memory and 100 million instructions
+  per attempt, against 4 MiB and 1 million for a workflow evaluation.
+- **Threads:** the Lua runs on a thread of its own and blocks on each call,
+  which runs on the runtime's Lua executor; the effect log's writes go
+  through the store's executor. The runtime keeps one thread for every
+  attempt the registered Lua activities may run at once.
+
 ## Consequences
 
 - A host can add steps as Lua files over a small set of native capabilities.

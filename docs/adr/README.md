@@ -49,7 +49,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0028](0028-remote-workers-through-proxy-handlers.md) | Remote workers are served through proxy activity handlers | Accepted |
 | [0029](0029-lua-modules-frozen-with-the-run.md) | Workflows load Lua modules, frozen with the definition | Accepted |
 | [0030](0030-capabilities-and-grants-on-the-run.md) | Capabilities: a native interface the host implements, and grants on the run | Accepted |
-| [0031](0031-lua-activities-over-capabilities.md) | Lua activities over capabilities, retried call by call | Accepted |
+| [0031](0031-lua-activities-over-capabilities.md) | Lua activities over capabilities, retried call by call | Accepted; built |
 | [0032](0032-the-effect-log.md) | The effect log: every capability call, recorded beside the history | Accepted |
 
 The first consumer was called herdr-prompter until 2026-12-01 and is now
