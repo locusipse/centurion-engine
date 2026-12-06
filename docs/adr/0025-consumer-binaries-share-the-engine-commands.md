@@ -1,6 +1,6 @@
 # ADR 0025 — Consumer binaries share the engine's commands
 
-**Status** · Proposed
+**Status** · Accepted
 
 ## Context
 
