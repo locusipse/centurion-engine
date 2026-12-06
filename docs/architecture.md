@@ -67,7 +67,7 @@ repository.
 | `lua` | domain | `centurion.lua` | P3 | built |
 | `scheduler` | domain | (new, [ADR-0009](adr/0009-runtime-scheduling-policies.md)) the pass and when it runs; replaces the workflow and activity supervisors and takes run-control reconciliation from `runtime` | after P4 | built |
 | `runtime` | domain | minimal composition (plan 3.4): recovery, bundle loading and starts, and starting the scheduler | P4 | built |
-| `client` | domain | (new, [ADR-0014](adr/0014-shared-engine-daemon.md)) the daemon's C++ client: connect, handshake, call an operation, follow a run ([protocol](protocol.md)) | after P4 | built |
+| `client` | domain | (new, [ADR-0014](adr/0014-shared-engine-daemon.md)) the daemon's C++ client: connect, handshake, call an operation, follow a run, and serve activities as a remote worker ([protocol](protocol.md)) | after P4 | built |
 | `transport` | domain | (new, [ADR-0014](adr/0014-shared-engine-daemon.md)) the daemon lock and the Unix-socket server: handshake, principals, reads, following, mutations posted to the scheduler's thread, and remote workers through proxy extensions ([protocol](protocol.md), [ADR-0028](adr/0028-remote-workers-through-proxy-handlers.md)) | after P4 | phase 3 worker operations built |
 | `cli` | lib | `etc.argpcli` (over CLI11): command trees, global options, help and usage | P4 | built |
 | `commands` | domain | (new, [ADR-0025](adr/0025-consumer-binaries-share-the-engine-commands.md)) the command families, one per domain, for any binary ([CLI](cli.md#layout)) | after P4 | built |

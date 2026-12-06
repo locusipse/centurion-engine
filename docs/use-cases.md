@@ -60,7 +60,7 @@ pattern or a limit (stated); **no**, needs an engine change.
 | H2 | **Embedded, long-lived** (`start()` until `stop()`) | an app process | partial | While the scheduler's thread runs, no other thread may use the runtime: a `start_bundle_run` from another thread collides with the scheduler's transaction (`cannot start a transaction within a transaction`) and stops the scheduler, which the runtime logs at `error`. Start runs before `start()`, through another connection, or with `runtime::post`, which runs the start on the scheduler's thread between passes (ADR-0014); followers subscribe to the run notifier. And a run-to-completion wait (`run_until_settled` on a stopped runtime) stops the scheduler when its run settles, interrupting other runs' in-flight activities; their leases are released, so the next scheduler retries them at once. An evaluation the stop interrupts is handed back too: its run is suspended, and resumed if `auto_resume` is set ([ADR-0016](adr/0016-stop-returns-interrupted-evaluations.md)), so a later wait or `start()` re-evaluates it. See [start-and-forget](../src/examples/start-and-forget/README.md) |
 | H3 | **Shared daemon, several callers** | Centurion's `centuriond` (being rebuilt on the engine's daemon, Centurion [ADR-0058](https://github.com/locumipsum/centurion/blob/main/docs/adr/0058-centurion-consumes-centurion-engine.md)); proposed for media-vault | partial | See below |
 | H4 | **Several equal executors over one database** | media-vault today (app, `mediavault run`, `mediavault worker`) | no | Run evaluation has one owner, in-process. Under the engine, media-vault would move to H3: one engine process per workspace, with the app and CLIs as callers |
-| H5 | **A caller in another language** | media-vault (Swift) | no | See below |
+| H5 | **A caller in another language** | media-vault (Swift) | partial | The daemon serves callers and remote activity workers over its socket; a C++ worker shows the shape ([remote-worker](../src/examples/remote-worker/README.md)). No Swift client yet. See below |
 
 ### The shared daemon (H3)
 
@@ -97,8 +97,10 @@ daemon lock, the socket, principals, following (push) and the mutations
 through a daemon when one serves the file (client mode), and the
 shared-daemon example starts and follows runs over the socket. Remote
 activity workers (phase 3) are served by `serve --remote-contracts`
-([protocol](protocol.md#remote-workers)); a worker client and an example
-worker process are next. The needs were:
+([protocol](protocol.md#remote-workers)), and `centurion.engine.client`
+has a worker API, shown by the
+[remote-worker](../src/examples/remote-worker/README.md) example. The
+needs were:
 
 - a **transport** for callers that shouldn't open the database (other
   languages, other users, other machines): start, get, list, follow
@@ -141,7 +143,7 @@ daemon Centurion needs, so both consumers drive one design.
 |---|---|---|---|
 | Configurable child ceiling | S6 | media-vault | `child_ceiling` in the run budget and its profile, with ADR-0012's provenance; the default of 64 is fixed until then. Child workflows themselves (G3) are built: [ADR-0015](adr/0015-child-workflows-and-fan-out.md) |
 | Daemon transport, principals and push | H3, H5, S19 | both | A transport module and a `serve` that speaks it; [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |
-| Remote activity workers | H5 | media-vault | Claim, heartbeat and complete over the transport; [ADR-0014](adr/0014-shared-engine-daemon.md), [ADR-0028](adr/0028-remote-workers-through-proxy-handlers.md) (accepted). The daemon side is built (2026-12-05); a worker client is next |
+| Remote activity workers | H5 | media-vault | Claim, heartbeat and complete over the transport; [ADR-0014](adr/0014-shared-engine-daemon.md), [ADR-0028](adr/0028-remote-workers-through-proxy-handlers.md) (accepted). Built (2026-12-05): the daemon side, and the C++ worker API in `centurion.engine.client` |
 | Dedup and per-resource exclusion | S13 | media-vault | A start that joins the active run for its dedup key, and an exclusive key that holds a run in `pending` until the run holding it ends; [ADR-0023](adr/0023-deduplicated-starts-and-exclusive-keys.md) (accepted, not built) |
 | History rollover (`continue_as_new`) and a longer run deadline | S5, S17 | media-vault, Centurion | ADR |
 | Schedules and triggers | S11 | Centurion, media-vault | In the daemon; ADR |
@@ -190,6 +192,7 @@ tested with everything else. An example lands with the feature it shows, so
 | [paced-steps](../src/examples/paced-steps/README.md) | S10: steps a durable sleep apart, and publication at a time computed from the recorded start | built |
 | [debounced-rescan](../src/examples/debounced-rescan/README.md) | S12: bursts of signals debounced by a quiet window into one scan each | built |
 | `scheduled` | S11 | schedules |
-| `swift-caller` | H5: a Swift package calling the daemon, with a Swift activity worker | daemon transport and remote workers |
+| [remote-worker](../src/examples/remote-worker/README.md) | H5's shape in C++: a worker process serving a contract over the daemon's socket with only the client, resuming a lost attempt from its checkpoints | built |
+| `swift-caller` | H5: a Swift package calling the daemon, with a Swift activity worker | a Swift client of the protocol |
 | `media-scan` | media-vault's `LibraryScan` → `SourceScan` → `GalleryIngestion` → `ThumbnailWarmup` chain, with fake capabilities | G3, dedup |
 | `review-loop` | A generate-then-review pipeline with fake activities: waves, gates, verdict routing, an open question | buildable: G3 and failures as values are built |

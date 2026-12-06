@@ -14,8 +14,8 @@ and the mutations of rollout phase 2 (starts, run control and answers).
 follows runs with it. `centurion-workflow` starts runs through a daemon when
 one serves the database (client mode, [CLI](cli.md#client-mode)). With
 `serve --remote-contracts`, the daemon also serves the remote-worker
-operations of phase 3 ([below](#remote-workers)); a C++ worker client is
-still to come.
+operations of phase 3 ([below](#remote-workers)), and `client::worker` is
+the C++ worker; the remote-worker example runs one.
 
 ## Connecting
 

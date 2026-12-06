@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "contracts": [
+    {
+      "namespace": "example",
+      "name": "measure",
+      "version": 1,
+      "input_schema_digest": "264b347e7bbc83aaba4db175498f46aaa8243aed42762f82bb025f7f85c554fc",
+      "result_schema_digest": "c549056641732c552a5f47be174097a2429bd397c60fcd77124d11184cea40c9",
+      "effect": "idempotent",
+      "max_concurrent_attempts": 4
+    }
+  ]
+}
