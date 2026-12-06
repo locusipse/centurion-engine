@@ -111,4 +111,62 @@ public:
 export auto call(registry const& capabilities, std::span<const store::capability_grant> grants, std::string name,
                  capability_context context, json::value input) -> async::task<call_outcome>;
 
+/// A UTC clock for the effect log's timings.
+export using clock_source = std::function<store::timestamp()>;
+
+/// Where one attempt's calls come from, and what the run may use: everything `attempt_calls` needs but the stores.
+export struct attempt_scope {
+  std::string                                          run_id_;       ///< The run.
+  std::string                                          activity_id_;  ///< The activity.
+  std::string                                          attempt_id_;   ///< The attempt.
+  std::vector<store::capability_grant>                 grants_;       ///< The run's grants.
+  std::stop_token                                      cancellation_; ///< Set when the attempt should stop.
+  std::optional<std::chrono::steady_clock::time_point> deadline_{};   ///< When the attempt must be done, if bounded.
+  /// The executor the store is used from. The effect log's reads and writes hop onto it, so they never interleave with
+  /// the scheduler's transactions on the shared connection; the capability itself runs back on the caller's executor.
+  /// Null uses the store from the calling thread, for hosts that use it from one thread only.
+  async::executor* store_executor_{};
+};
+
+/// One attempt's capability calls, each recorded in the effect log around the call (ADR-0032 §1). Calls are numbered
+/// from 0 in the order they are made. A call is written `started` before the capability is called and settled after;
+/// if the start can't be written, the capability isn't called. A call refused before it reaches a capability (no grant,
+/// nothing registered, a bad grant) is not recorded and takes no position. Not thread-safe: one attempt calls from one
+/// coroutine at a time.
+export class attempt_calls {
+  registry const*           _capabilities;
+  store::effect_repository* _effects;
+  attempt_scope             _scope;
+  clock_source              _clock;
+  std::uint64_t             _next_position{};
+
+public:
+  /// Prepares an attempt's calls.
+  /// @param capabilities The runtime's registry; outlives this object.
+  /// @param effects The effect log; outlives this object.
+  /// @param scope The attempt, and the run's grants.
+  /// @param clock The effect log's clock.
+  attempt_calls(registry const& capabilities, store::effect_repository& effects, attempt_scope scope, clock_source clock);
+
+  /// Calls capability @p name for the attempt, and records the call.
+  /// @param name The capability.
+  /// @param input The input; its document outlives the call.
+  /// @return The capability's outcome; a refusal; or `effect_log_unavailable`, retryable, when the log can't be written
+  /// before the call (the capability is then not called).
+  auto call(std::string name, json::value input) -> async::task<call_outcome>;
+
+  /// Returns the position the next recorded call will take.
+  /// @return The count of calls recorded so far by this attempt.
+  [[nodiscard]] auto next_position() const noexcept -> std::uint64_t;
+
+  /// Returns the attempt this object calls for.
+  /// @return The scope.
+  [[nodiscard]] auto scope() const noexcept -> attempt_scope const&;
+};
+
+/// Writes a failure as the effect log and activities store it.
+/// @param failure The failure.
+/// @return `{"code": …, "message": …, "retryable": …}`.
+export [[nodiscard]] auto failure_json(capability_failure const& failure) -> std::string;
+
 } // namespace centurion::engine::capability

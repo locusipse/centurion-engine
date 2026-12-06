@@ -125,6 +125,11 @@ auto           insert_grants(sqlite3* connection, std::string_view table, std::s
                              const std::vector<capability_grant>& grants) -> std::expected<void, error>;
 auto           read_grants(sqlite3* connection, std::string_view table, std::string_view owner_column, std::string_view owner)
     -> std::expected<std::vector<capability_grant>, error>;
+auto valid_effect_settings(effect_settings const& settings) -> std::expected<void, error>;
+auto insert_effect_settings(sqlite3* connection, std::string_view run_id, effect_settings const& settings)
+    -> std::expected<void, error>;
+auto read_effect_settings_row(sqlite3* connection, std::string_view run_id)
+    -> std::expected<std::optional<effect_settings>, error>;
 auto read_definition_by_id(sqlite3* connection, std::string_view id) -> std::expected<std::optional<workflow_definition>, error>;
 auto read_definition_by_name(sqlite3* connection, std::string_view name, std::int64_t version)
     -> std::expected<std::optional<workflow_definition>, error>;

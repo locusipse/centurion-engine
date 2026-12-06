@@ -19,6 +19,7 @@ import centurion.engine.notify;
 import centurion.engine.store;
 import centurion.engine.workflow;
 import centurion.engine.activity;
+import centurion.engine.async;
 import centurion.engine.scheduler;
 
 namespace centurion::engine::runtime {
@@ -80,7 +81,40 @@ export struct run_budget {
   std::optional<std::uint64_t>             activity_concurrency_{}; ///< Live activity attempts.
   std::optional<std::uint64_t>             attempt_ceiling_{};      ///< Activity attempts admitted over the run's life.
   std::optional<std::chrono::milliseconds> run_deadline_{};         ///< How long after creation attempts are admitted.
+  /// Payload bytes the run's effect log may record (ADR-0032 §5); empty for `store::default_effect_log_bytes`. A call
+  /// whose payloads would pass it is recorded without them.
+  std::optional<std::uint64_t> effect_log_bytes_{};
 };
+
+/// What a run records of its capability calls, and how long (ADR-0032 §3–4), and what its unclear once calls do
+/// (ADR-0031 §3). Each value left empty takes the default: capture `full`, keep forever, park with no timeout.
+export struct run_effects {
+  std::optional<store::effect_capture>     capture_{};      ///< `full` or `metadata`.
+  std::optional<std::chrono::milliseconds> retention_{};    ///< When payloads may be pruned; empty keeps them.
+  std::optional<store::unclear_call>       unclear_{};      ///< `park` or `fail`.
+  std::optional<std::chrono::milliseconds> park_timeout_{}; ///< How long a park waits before it fails.
+};
+
+/// Resolves a root run's effect settings from its start.
+/// @param effects The start's effect settings.
+/// @param budget The start's budget, for its effect log ceiling.
+/// @return The settings, or `invalid` for a retention or park timeout that isn't positive.
+export [[nodiscard]] auto resolve_effects(run_effects const& effects, run_budget const& budget)
+    -> std::expected<store::effect_settings, error>;
+
+/// Parses effect settings in the protocol's shape: `{"capture": "full"|"metadata", "retention_ms": N, "unclear":
+/// "park"|"fail", "park_timeout_ms": N}`, every key optional.
+/// @param text The JSON object.
+/// @return The settings, or `invalid` naming what is wrong.
+export [[nodiscard]] auto parse_effects_json(std::string_view text) -> std::expected<run_effects, error>;
+
+/// Writes recorded capability calls as the protocol's `run.effects` and `run effects --json` give them: an array of
+/// objects with `id`, `activity_id`, `attempt_id`, `position`, `capability`, `capability_version`, `implementation`,
+/// `rule`, `state`, `capture`, `input_digest`, `started_at_ms`, and when present `finished_at_ms`, `reuses`, `input`,
+/// `output` and `failure`.
+/// @param calls The calls.
+/// @return The JSON array.
+export [[nodiscard]] auto effects_json(std::span<const store::capability_call> calls) -> std::string;
 
 /// Resolves a run's budget: each value from @p invocation, else @p profile, else the compiled default, with its
 /// provenance.
@@ -301,6 +335,21 @@ public:
   /// Returns the capabilities this runtime serves (`runtime_options::capabilities_`).
   /// @return The registry.
   [[nodiscard]] auto capabilities() const noexcept -> capability::registry const&;
+  /// Returns the effect log (ADR-0032).
+  /// @return The repository; valid for the runtime's lifetime.
+  [[nodiscard]] auto effects() noexcept -> store::effect_repository&;
+  /// Returns the executor the store is used from now: the scheduler's thread while it runs, else the executor
+  /// `drain` runs on the calling thread; none before either. Work that writes the store from another thread posts
+  /// there, so it never interleaves with the scheduler's transactions.
+  /// @return The executor, or null.
+  [[nodiscard]] auto store_executor() noexcept -> async::executor*;
+  /// Prepares a claimed attempt's capability calls, each recorded in the effect log: what a native handler uses to
+  /// call capabilities (ADR-0030, ADR-0032).
+  /// @param claim The attempt, as the handler received it.
+  /// @param cancellation The attempt's stop token.
+  /// @return The calls, holding the run's grants, or a `store` error when the grants can't be read.
+  [[nodiscard]] auto attempt_calls_for(store::activity_claim const& claim, std::stop_token cancellation)
+      -> std::expected<capability::attempt_calls, error>;
   /// Applies `runtime_options::grant_policy_` to a root run's requested grants.
   /// @param principal Who starts the run.
   /// @param grants The grants requested.
@@ -405,6 +454,7 @@ export struct bundle_start {
   std::string                  request_key_{};     ///< Idempotency key within the principal.
   bool                         auto_resume_{true}; ///< Resume automatically after a restart.
   run_budget                   budget_{};          ///< This run's budget, over the runtime's.
+  run_effects                  effects_{};         ///< What the run records of its capability calls (ADR-0032).
 };
 
 /// Starts a bundle run with Centurion's admission rules on engine types: an unknown, unauthorized or
@@ -436,6 +486,7 @@ export struct script_start {
   std::string                           request_key_{}; ///< Idempotency key within the principal, or empty for none (ADR-0002).
   std::vector<store::definition_module> modules_{};     ///< The script's own modules; `lua-5.5-v10` or later (ADR-0029).
   std::vector<store::capability_grant>  grants_{};      ///< The run's capability grants (ADR-0030).
+  run_effects                           effects_{};     ///< What the run records of its capability calls (ADR-0032).
 };
 
 /// Evaluates a script once against an empty history, storing nothing: what the first evaluation of a

@@ -288,6 +288,142 @@ auto parse_grants_value(json::value const& element) -> std::expected<std::vector
 
 } // namespace
 
+auto resolve_effects(run_effects const& effects, run_budget const& budget) -> std::expected<store::effect_settings, error> {
+  if ((effects.retention_ && effects.retention_->count() <= 0) ||
+      (effects.park_timeout_ && effects.park_timeout_->count() <= 0)) {
+    return invalid("an effect retention or park timeout must be positive");
+  }
+  if (budget.effect_log_bytes_ &&
+      *budget.effect_log_bytes_ > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+    return invalid("the effect log ceiling is too large");
+  }
+  return store::effect_settings{
+      .capture_      = effects.capture_.value_or(store::effect_capture::full),
+      .retention_    = effects.retention_,
+      .byte_ceiling_ = budget.effect_log_bytes_.value_or(store::default_effect_log_bytes),
+      .unclear_      = effects.unclear_.value_or(store::unclear_call::park),
+      .park_timeout_ = effects.park_timeout_,
+  };
+}
+
+auto parse_effects_json(std::string_view text) -> std::expected<run_effects, error> {
+  auto document = json::document::parse(text);
+  if (!document) {
+    return invalid("effects is a JSON object");
+  }
+  auto members = document->root().get_object();
+  if (!members) {
+    return invalid("effects is a JSON object");
+  }
+  auto effects     = run_effects{};
+  auto positive_ms = [](json::value const& value, std::string_view key) -> std::expected<std::chrono::milliseconds, error> {
+    auto number = value.get<std::uint64_t>();
+    if (!number || *number == 0 || *number > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+      return invalid(std::format("effects.{} is a positive integer of milliseconds", key));
+    }
+    return std::chrono::milliseconds{static_cast<std::int64_t>(*number)};
+  };
+  for (auto const& member : *members) {
+    if (member.key_ == "capture") {
+      auto text_value = member.value_.get<std::string>();
+      auto capture    = text_value ? store::parse_effect_capture(*text_value) : std::nullopt;
+      if (!capture) {
+        return invalid("effects.capture is \"full\" or \"metadata\"");
+      }
+      effects.capture_ = capture;
+    } else if (member.key_ == "unclear") {
+      auto text_value = member.value_.get<std::string>();
+      auto unclear    = text_value ? store::parse_unclear_call(*text_value) : std::nullopt;
+      if (!unclear) {
+        return invalid("effects.unclear is \"park\" or \"fail\"");
+      }
+      effects.unclear_ = unclear;
+    } else if (member.key_ == "retention_ms") {
+      auto period = positive_ms(member.value_, "retention_ms");
+      if (!period) {
+        return std::unexpected(std::move(period.error()));
+      }
+      effects.retention_ = *period;
+    } else if (member.key_ == "park_timeout_ms") {
+      auto period = positive_ms(member.value_, "park_timeout_ms");
+      if (!period) {
+        return std::unexpected(std::move(period.error()));
+      }
+      effects.park_timeout_ = *period;
+    } else {
+      return invalid(std::format("effects has no key {}", member.key_));
+    }
+  }
+  return effects;
+}
+
+auto effects_json(std::span<const store::capability_call> calls) -> std::string {
+  auto out = json::writer{};
+  out.begin_array();
+  auto embed = [&out](std::string_view key, std::optional<std::string> const& text) {
+    if (!text) {
+      return;
+    }
+    auto document = json::document::parse(*text);
+    if (document) {
+      out.key(key).value(document->root());
+    }
+  };
+  for (auto const& call : calls) {
+    out.begin_object()
+        .key("id")
+        .value(call.id_)
+        .key("activity_id")
+        .value(std::string_view{call.activity_id_})
+        .key("attempt_id")
+        .value(std::string_view{call.attempt_id_})
+        .key("position")
+        .value(call.position_)
+        .key("capability")
+        .value(std::string_view{call.capability_})
+        .key("capability_version")
+        .value(static_cast<std::uint64_t>(call.capability_version_))
+        .key("implementation")
+        .value(std::string_view{call.implementation_})
+        .key("rule")
+        .value(store::to_string(call.rule_))
+        .key("state")
+        .value(store::to_string(call.state_))
+        .key("capture")
+        .value(store::to_string(call.capture_))
+        .key("input_digest")
+        .value(std::string_view{call.input_digest_})
+        .key("started_at_ms")
+        .value(call.started_at_.time_since_epoch().count());
+    if (call.finished_at_) {
+      out.key("finished_at_ms").value(call.finished_at_->time_since_epoch().count());
+    }
+    if (call.reuses_) {
+      out.key("reuses").value(*call.reuses_);
+    }
+    embed("input", call.input_json_);
+    embed("output", call.output_json_);
+    embed("failure", call.failure_json_);
+    out.end_object();
+  }
+  out.end_array();
+  return out.finish().value_or("[]");
+}
+
+namespace {
+
+// What a start's request digest adds for its effect settings: nothing for the defaults, so older keys keep matching.
+auto effects_digest_line(store::effect_settings const& settings) -> std::string {
+  if (settings == store::effect_settings{}) {
+    return {};
+  }
+  return std::format("\neffects {} {} {} {} {}", store::to_string(settings.capture_),
+                     settings.retention_ ? settings.retention_->count() : 0, settings.byte_ceiling_,
+                     store::to_string(settings.unclear_), settings.park_timeout_ ? settings.park_timeout_->count() : 0);
+}
+
+} // namespace
+
 auto parse_grants_json(std::string_view text) -> std::expected<std::vector<store::capability_grant>, error> {
   auto document = json::document::parse(text);
   if (!document) {
@@ -717,10 +853,14 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
     return invalid("a bundle start needs a bundle name, a principal and a request key");
   }
   auto const canonical_input = canonical(request.input_json_);
+  auto const effects = resolve_effects(request.effects_, request.budget_.effect_log_bytes_ ? request.budget_ : host.budget());
+  if (!effects) {
+    return std::unexpected(effects.error());
+  }
   // The digest covers the whole request, so reusing the key for a different start conflicts.
-  auto const digest = crypto::sha256_hex(std::format("bundle.start\n{}\n{}\n{}\n{}", request.name_,
-                                                     request.version_ ? std::to_string(*request.version_) : "published",
-                                                     canonical_input.value_or(request.input_json_), request.auto_resume_));
+  auto const digest = crypto::sha256_hex(std::format(
+      "bundle.start\n{}\n{}\n{}\n{}{}", request.name_, request.version_ ? std::to_string(*request.version_) : "published",
+      canonical_input.value_or(request.input_json_), request.auto_resume_, effects_digest_line(*effects)));
   auto const identity =
       store::request_identity{.scope_ = request.principal_, .key_ = request.request_key_, .operation_digest_ = digest};
   auto const refuse = [&](std::string_view code, std::string message) -> std::expected<store::workflow_run, error> {
@@ -807,7 +947,8 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
                               .correlation_id_        = run_id,
                               .started_payload_json_  = {},
                               .created_at_            = utc_now(),
-                              .grants_                = bundle.identity_.grants_},
+                              .grants_                = bundle.identity_.grants_,
+                              .effects_               = *effects},
       identity,
       [&canonical_input](store::workflow_definition const& definition) -> std::expected<std::string, store::error> {
         return started_payload(definition, *canonical_input);
@@ -826,6 +967,10 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
   auto const canonical_input = canonical(request.input_json_);
   if (!canonical_input) {
     return invalid(canonical_input.error());
+  }
+  auto const effects = resolve_effects(request.effects_, request.budget_.effect_log_bytes_ ? request.budget_ : host.budget());
+  if (!effects) {
+    return std::unexpected(effects.error());
   }
   auto const engine_version = request.engine_version_.empty() ? host.default_engine_version() : request.engine_version_;
   if (!host.evaluators().find(engine_version)) {
@@ -947,7 +1092,8 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
         .operation_digest_ = crypto::sha256_hex(std::format("run.start\n{}\n{}\n{}\n{}\n{}{}{}", request.name_, source_sha256,
                                                             engine_version, *canonical_input, request.auto_resume_,
                                                             modules_digest.empty() ? std::string{} : "\n" + modules_digest,
-                                                            grants_line.empty() ? std::string{} : "\ngrants " + grants_line))};
+                                                            grants_line.empty() ? std::string{} : "\ngrants " + grants_line) +
+                                                effects_digest_line(*effects))};
   }
   auto const run_id  = host.new_identifier();
   auto       created = host.workflows().create_run(
@@ -966,7 +1112,8 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
                               .correlation_id_        = run_id,
                               .started_payload_json_  = started_payload(**definition, *canonical_input),
                               .created_at_            = now,
-                              .grants_                = std::move(*grants)},
+                              .grants_                = std::move(*grants),
+                              .effects_               = *effects},
       identity);
   if (!created) {
     return std::unexpected(from_store(created.error()));

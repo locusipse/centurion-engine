@@ -340,6 +340,49 @@ export constexpr auto reschedule() noexcept -> reschedule_awaitable {
   return {};
 }
 
+/** @brief Awaiter that moves the coroutine onto another executor until its next suspension. */
+export class resume_on_awaitable {
+  executor* _target;
+
+public:
+  /**
+   * @brief Prepare a move onto @p target.
+   * @param target Executor to continue on; outlives the suspension.
+   */
+  explicit constexpr resume_on_awaitable(executor& target) noexcept : _target(std::addressof(target)) {
+  }
+
+  /**
+   * @brief Report that moving always suspends.
+   * @return Always `false`.
+   */
+  [[nodiscard]] constexpr auto await_ready() const noexcept -> bool {
+    return false;
+  }
+
+  /**
+   * @brief Queue the suspended continuation on the target executor.
+   * @param continuation Suspended coroutine continuation.
+   */
+  auto await_suspend(std::coroutine_handle<> continuation) const -> void {
+    _target->post([continuation] { continuation.resume(); });
+  }
+
+  /** @brief Continue on the target executor without a value. */
+  constexpr auto await_resume() const noexcept -> void {
+  }
+};
+
+/**
+ * @brief Continue the awaiting coroutine on @p target. Its own executor is unchanged: a later `reschedule()` returns
+ * to it, and the tasks it awaits still start there.
+ * @param target Executor to continue on; outlives the suspension.
+ * @return The awaiter.
+ */
+export constexpr auto resume_on(executor& target) noexcept -> resume_on_awaitable {
+  return resume_on_awaitable{target};
+}
+
 /** @brief Awaiter that reads the structured cancellation token without suspending. */
 export class stop_token_awaitable {
   std::stop_token _token;

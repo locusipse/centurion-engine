@@ -438,6 +438,23 @@ auto workflow_repository::create_run(const new_workflow_run& request, std::optio
     return std::unexpected(std::move(sorted.error()));
   }
 
+  // ADR-0032: a root run's effect settings are its own; a descendant's are its lineage's.
+  auto effects = request.effects_.value_or(effect_settings{});
+  if (lineage_id) {
+    auto inherited = read_effect_settings_row(connection, *lineage_id);
+    if (!inherited) {
+      return std::unexpected(std::move(inherited.error()));
+    }
+    auto const lineage = inherited->value_or(effect_settings{});
+    if (request.effects_ && *request.effects_ != lineage) {
+      return std::unexpected(error(error_code::invalid_data, "a descendant run holds its lineage's effect settings"));
+    }
+    effects = lineage;
+  }
+  if (auto valid = valid_effect_settings(effects); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+
   statement insert;
   if (auto prepared = insert.prepare(connection, R"sql(
 INSERT INTO workflow_runs (
@@ -482,6 +499,9 @@ INSERT INTO workflow_runs (
   }
   if (auto granted = insert_grants(connection, "run_capability_grants", "run_id", request.id_, *sorted); !granted) {
     return std::unexpected(std::move(granted.error()));
+  }
+  if (auto stored = insert_effect_settings(connection, request.id_, effects); !stored) {
+    return std::unexpected(std::move(stored.error()));
   }
   if (root_run_id == request.id_) {
     if (auto budget = insert_run_resource_budget(connection, request.id_, policy_snapshot, budget_snapshot); !budget) {

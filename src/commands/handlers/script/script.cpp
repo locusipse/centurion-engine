@@ -89,6 +89,13 @@ auto script_run(cli::arguments const& args, context& invocation) -> exit_code {
     invocation.err_ << "error: --grants: " << grants.error().message() << '\n';
     return exit_code::usage;
   }
+  // ADR-0032: what the run records of its capability calls.
+  auto const effects_text = args.value("effects").value_or("{}");
+  auto       effects      = runtime::parse_effects_json(effects_text);
+  if (!effects) {
+    invocation.err_ << "error: --effects: " << effects.error().message() << '\n';
+    return exit_code::usage;
+  }
   if (auto refused = refuse_local(invocation, args.flag("local"))) {
     return *refused;
   }
@@ -119,6 +126,10 @@ auto script_run(cli::arguments const& args, context& invocation) -> exit_code {
       }
       request.end_array();
     }
+    if (args.value("effects")) {
+      auto const parsed = json::document::parse(effects_text);
+      request.key("effects").value(parsed->root());
+    }
     request.key("input").value(input->root()).key("request_key").value(crypto::random_hex_token());
     request.end_object();
     return start_through_daemon(invocation, "run.start_script", request.finish().value_or("{}"), args.flag("wait"),
@@ -134,7 +145,8 @@ auto script_run(cli::arguments const& args, context& invocation) -> exit_code {
                                                                     .input_json_     = args.value("input").value_or("{}"),
                                                                     .principal_      = invocation.principal_,
                                                                     .modules_        = std::move(*modules),
-                                                                    .grants_         = std::move(*grants)});
+                                                                    .grants_         = std::move(*grants),
+                                                                    .effects_        = *effects});
   if (!run) {
     return fail(invocation, run.error());
   }
@@ -171,6 +183,7 @@ auto add_script_commands(cli::application& application, runtime::runtime_options
                         modules,
                         {.name_ = "grants",
                          .help_ = R"(the run's capability grants, as JSON: [{"capability":"NAME","limits":{...}}])"},
+                        effects_option,
                         {.name_ = "wait",
                          .help_ = "wait until the run settles (through the daemon when one serves the database)",
                          .flag_ = true},

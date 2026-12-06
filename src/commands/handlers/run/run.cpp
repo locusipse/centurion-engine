@@ -20,6 +20,12 @@ auto run_start(cli::arguments const& args, context& invocation) -> exit_code {
     invocation.err_ << "error: " << selector.error() << '\n';
     return exit_code::usage;
   }
+  auto const effects_text = args.value("effects").value_or("{}");
+  auto       effects      = runtime::parse_effects_json(effects_text);
+  if (!effects) {
+    invocation.err_ << "error: --effects: " << effects.error().message() << '\n';
+    return exit_code::usage;
+  }
   if (auto refused = refuse_local(invocation, args.flag("local"))) {
     return *refused;
   }
@@ -35,6 +41,10 @@ auto run_start(cli::arguments const& args, context& invocation) -> exit_code {
     if (selector->second) {
       request.key("version").value(*selector->second);
     }
+    if (args.value("effects")) {
+      auto const parsed = json::document::parse(effects_text);
+      request.key("effects").value(parsed->root());
+    }
     request.key("input").value(input->root()).key("request_key").value(args.value("key").value_or(crypto::random_hex_token()));
     request.end_object();
     return start_through_daemon(invocation, "run.start_bundle", request.finish().value_or("{}"), args.flag("wait"),
@@ -49,7 +59,8 @@ auto run_start(cli::arguments const& args, context& invocation) -> exit_code {
                                                              .version_     = selector->second,
                                                              .input_json_  = args.value("input").value_or("{}"),
                                                              .principal_   = invocation.principal_,
-                                                             .request_key_ = args.value("key").value_or(host->new_identifier())});
+                                                             .request_key_ = args.value("key").value_or(host->new_identifier()),
+                                                             .effects_     = *effects});
   if (!run) {
     return fail(invocation, run.error());
   }
@@ -142,6 +153,56 @@ auto run_history(cli::arguments const& args, context& invocation) -> exit_code {
                                      event.command_key_ ? std::format("  [{}]", *event.command_key_) : std::string{});
     }
   }
+  return exit_code::ok;
+}
+
+// ADR-0032: a run's capability calls, one line each, or as JSON.
+auto run_effects(cli::arguments const& args, context& invocation) -> exit_code {
+  auto host = open_runtime(invocation);
+  if (!host) {
+    return fail(invocation, host.error());
+  }
+  auto const activity = args.value("activity");
+  auto calls = host->effects().calls(*args.value("run"), activity ? std::optional<std::string_view>{*activity} : std::nullopt);
+  if (!calls) {
+    return fail(invocation, calls.error().message());
+  }
+  if (invocation.json_) {
+    invocation.out_ << runtime::effects_json(*calls) << '\n';
+    return exit_code::ok;
+  }
+  for (auto const& call : *calls) {
+    auto const took = call.finished_at_ ? std::format(" {}ms", (*call.finished_at_ - call.started_at_).count()) : std::string{};
+    invocation.out_ << std::format("{:>5}  {}  {}#{}  {}@{} ({})  {} {}{}{}\n", call.id_, timestamp_text(call.started_at_),
+                                   call.activity_id_, call.position_, call.capability_, call.capability_version_,
+                                   call.implementation_, store::to_string(call.state_), store::to_string(call.rule_), took,
+                                   call.reuses_ ? std::format(" reuses {}", *call.reuses_) : std::string{});
+    if (call.input_json_) {
+      invocation.out_ << "       input:  " << *call.input_json_ << '\n';
+    }
+    if (call.output_json_) {
+      invocation.out_ << "       output: " << *call.output_json_ << '\n';
+    }
+    if (call.failure_json_) {
+      invocation.out_ << "       failure: " << *call.failure_json_ << '\n';
+    }
+    if (call.capture_ != store::payload_capture::full) {
+      invocation.out_ << "       payloads: " << store::to_string(call.capture_) << '\n';
+    }
+  }
+  return exit_code::ok;
+}
+
+auto run_effects_prune(cli::arguments const&, context& invocation) -> exit_code {
+  auto host = open_runtime(invocation);
+  if (!host) {
+    return fail(invocation, host.error());
+  }
+  auto pruned = host->effects().prune(std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()));
+  if (!pruned) {
+    return fail(invocation, pruned.error().message());
+  }
+  invocation.out_ << std::format("pruned the payloads of {} call(s)\n", *pruned);
   return exit_code::ok;
 }
 
@@ -385,13 +446,22 @@ auto add_run_commands(cli::application& application, runtime::runtime_options co
                         {.name_ = "timeout", .help_ = "seconds to wait with --wait", .default_ = "600"},
                         {.name_ = "local",
                          .help_ = "start and evaluate in this process; refused while a daemon serves the database",
-                         .flag_ = true}},
+                         .flag_ = true},
+                        effects_option},
        .handler_     = bind(base, run_start)},
       {.path_    = {"run", "list"},
        .help_    = "list runs that are not finished (or every run, newest first)",
        .options_ = {{.name_ = "all", .help_ = "include finished runs", .flag_ = true}},
        .handler_ = bind(base, run_list)},
       {.path_ = {"run", "show"}, .help_ = "show a run", .positionals_ = {run}, .handler_ = bind(base, run_show)},
+      {.path_        = {"run", "effects"},
+       .help_        = "list a run's capability calls in order, from its effect log",
+       .positionals_ = {run},
+       .options_     = {{.name_ = "activity", .help_ = "only this activity's calls"}},
+       .handler_     = bind(base, run_effects)},
+      {.path_    = {"run", "prune-effects"},
+       .help_    = "drop the recorded payloads each run's retention allows",
+       .handler_ = bind(base, run_effects_prune)},
       {.path_        = {"run", "history"},
        .help_        = "print a run's event history",
        .positionals_ = {run},

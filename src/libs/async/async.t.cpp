@@ -92,6 +92,35 @@ TEST_CASE("typed tasks and continuations are always deferred", "[async][task][ex
   CHECK(executor.pending() == 0U);
 }
 
+TEST_CASE("resume_on continues on another executor until the task reschedules home", "[async][task][executor]") {
+  centurion::engine::async::manual_executor home;
+  centurion::engine::async::manual_executor away;
+  centurion::engine::async::task_scope      scope(home);
+  std::vector<std::string>                  steps;
+
+  auto body = [&]() -> centurion::engine::async::task<void> {
+    steps.emplace_back("home");
+    co_await centurion::engine::async::resume_on(away);
+    steps.emplace_back("away");
+    co_await centurion::engine::async::reschedule();
+    steps.emplace_back("back");
+  };
+  REQUIRE(scope.spawn(body()));
+  REQUIRE(home.run_one());
+  CHECK(steps == std::vector<std::string>{"home"});
+  CHECK(home.pending() == 0U);
+  CHECK(away.pending() == 1U);
+
+  REQUIRE(away.run_one());
+  CHECK(steps == std::vector<std::string>{"home", "away"});
+  CHECK(away.pending() == 0U);
+  CHECK(home.pending() == 1U);
+
+  REQUIRE(home.run_one());
+  CHECK(steps == std::vector<std::string>{"home", "away", "back"});
+  CHECK(scope.join().failures_.empty());
+}
+
 TEST_CASE("scope cancellation reaches children and destruction drains suspended frames", "[async][scope][cancellation]") {
   centurion::engine::async::manual_executor executor;
   bool                                      observed    = false;
