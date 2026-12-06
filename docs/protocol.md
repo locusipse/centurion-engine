@@ -7,11 +7,12 @@ implement it from this page. The golden frames in
 encoding, and a client should check itself against them.
 
 **Status, 2026-12-05.** The framing, handshake and envelope are built in
-`centurion.engine.wire`. `centurion-workflow serve` serves the read side
-(`centurion.engine.transport`): `run.get`, `run.list`, `run.follow` and
-`activity.pending`. `centurion.engine.client` is the C++ client, and the
-shared-daemon example follows runs with it. Mutations, client mode and remote
-workers come in ADR-0014's rollout phases 2 and 3.
+`centurion.engine.wire`. `centurion-workflow serve`
+(`centurion.engine.transport`) serves every operation below: reads, follows,
+and the mutations of rollout phase 2 (starts, run control and answers).
+`centurion.engine.client` is the C++ client, and the shared-daemon example
+follows runs with it. `centurion-workflow` client mode is the rest of phase 2,
+and remote workers are phase 3.
 
 ## Connecting
 
@@ -128,6 +129,10 @@ and `nondeterministic`. `input`, `result` and `error` are JSON values.
 `command_key`, `activity_id`, `interaction_id`, `causation_event_id`,
 `correlation_id`, `payload` (a JSON value) and `created_at`.
 
+**An interaction:** `id`, `run_id`, `type` (`question`, `approval` or
+`choice`), `prompt`, `options` (a choice's array, else null), `requested_at`
+and `expires_at` (or null).
+
 **An activity group:** `type`, `effect`, `contract_id`, `served` (whether
 this daemon can run them), `served_by` (`in_process`, or null when nothing
 serves them; `worker` comes with remote workers), `activities`, `runs` and
@@ -139,9 +144,9 @@ serves them; `worker` comes with remote workers), `activities`, `runs` and
 |---|---|---|
 | `run_id` | yes | the run |
 
-Result: `{"run": <run>, "activities": [<group>…]}`, the run and its pending
-activities. A run the principal doesn't own is `not_found`. Pending
-interactions are added with `interaction.list`, in phase 2.
+Result: `{"run": <run>, "activities": [<group>…], "interactions":
+[<interaction>…]}`, the run, its pending activities and its pending
+interactions. A run the principal doesn't own is `not_found`.
 
 ### `run.list`
 
@@ -190,9 +195,94 @@ grouped by type, effect and contract, unserved first. With `run_id`, a run
 the principal doesn't own is `not_found`. Without it, the groups count every
 run's activities, and name no run.
 
+### `bundle.list`
+
+No args. Result: `{"bundles": [{"name", "version", "published",
+"input_contract"}…]}`, the bundles the principal may start, by name and
+version. `published` marks the version a start without `version` selects.
+Retired versions aren't listed.
+
+### `interaction.list`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `run_id` | no | only this run's interactions |
+
+Result: `{"interactions": [<interaction>…]}`, the pending interactions of the
+runs the principal owns, oldest first. With `run_id`, a run the principal
+doesn't own is `not_found`.
+
+### Mutations
+
+Every mutation takes a `request_key`, 1 to 128 bytes, and goes through the
+engine's request ledger ([ADR-0002](adr/0002-engine-owned-request-idempotency.md)):
+a retry with the same principal, key and request returns the first outcome,
+and the same key with a different request is `conflict`. A refusal is
+recorded too, and a retry gets the same refusal.
+
+Mutations run on the daemon's scheduler thread, between passes, in the order
+they arrive, and a pass follows at once: a start is picked up without
+waiting for the fallback scan.
+
+### `run.start_bundle`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `bundle` | yes | the bundle's name |
+| `version` | no | a version; without it, the published one |
+| `input` | no, default `{}` | the input, a JSON object checked against the bundle's input contract |
+| `request_key` | yes | |
+| `budget` | no | the run's budget: any of `input_bytes`, `result_bytes`, `evidence_bytes`, `activity_concurrency`, `attempt_ceiling` and `run_deadline_ms` |
+| `auto_resume` | no, default true | resume the run after a restart |
+
+Result: `{"run": <run>}`. A bundle that doesn't exist, that the principal
+isn't authorized for, or that is retired is `not_found`. An input the
+contract refuses is `invalid`, and one over the input byte ceiling is
+`resource_exhausted`.
+
+### `run.start_script`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `name` | yes | the definition's name: the run's definition is `script:<name>` |
+| `source` | yes | the Lua source |
+| `engine_version` | no | the host surface, such as `lua-5.5-v9`; without it, the daemon's default |
+| `input`, `request_key`, `budget`, `auto_resume` | | as for `run.start_bundle` |
+
+Result: `{"run": <run>}`. The principal owns the run. A script with the same
+name, source and engine version reuses its definition.
+
+### `run.pause`, `run.resume`, `run.cancel`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `run_id` | yes | the run |
+| `request_key` | yes | |
+| `expected_sequence` | no | apply only if the run's `last_event_sequence` is still this |
+| `reason` | no | recorded with the control |
+
+Result: `{"run": <run>, "replayed": <bool>, "achieved": <bool>}`, the run as
+the control left it. `achieved` is true when the run was already where the
+control would take it. A run the principal doesn't own is `not_found`. A run
+that has moved past `expected_sequence` is `conflict`, with
+`{"sequence": <current>}` in `details`. Without `expected_sequence`, the
+control applies to the run as the daemon reads it just before.
+
+### `interaction.answer`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `interaction_id` | yes | the interaction |
+| `answer` | yes | the answer, a JSON value: `"approve"` or `"reject"` for an approval, one of the options for a choice, a string for a question |
+| `request_key` | yes | |
+
+Result: `{"id", "run_id", "outcome", "replayed", "released"}`. `outcome` is
+`answered`, or `achieved` when the same answer was already given. `released`
+is true when the answer made the run runnable. An interaction of a run the
+principal doesn't own is refused.
+
 ### Later operations
 
 | Op | Rollout phase |
 |---|---|
-| `bundle.list`, `run.start_bundle`, `run.start_script`, `run.pause`, `run.resume`, `run.cancel`, `interaction.list`, `interaction.answer` | 2, mutations |
 | `worker.register`, `activity.claim`, `activity.heartbeat`, `activity.evidence`, `activity.complete`, `activity.fail` | 3, remote workers |

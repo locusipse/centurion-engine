@@ -172,6 +172,16 @@ public:
   /// @return Success, or a `shutdown` error naming the scheduler's failure.
   auto stop() -> std::expected<void, error>;
 
+  /// Runs @p job where it may use the runtime's connection (ADR-0014, "Threads"). While the scheduler runs, the job is
+  /// queued and runs on the scheduler's thread between passes, in the order jobs were posted, and a pass follows at
+  /// once. Otherwise it runs now, on the calling thread. Every job runs exactly once: one posted as the scheduler
+  /// stops runs after its last pass.
+  ///
+  /// A job must not block on anything the scheduler's thread would have to do, such as waiting for a pass: it runs
+  /// on that thread. It must not throw.
+  /// @param job The work, such as starting a run or applying a control.
+  auto post(std::function<void()> job) -> void;
+
   /// Returns whether the scheduler is running.
   /// @return Whether started and not stopped.
   [[nodiscard]] auto running() const noexcept -> bool;
@@ -354,6 +364,7 @@ export struct script_start {
   std::string principal_{};       ///< Owner of the run, so it can be controlled.
   bool        auto_resume_{true}; ///< Resume automatically after a restart.
   run_budget  budget_{};          ///< This run's budget, over the runtime's.
+  std::string request_key_{};     ///< Idempotency key within the principal, or empty for none (ADR-0002).
 };
 
 /// Evaluates a script once against an empty history, storing nothing: what the first evaluation of a
@@ -367,10 +378,11 @@ export auto check_script(runtime& host, std::string_view source, std::string_vie
     -> std::expected<workflow::evaluation_result, error>;
 
 /// Installs a script as a generated definition (reusing one with the same name, source and engine
-/// version) and starts a run of it, owned directly by @p request's principal.
+/// version) and starts a run of it, owned directly by @p request's principal. With a request key, a retry of the
+/// same start returns the first run, and the key reused for a different start is `conflict` (ADR-0002).
 /// @param host The runtime.
 /// @param request The script and its input.
-/// @return The created run, or an error.
+/// @return The created (or replayed) run, or an error.
 export auto start_script_run(runtime& host, script_start const& request) -> std::expected<store::workflow_run, error>;
 
 } // namespace centurion::engine::runtime

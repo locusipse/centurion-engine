@@ -1,5 +1,6 @@
 /// @file
-/// @brief The transport's server: the listener, the I/O thread, sessions, the read pool and the read operations.
+/// @brief The transport's server: the listener, the I/O thread, sessions, the read pool, and the operations: reads on
+/// the pool, mutations posted to the runtime's scheduler thread.
 module;
 
 #include <cerrno>
@@ -14,6 +15,7 @@ module;
 module centurion.engine.transport;
 
 import std;
+import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.notify;
 import centurion.engine.runtime;
@@ -26,11 +28,16 @@ namespace centurion::engine::transport {
 namespace {
 
 constexpr std::array operation_names{
-    std::string_view{"run.get"},
-    std::string_view{"run.list"},
-    std::string_view{"run.follow"},
-    std::string_view{"activity.pending"},
+    std::string_view{"bundle.list"},      std::string_view{"run.start_bundle"},   std::string_view{"run.start_script"},
+    std::string_view{"run.get"},          std::string_view{"run.list"},           std::string_view{"run.follow"},
+    std::string_view{"run.pause"},        std::string_view{"run.resume"},         std::string_view{"run.cancel"},
+    std::string_view{"interaction.list"}, std::string_view{"interaction.answer"}, std::string_view{"activity.pending"},
 };
+
+// The longest request key a mutation accepts, in bytes (ADR-0014).
+constexpr std::size_t max_request_key_bytes = 128;
+// Interactions read per page.
+constexpr std::size_t interaction_page = 100;
 
 constexpr std::array<std::uint32_t, 1> supported_protocols{wire::protocol_version};
 
@@ -190,6 +197,10 @@ auto invalid(std::string message) -> failure {
   return failure{.code_ = wire::status::invalid, .message_ = std::move(message), .details_json_ = "{}"};
 }
 
+auto not_found_message(std::string message) -> failure {
+  return failure{.code_ = wire::status::not_found, .message_ = std::move(message), .details_json_ = "{}"};
+}
+
 auto not_found(std::string_view what) -> failure {
   return failure{.code_ = wire::status::not_found, .message_ = std::format("{} does not exist", what), .details_json_ = "{}"};
 }
@@ -251,6 +262,36 @@ public:
     return *value;
   }
 
+  // A JSON value, as compact text; @p fallback when absent.
+  [[nodiscard]] auto value(std::string_view name, std::string_view fallback) const -> std::expected<std::string, failure> {
+    auto found = _document.at_key(name);
+    if (!found) {
+      return std::string{fallback};
+    }
+    auto text = json::minify(*found);
+    if (!text) {
+      return std::unexpected(invalid(std::format("arg \"{}\" cannot be encoded", name)));
+    }
+    return std::move(*text);
+  }
+
+  // The mutation's `request_key`: required, 1 to 128 bytes.
+  [[nodiscard]] auto request_key() const -> std::expected<std::string, failure> {
+    auto key = text("request_key", true);
+    if (!key) {
+      return std::unexpected(key.error());
+    }
+    if ((*key)->size() > max_request_key_bytes) {
+      return std::unexpected(invalid(std::format("arg \"request_key\" is longer than {} bytes", max_request_key_bytes)));
+    }
+    return std::move(**key);
+  }
+
+  [[nodiscard]] auto has(std::string_view name) const -> bool {
+    auto found = _document.at_key(name);
+    return found && found->type() != json::value_type::null;
+  }
+
   [[nodiscard]] auto flag(std::string_view name, bool fallback) const -> std::expected<bool, failure> {
     auto found = _document.at_key(name);
     if (!found) {
@@ -268,13 +309,16 @@ public:
 // the read side: one connection per pool thread
 
 struct reader {
-  store::database             database_;
-  store::workflow_repository  workflows_;
-  store::activity_repository  activities_;
-  runtime::served_activities* served_;
+  store::database               database_;
+  store::workflow_repository    workflows_;
+  store::activity_repository    activities_;
+  store::interaction_repository interactions_;
+  store::bundle_repository      bundles_;
+  runtime::served_activities*   served_;
 
   reader(store::database opened, runtime::served_activities* served)
-      : database_(std::move(opened)), workflows_(database_), activities_(database_), served_(served) {
+      : database_(std::move(opened)), workflows_(database_), activities_(database_), interactions_(database_),
+        bundles_(database_), served_(served) {
   }
   reader(reader const&)                    = delete;
   auto operator=(reader const&) -> reader& = delete;
@@ -299,6 +343,60 @@ auto owned_run(reader& from, std::string_view principal, std::string_view run_id
   return std::move(**run);
 }
 
+auto interaction_type_name(store::interaction_type type) -> std::string_view {
+  switch (type) {
+  case store::interaction_type::question:
+    return "question";
+  case store::interaction_type::approval:
+    return "approval";
+  case store::interaction_type::choice:
+    return "choice";
+  }
+  return "unknown";
+}
+
+auto write_interaction(json::writer& out, store::interaction_summary const& item) -> void {
+  out.begin_object().key("id").value(item.id_).key("run_id").value(item.run_id_);
+  out.key("type").value(interaction_type_name(item.type_)).key("prompt").value(item.prompt_).key("options");
+  embed(out, item.options_json_);
+  out.key("requested_at").value(timestamp_text(item.requested_at_)).key("expires_at");
+  if (item.expires_at_) {
+    out.value(timestamp_text(*item.expires_at_));
+  } else {
+    out.null();
+  }
+  out.end_object();
+}
+
+// The pending interactions of the runs @p principal owns, oldest first; with @p run_id, only that run's.
+auto pending_interactions(reader& from, std::string_view principal, std::optional<std::string_view> run_id)
+    -> std::expected<std::vector<store::interaction_summary>, failure> {
+  auto found = std::vector<store::interaction_summary>{};
+  auto after = std::optional<store::interaction_cursor>{};
+  while (true) {
+    auto page = from.interactions_.page(store::interaction_page_request{.principal_   = std::string{principal},
+                                                                        .lineage_ref_ = std::nullopt,
+                                                                        .status_      = store::interaction_status::pending,
+                                                                        .after_       = after,
+                                                                        .limit_       = interaction_page});
+    if (!page) {
+      return std::unexpected(internal(page.error().message()));
+    }
+    auto const full = page->size() == interaction_page;
+    if (!page->empty()) {
+      after = store::interaction_cursor{.requested_at_ = page->back().requested_at_, .id_ = page->back().id_};
+    }
+    for (auto& item : *page) {
+      if (!run_id || item.run_id_ == *run_id) {
+        found.push_back(std::move(item));
+      }
+    }
+    if (!full) {
+      return found;
+    }
+  }
+}
+
 auto run_get(reader& from, std::string_view principal, std::string_view args_json) -> std::expected<std::string, failure> {
   auto args = arguments::parse(args_json, {"run_id"});
   if (!args) {
@@ -316,12 +414,76 @@ auto run_get(reader& from, std::string_view principal, std::string_view args_jso
   if (!groups) {
     return std::unexpected(internal(groups.error().message()));
   }
+  auto interactions = pending_interactions(from, principal, run->id_);
+  if (!interactions) {
+    return std::unexpected(interactions.error());
+  }
   auto out = json::writer{};
   out.begin_object().key("run");
   write_run(out, *run);
   out.key("activities");
   write_groups(out, *groups);
-  out.end_object();
+  out.key("interactions").begin_array();
+  for (auto const& item : *interactions) {
+    write_interaction(out, item);
+  }
+  out.end_array().end_object();
+  return finished(out);
+}
+
+auto interaction_list(reader& from, std::string_view principal, std::string_view args_json)
+    -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"run_id"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto run_id = args->text("run_id", false);
+  if (!run_id) {
+    return std::unexpected(run_id.error());
+  }
+  if (*run_id) {
+    if (auto owned = owned_run(from, principal, **run_id); !owned) {
+      return std::unexpected(owned.error());
+    }
+  }
+  auto found = pending_interactions(from, principal, *run_id ? std::optional<std::string_view>{**run_id} : std::nullopt);
+  if (!found) {
+    return std::unexpected(found.error());
+  }
+  auto out = json::writer{};
+  out.begin_object().key("interactions").begin_array();
+  for (auto const& item : *found) {
+    write_interaction(out, item);
+  }
+  out.end_array().end_object();
+  return finished(out);
+}
+
+auto bundle_list(reader& from, std::string_view principal, std::string_view args_json) -> std::expected<std::string, failure> {
+  if (auto args = arguments::parse(args_json, {}); !args) {
+    return std::unexpected(args.error());
+  }
+  constexpr std::size_t page_size = 101;
+  auto                  out       = json::writer{};
+  auto                  cursor    = std::optional<std::string>{};
+  out.begin_object().key("bundles").begin_array();
+  while (true) {
+    auto page = from.bundles_.authorized_bundles(principal, cursor, page_size);
+    if (!page) {
+      return std::unexpected(internal(page.error().message()));
+    }
+    for (auto const& entry : *page) {
+      out.begin_object().key("name").value(entry.bundle_.identity_.name_).key("version").value(entry.bundle_.identity_.version_);
+      out.key("published").value(entry.state_ == store::bundle_admission_state::published).key("input_contract");
+      embed(out, entry.bundle_.identity_.input_contract_json_);
+      out.end_object();
+    }
+    if (page->size() < page_size) {
+      break;
+    }
+    cursor = page->back().bundle_.id_;
+  }
+  out.end_array().end_object();
   return finished(out);
 }
 
@@ -402,6 +564,294 @@ auto activity_pending(reader& from, std::string_view principal, std::string_view
 
 // ---------------------------------------------------------------------------
 // following
+
+// ---------------------------------------------------------------------------
+// mutations: run on the scheduler's thread, on the runtime's connection (`runtime::post`)
+
+auto from_runtime(runtime::error const& failed) -> failure {
+  auto const message = std::string{failed.message()};
+  switch (failed.code()) {
+  case runtime::error_code::not_found:
+    return not_found_message(message);
+  case runtime::error_code::invalid:
+    return invalid(message);
+  case runtime::error_code::conflict:
+    return failure{.code_ = wire::status::conflict, .message_ = message, .details_json_ = "{}"};
+  case runtime::error_code::refused: {
+    // A durable refusal: "<code>\n<message>", replayed the same on a retry.
+    auto const split  = message.find('\n');
+    auto const code   = message.substr(0, split);
+    auto const reason = split == std::string::npos ? message : message.substr(split + 1);
+    if (code == "not_found") {
+      return not_found_message(reason);
+    }
+    if (code == "resource_exhausted") {
+      return failure{.code_ = wire::status::resource_exhausted, .message_ = reason, .details_json_ = "{}"};
+    }
+    return invalid(reason);
+  }
+  default:
+    return internal(message);
+  }
+}
+
+auto from_store(store::error const& failed) -> failure {
+  auto const message = std::string{failed.message()};
+  switch (failed.code()) {
+  case store::error_code::not_found:
+    return not_found_message(message);
+  case store::error_code::conflict:
+  case store::error_code::invalid_state:
+  case store::error_code::already_exists:
+    return failure{.code_ = wire::status::conflict, .message_ = message, .details_json_ = "{}"};
+  case store::error_code::invalid_data:
+    return invalid(message);
+  default:
+    return internal(message);
+  }
+}
+
+// A start's optional `budget`: an object of `input_bytes`, `result_bytes`, `evidence_bytes`, `activity_concurrency`,
+// `attempt_ceiling` and `run_deadline_ms`, each an unsigned integer.
+auto parse_budget(std::string_view text) -> std::expected<runtime::run_budget, failure> {
+  auto budget = runtime::run_budget{};
+  if (text == "null") {
+    return budget;
+  }
+  auto document = json::document::parse(text);
+  if (!document) {
+    return std::unexpected(invalid("arg \"budget\" is not an object"));
+  }
+  auto members = document->root().get_object();
+  if (!members) {
+    return std::unexpected(invalid("arg \"budget\" is not an object"));
+  }
+  for (auto const& member : *members) {
+    auto number = member.value_.get<std::uint64_t>();
+    if (!number) {
+      return std::unexpected(invalid(std::format("budget \"{}\" is not an unsigned integer", member.key_)));
+    }
+    if (member.key_ == "input_bytes") {
+      budget.input_bytes_ = *number;
+    } else if (member.key_ == "result_bytes") {
+      budget.result_bytes_ = *number;
+    } else if (member.key_ == "evidence_bytes") {
+      budget.evidence_bytes_ = *number;
+    } else if (member.key_ == "activity_concurrency") {
+      budget.activity_concurrency_ = *number;
+    } else if (member.key_ == "attempt_ceiling") {
+      budget.attempt_ceiling_ = *number;
+    } else if (member.key_ == "run_deadline_ms") {
+      budget.run_deadline_ = std::chrono::milliseconds{*number};
+    } else {
+      return std::unexpected(invalid(std::format("unknown budget \"{}\"", member.key_)));
+    }
+  }
+  return budget;
+}
+
+auto run_result(store::workflow_run const& run) -> std::expected<std::string, failure> {
+  auto out = json::writer{};
+  out.begin_object().key("run");
+  write_run(out, run);
+  out.end_object();
+  return finished(out);
+}
+
+auto start_bundle(runtime::runtime& host, std::string_view principal, std::string_view args_json)
+    -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"bundle", "version", "input", "request_key", "budget", "auto_resume"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto name        = args->text("bundle", true);
+  auto key         = args->request_key();
+  auto input       = args->value("input", "{}");
+  auto budget_text = args->value("budget", "null");
+  auto resume      = args->flag("auto_resume", true);
+  auto version     = args->number("version", 0);
+  for (auto const* failed :
+       {name ? nullptr : &name.error(), key ? nullptr : &key.error(), input ? nullptr : &input.error(),
+        budget_text ? nullptr : &budget_text.error(), resume ? nullptr : &resume.error(), version ? nullptr : &version.error()}) {
+    if (failed != nullptr) {
+      return std::unexpected(*failed);
+    }
+  }
+  auto budget = parse_budget(*budget_text);
+  if (!budget) {
+    return std::unexpected(budget.error());
+  }
+  auto run =
+      runtime::start_bundle_run(host, runtime::bundle_start{.name_       = **name,
+                                                            .version_    = *version == 0 ? std::nullopt : std::optional{*version},
+                                                            .input_json_ = *input,
+                                                            .principal_  = std::string{principal},
+                                                            .request_key_ = *key,
+                                                            .auto_resume_ = *resume,
+                                                            .budget_      = *budget});
+  if (!run) {
+    return std::unexpected(from_runtime(run.error()));
+  }
+  return run_result(*run);
+}
+
+auto start_script(runtime::runtime& host, std::string_view principal, std::string_view args_json)
+    -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"name", "source", "engine_version", "input", "request_key", "budget", "auto_resume"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto name        = args->text("name", true);
+  auto source      = args->text("source", true);
+  auto version     = args->text("engine_version", false);
+  auto key         = args->request_key();
+  auto input       = args->value("input", "{}");
+  auto budget_text = args->value("budget", "null");
+  auto resume      = args->flag("auto_resume", true);
+  for (auto const* failed : {name ? nullptr : &name.error(), source ? nullptr : &source.error(),
+                             version ? nullptr : &version.error(), key ? nullptr : &key.error(), input ? nullptr : &input.error(),
+                             budget_text ? nullptr : &budget_text.error(), resume ? nullptr : &resume.error()}) {
+    if (failed != nullptr) {
+      return std::unexpected(*failed);
+    }
+  }
+  auto budget = parse_budget(*budget_text);
+  if (!budget) {
+    return std::unexpected(budget.error());
+  }
+  auto run = runtime::start_script_run(host, runtime::script_start{.source_         = **source,
+                                                                   .name_           = **name,
+                                                                   .engine_version_ = version->value_or(""),
+                                                                   .input_json_     = *input,
+                                                                   .principal_      = std::string{principal},
+                                                                   .auto_resume_    = *resume,
+                                                                   .budget_         = *budget,
+                                                                   .request_key_    = *key});
+  if (!run) {
+    return std::unexpected(from_runtime(run.error()));
+  }
+  return run_result(*run);
+}
+
+auto control_name(store::run_control_operation operation) -> std::string_view {
+  switch (operation) {
+  case store::run_control_operation::pause:
+    return "pause";
+  case store::run_control_operation::resume:
+    return "resume";
+  default:
+    return "cancel";
+  }
+}
+
+// Pause, resume or cancel. Without `expected_sequence` the control is fenced on the sequence read here: on the
+// scheduler's thread, between passes, only another process can move the run in between.
+auto control(runtime::runtime& host, std::string_view principal, std::string_view args_json,
+             store::run_control_operation operation) -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"run_id", "request_key", "expected_sequence", "reason"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto run_id   = args->text("run_id", true);
+  auto key      = args->request_key();
+  auto reason   = args->text("reason", false);
+  auto expected = args->number("expected_sequence", 0);
+  for (auto const* failed : {run_id ? nullptr : &run_id.error(), key ? nullptr : &key.error(), reason ? nullptr : &reason.error(),
+                             expected ? nullptr : &expected.error()}) {
+    if (failed != nullptr) {
+      return std::unexpected(*failed);
+    }
+  }
+  auto const name     = control_name(operation);
+  auto const fenced   = args->has("expected_sequence");
+  auto       sequence = *expected;
+  if (!fenced) {
+    auto run = host.workflows().run(**run_id);
+    if (!run) {
+      return std::unexpected(internal(run.error().message()));
+    }
+    // A missing run goes on to the control, which refuses it as it refuses one the principal doesn't own.
+    sequence = *run ? (**run).last_event_sequence_ : 0;
+  }
+  auto result = host.controls().control(store::run_control_request{
+      .operation_               = operation,
+      .lineage_ref_             = std::nullopt,
+      .run_id_                  = **run_id,
+      .expected_event_sequence_ = sequence,
+      .correlation_id_          = **run_id,
+      .reason_                  = reason->value_or(std::format("{} requested over the daemon socket", name)),
+      .requested_at_            = runtime::utc_now(),
+      .request_                 = store::request_identity{.scope_            = std::string{principal},
+                                                          .key_              = *key,
+                                                          .operation_digest_ = crypto::sha256_hex(
+                                                              std::format("{}\n{}\n{}", name, **run_id, fenced ? sequence : 0))},
+      .event_factory_           = [&host](std::string_view, std::string_view event_type, std::optional<std::string_view>,
+                                          std::uint64_t generation,
+                                          std::uint64_t) -> std::expected<store::run_control_event_values, store::error> {
+        return store::run_control_event_values{
+            .id_           = host.new_identifier(),
+            .payload_json_ = std::format(R"json({{"schema_version":1,"control_generation":{},"event_type":"{}"}})json",
+                                         generation, event_type)};
+      },
+  });
+  if (!result) {
+    auto failed = from_store(result.error());
+    if (failed.code_ == wire::status::conflict) {
+      // Name the run's current sequence, so the caller can decide again on what it now sees.
+      if (auto run = host.workflows().run(**run_id); run && *run) {
+        failed.details_json_ = std::format(R"({{"sequence":{}}})", (**run).last_event_sequence_);
+      }
+    }
+    return std::unexpected(std::move(failed));
+  }
+  auto out = json::writer{};
+  out.begin_object().key("run");
+  write_run(out, result->run_);
+  out.key("replayed").value(result->replayed_).key("achieved").value(result->achieved_state_);
+  out.end_object();
+  return finished(out);
+}
+
+auto interaction_answer(runtime::runtime& host, std::string_view principal, std::string_view args_json)
+    -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"interaction_id", "answer", "request_key"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto id     = args->text("interaction_id", true);
+  auto key    = args->request_key();
+  auto answer = args->value("answer", "");
+  for (auto const* failed : {id ? nullptr : &id.error(), key ? nullptr : &key.error(), answer ? nullptr : &answer.error()}) {
+    if (failed != nullptr) {
+      return std::unexpected(*failed);
+    }
+  }
+  if (answer->empty()) {
+    return std::unexpected(invalid("missing arg \"answer\""));
+  }
+  auto const digest   = crypto::sha256_hex(*answer);
+  auto       answered = host.interactions().answer(store::interaction_answer_request{
+      .lineage_ref_           = std::nullopt,
+      .interaction_id_        = **id,
+      .response_json_         = *answer,
+      .response_sha256_       = digest,
+      .expected_run_sequence_ = std::nullopt,
+      .event_id_              = host.new_identifier(),
+      .correlation_id_        = **id,
+      .answered_at_           = runtime::utc_now(),
+      .request_ = store::request_identity{.scope_            = std::string{principal},
+                                          .key_              = *key,
+                                          .operation_digest_ = crypto::sha256_hex(std::format("answer\n{}\n\n{}", **id, digest))},
+  });
+  if (!answered) {
+    return std::unexpected(from_store(answered.error()));
+  }
+  auto out = json::writer{};
+  out.begin_object().key("id").value(answered->value_.id_).key("run_id").value(answered->value_.run_id_);
+  out.key("outcome").value(answered->achieved_state_ ? "achieved" : "answered");
+  out.key("replayed").value(answered->replayed_).key("released").value(answered->released_).end_object();
+  return finished(out);
+}
 
 struct follow_args {
   std::string   run_id_;
@@ -590,6 +1040,11 @@ struct server::state {
   std::deque<delivery>                              deliveries_;
   std::set<std::pair<std::uint64_t, std::uint64_t>> hints_; // (session, request) whose run committed
 
+  // Mutations posted to the runtime and not yet delivered: `stop` waits for them, since they deliver into this state.
+  std::mutex              writes_mutex_;
+  std::condition_variable writes_done_;
+  std::size_t             writes_{};
+
   std::map<std::uint64_t, session> sessions_; // I/O thread only
   std::uint64_t                    next_session_{1};
 
@@ -730,9 +1185,58 @@ struct server::state {
       dispatch_follow(id, message.id_, follow, to.principal_, true);
       return;
     }
+    using mutation   = std::function<std::expected<std::string, failure>(runtime::runtime&, std::string_view, std::string_view)>;
+    auto write       = mutation{};
+    using control_op = store::run_control_operation;
+    if (op == "run.start_bundle") {
+      write = start_bundle;
+    } else if (op == "run.start_script") {
+      write = start_script;
+    } else if (op == "run.pause" || op == "run.resume" || op == "run.cancel") {
+      auto const which = op == "run.pause" ? control_op::pause : op == "run.resume" ? control_op::resume : control_op::cancel;
+      write            = [which](runtime::runtime& host, std::string_view principal, std::string_view args) {
+        return control(host, principal, args, which);
+      };
+    } else if (op == "interaction.answer") {
+      write = interaction_answer;
+    }
+    if (write) {
+      to.open_.insert(message.id_);
+      {
+        auto const guard = std::lock_guard{writes_mutex_};
+        ++writes_;
+      }
+      // On the scheduler's thread, between passes, in arrival order; a pass follows at once.
+      host_->post(
+          [this, id, request = message.id_, principal = to.principal_, args = message.args_json_, write = std::move(write)] {
+            auto outcome = std::expected<std::string, failure>{};
+            try {
+              outcome = write(*host_, principal, args);
+            } catch (std::exception const& thrown) {
+              outcome = std::unexpected(internal(thrown.what()));
+            }
+            deliver(delivery{.session_    = id,
+                             .request_    = request,
+                             .response_   = wire::response{.id_ = request, .outcome_ = std::move(outcome)},
+                             .follow_     = false,
+                             .step_       = {},
+                             .first_step_ = false,
+                             .generation_ = 0});
+            {
+              auto const guard = std::lock_guard{writes_mutex_};
+              --writes_;
+            }
+            writes_done_.notify_all();
+          });
+      return;
+    }
     using operation = std::expected<std::string, failure> (*)(reader&, std::string_view, std::string_view);
     auto handler    = operation{};
-    if (op == "run.get") {
+    if (op == "bundle.list") {
+      handler = bundle_list;
+    } else if (op == "interaction.list") {
+      handler = interaction_list;
+    } else if (op == "run.get") {
       handler = run_get;
     } else if (op == "run.list") {
       handler = run_list;
@@ -1157,6 +1661,11 @@ auto server::stop() -> void {
   s.wake();
   if (s.io_.joinable()) {
     s.io_.join();
+  }
+  // Mutations already posted run at the scheduler's next pass (or as it stops) and deliver here: wait for them.
+  {
+    auto lock = std::unique_lock{s.writes_mutex_};
+    s.writes_done_.wait(lock, [&s] { return s.writes_ == 0; });
   }
   {
     auto const guard = std::lock_guard{s.jobs_mutex_};
