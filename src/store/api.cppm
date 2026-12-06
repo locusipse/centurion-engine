@@ -142,6 +142,74 @@ export struct capability_grant {
   [[nodiscard]] auto operator==(const capability_grant& other) const -> bool = default;
 };
 
+// ---------------------------------------------------------------------------
+// The effect log (ADR-0032) and the run settings Lua activities read (ADR-0031)
+
+/** @brief How a capability call behaves on a retry of its activity (ADR-0031 §3), as resolved for the call. */
+export enum class call_rule : std::uint8_t {
+  run_again, /**< Memoized once finished; run again when an earlier attempt left it unfinished. */
+  fresh,     /**< Run again on every retry, finished or not. */
+  once,      /**< Memoized once finished; never run again blindly when an earlier attempt left it unfinished. */
+};
+
+/** @brief Where a recorded capability call stands. */
+export enum class call_state : std::uint8_t {
+  started,  /**< Written before the capability was called; no result yet. */
+  finished, /**< The capability returned a value. */
+  failed,   /**< The capability returned a failure. */
+  memoized, /**< Answered from an earlier attempt's finished call, without calling the capability. */
+};
+
+/** @brief What a run records of each call's payloads (ADR-0032 §3). */
+export enum class effect_capture : std::uint8_t {
+  full,     /**< Inputs and outputs, in the capability's record form. */
+  metadata, /**< Everything but the inputs and outputs. */
+};
+
+/** @brief Whether one recorded call kept its payloads, and if not, why. */
+export enum class payload_capture : std::uint8_t {
+  full,     /**< Its input, and its output once finished, are recorded. */
+  metadata, /**< The run captures metadata only. */
+  ceiling,  /**< Recording them would have passed the run's effect log ceiling (ADR-0032 §5). */
+  pruned,   /**< Retention dropped them (ADR-0032 §4). */
+};
+
+/** @brief What an unclear once call does without a check (ADR-0031 §3, rule 4). */
+export enum class unclear_call : std::uint8_t {
+  park, /**< The activity waits in `reconciliation_required` for the run's owner. */
+  fail, /**< The activity fails with `effect_outcome_unknown`, not retryable. */
+};
+
+/** @brief The effect log ceiling a run gets when its start names none: 64 MiB of recorded payloads. */
+export inline constexpr std::uint64_t default_effect_log_bytes = 64ULL * 1024ULL * 1024ULL;
+
+/** @brief A run's effect log and retry settings, fixed at its start. A run that started without them has the defaults. */
+export struct effect_settings {
+  effect_capture                           capture_{effect_capture::full}; /**< What calls record. */
+  std::optional<std::chrono::milliseconds> retention_{};                   /**< When payloads may go; empty keeps them. */
+  std::uint64_t                            byte_ceiling_{default_effect_log_bytes}; /**< Payload bytes the run may record. */
+  unclear_call                             unclear_{unclear_call::park}; /**< The run's default for unclear once calls. */
+  std::optional<std::chrono::milliseconds> park_timeout_{}; /**< How long a park waits before it fails; empty waits. */
+
+  /** @brief Compare every setting. @param other Settings to compare against. @return True when all are equal. */
+  [[nodiscard]] auto operator==(const effect_settings& other) const -> bool = default;
+};
+
+/** @brief Names a call rule as stored. @param value The rule. @return `run_again`, `fresh` or `once`. */
+export [[nodiscard]] auto to_string(call_rule value) noexcept -> std::string_view;
+/** @brief Names a call state as stored. @param value The state. @return `started`, `finished`, `failed` or `memoized`. */
+export [[nodiscard]] auto to_string(call_state value) noexcept -> std::string_view;
+/** @brief Names a run's capture setting. @param value The setting. @return `full` or `metadata`. */
+export [[nodiscard]] auto to_string(effect_capture value) noexcept -> std::string_view;
+/** @brief Names a call's payload capture. @param value The capture. @return `full`, `metadata`, `ceiling` or `pruned`. */
+export [[nodiscard]] auto to_string(payload_capture value) noexcept -> std::string_view;
+/** @brief Names an unclear-call setting. @param value The setting. @return `park` or `fail`. */
+export [[nodiscard]] auto to_string(unclear_call value) noexcept -> std::string_view;
+/** @brief Parses a capture setting. @param text `full` or `metadata`. @return The setting, or empty when unknown. */
+export [[nodiscard]] auto parse_effect_capture(std::string_view text) -> std::optional<effect_capture>;
+/** @brief Parses an unclear-call setting. @param text `park` or `fail`. @return The setting, or empty when unknown. */
+export [[nodiscard]] auto parse_unclear_call(std::string_view text) -> std::optional<unclear_call>;
+
 /** @brief Input for atomically creating a run and its first history event. */
 export struct new_workflow_run {
   std::string                id_;                    /**< New run identifier. */
@@ -164,6 +232,11 @@ export struct new_workflow_run {
    * continuation, empty means its lineage's grants; a value must be a subset of them, each with the same limits.
    */
   std::optional<std::vector<capability_grant>> grants_{};
+  /**
+   * The run's effect settings (ADR-0032, ADR-0031), fixed with it. Empty for a root run means the defaults; a child
+   * or a continuation always holds its lineage's, and a value given for one must equal them.
+   */
+  std::optional<effect_settings> effects_{};
 };
 
 /** @brief Current durable projection of one workflow run. */
@@ -2252,6 +2325,130 @@ public:
    * @return The admission, empty when the run was not bundle-admitted, or a classified store error.
    */
   [[nodiscard]] auto admission(std::string_view run_id) const -> std::expected<std::optional<bundle_run_admission>, error>;
+};
+
+/** @brief One capability call about to be made, as the engine records it before calling. */
+export struct capability_call_start {
+  std::string   run_id_;                     /**< The run whose grant allows the call. */
+  std::string   activity_id_;                /**< The activity making it. */
+  std::string   attempt_id_;                 /**< The attempt making it. */
+  std::uint64_t position_{};                 /**< Its index in the attempt's call order, from 0. */
+  std::string   capability_;                 /**< The capability's name. */
+  std::uint32_t capability_version_{1};      /**< Its contract version. */
+  std::string   implementation_;             /**< The host's label for the implementation that answers, such as `real`. */
+  call_rule     rule_{call_rule::run_again}; /**< The rule resolved for the call. */
+  std::string   input_json_;                 /**< The input, minified; recorded when the run captures payloads. */
+  std::string   input_digest_;               /**< SHA-256 of `input_json_`, lowercase hex: what memoization matches. */
+  timestamp     started_at_;                 /**< When the call starts. */
+};
+
+/** @brief One recorded capability call. */
+export struct capability_call {
+  std::int64_t                id_{};                 /**< Its place in the log; increases with time. */
+  std::string                 run_id_;               /**< The run. */
+  std::string                 activity_id_;          /**< The activity. */
+  std::string                 attempt_id_;           /**< The attempt. */
+  std::uint64_t               position_{};           /**< Index in the attempt's call order. */
+  std::string                 capability_;           /**< The capability's name. */
+  std::uint32_t               capability_version_{}; /**< Its contract version. */
+  std::string                 implementation_;       /**< What answered: a substitute never passes for the real one. */
+  call_rule                   rule_{};               /**< The rule resolved for the call. */
+  std::string                 input_digest_;         /**< SHA-256 of the input. */
+  std::optional<std::string>  input_json_;           /**< The recorded input, when kept. */
+  std::optional<std::string>  output_json_;          /**< The recorded output of a finished call, when kept. */
+  payload_capture             capture_{};            /**< Whether the payloads were kept. */
+  call_state                  state_{};              /**< Where the call stands. */
+  std::optional<std::int64_t> reuses_;               /**< For `memoized`, the call whose value was returned. */
+  timestamp                   started_at_;           /**< When it started. */
+  std::optional<timestamp>    finished_at_;          /**< When it finished or failed. */
+  std::optional<std::string>  failure_json_;         /**< For `failed`, the failure value. */
+};
+
+/**
+ * @brief The effect log: every capability call, written around the call by the engine (ADR-0032).
+ *
+ * Calls may come from any thread an activity runs on. Replay never reads the log.
+ */
+export class effect_repository {
+  database* _database;
+
+public:
+  /** @brief Attach the repository to an open database. @param target Database that must outlive this repository. */
+  explicit effect_repository(database& target) noexcept;
+
+  /**
+   * @brief Record a call as started, before the capability is called.
+   * @param request The call. Its input is kept only when the run captures payloads and it fits under the ceiling.
+   * @return The row, or a store error (`conflict` when the attempt already recorded this position).
+   */
+  auto start(const capability_call_start& request) -> std::expected<capability_call, error>;
+
+  /**
+   * @brief Record that a started call returned a value.
+   * @param id The started row.
+   * @param output_json The capability's record form of the value. Kept when the row kept its input and it fits under
+   * the ceiling; otherwise both payloads go and the row says `ceiling`.
+   * @param finished_at When it returned.
+   * @return The settled row, or a store error (`invalid_state` when the row isn't `started`).
+   */
+  auto finish(std::int64_t id, std::string_view output_json, timestamp finished_at) -> std::expected<capability_call, error>;
+
+  /**
+   * @brief Record that a started call failed.
+   * @param id The started row.
+   * @param failure_json The failure value.
+   * @param failed_at When it failed.
+   * @return The settled row, or a store error.
+   */
+  auto fail(std::int64_t id, std::string_view failure_json, timestamp failed_at) -> std::expected<capability_call, error>;
+
+  /**
+   * @brief Record a call answered from an earlier attempt's finished call, without calling the capability.
+   * @param request The call, as it would have started.
+   * @param reuses The finished call whose value was returned; it belongs to the same activity.
+   * @return The `memoized` row, or a store error.
+   */
+  auto memoize(const capability_call_start& request, std::int64_t reuses) -> std::expected<capability_call, error>;
+
+  /**
+   * @brief Read one recorded call.
+   * @param id Its place in the log.
+   * @return The call, empty when absent, or a store error.
+   */
+  [[nodiscard]] auto find(std::int64_t id) const -> std::expected<std::optional<capability_call>, error>;
+
+  /**
+   * @brief Read a run's calls in the order they were made.
+   * @param run_id The run.
+   * @param activity_id Only this activity's calls, when given.
+   * @return The calls, oldest first, or a store error.
+   */
+  [[nodiscard]] auto calls(std::string_view run_id, std::optional<std::string_view> activity_id = std::nullopt) const
+      -> std::expected<std::vector<capability_call>, error>;
+
+  /**
+   * @brief Read an activity's calls from attempts other than one, for memoization (ADR-0031 §3).
+   * @param activity_id The activity.
+   * @param except_attempt_id The attempt asking.
+   * @return The calls, oldest first, or a store error.
+   */
+  [[nodiscard]] auto earlier_calls(std::string_view activity_id, std::string_view except_attempt_id) const
+      -> std::expected<std::vector<capability_call>, error>;
+
+  /**
+   * @brief Read a run's effect settings.
+   * @param run_id The run.
+   * @return Its settings, the defaults for a run that started without them, or a store error.
+   */
+  [[nodiscard]] auto settings(std::string_view run_id) const -> std::expected<effect_settings, error>;
+
+  /**
+   * @brief Drop the payloads retention allows (ADR-0032 §4): those of settled calls whose run keeps them for a period
+   * that has passed since the call settled, and whose activity can no longer be retried.
+   * @param now The time to measure retention against.
+   * @return How many calls lost their payloads, or a store error.
+   */
+  auto prune(timestamp now) -> std::expected<std::uint64_t, error>;
 };
 
 } // namespace centurion::engine::store

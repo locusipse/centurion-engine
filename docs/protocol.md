@@ -204,6 +204,22 @@ grouped by type, effect and contract, unserved first. With `run_id`, a run
 the principal doesn't own is `not_found`. Without it, the groups count every
 run's activities, and name no run.
 
+### `run.effects`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `run_id` | yes | the run |
+| `activity_id` | no | only this activity's calls |
+
+Result: `{"calls": [<call>…]}`, the run's capability calls from its
+[effect log](cli.md#the-effect-log)
+([ADR-0032](adr/0032-the-effect-log.md)), oldest first. A run the principal
+doesn't own is `not_found`, as for `run.get`. A call has `id`,
+`activity_id`, `attempt_id`, `position`, `capability`,
+`capability_version`, `implementation`, `rule`, `state`, `capture`,
+`input_digest` and `started_at_ms`, and when present `finished_at_ms`,
+`reuses`, `input`, `output` and `failure`.
+
 ### `bundle.list`
 
 No args. Result: `{"bundles": [{"name", "version", "published",
@@ -241,8 +257,9 @@ waiting for the fallback scan.
 | `version` | no | a version; without it, the published one |
 | `input` | no, default `{}` | the input, a JSON object checked against the bundle's input contract |
 | `request_key` | yes | |
-| `budget` | no | the run's budget: any of `input_bytes`, `result_bytes`, `evidence_bytes`, `activity_concurrency`, `attempt_ceiling` and `run_deadline_ms` |
+| `budget` | no | the run's budget: any of `input_bytes`, `result_bytes`, `evidence_bytes`, `activity_concurrency`, `attempt_ceiling`, `run_deadline_ms` and `effect_log_bytes` |
 | `auto_resume` | no, default true | resume the run after a restart |
+| `effects` | no | what the run's [effect log](cli.md#the-effect-log) records: any of `capture` (`full` or `metadata`), `retention_ms`, `unclear` (`park` or `fail`) and `park_timeout_ms` |
 
 Result: `{"run": <run>}`. The run holds the bundle's grants. A bundle that doesn't exist, that the principal
 isn't authorized for, or that is retired is `not_found`. An input the
@@ -258,7 +275,7 @@ contract refuses is `invalid`, and one over the input byte ceiling is
 | `engine_version` | no | the host surface, such as `lua-5.5-v9`; without it, the daemon's default |
 | `modules` | no | an object from module name to Lua source: the script's own modules, on `lua-5.5-v10` and later ([ADR-0029](adr/0029-lua-modules-frozen-with-the-run.md)); the daemon adds its host modules |
 | `grants` | no | the run's [capability grants](cli.md#capabilities-and-grants): an array of `{"capability": NAME, "limits": {…}}` ([ADR-0030](adr/0030-capabilities-and-grants-on-the-run.md)) |
-| `input`, `request_key`, `budget`, `auto_resume` | | as for `run.start_bundle` |
+| `input`, `request_key`, `budget`, `auto_resume`, `effects` | | as for `run.start_bundle` |
 
 Result: `{"run": <run>}`. The principal owns the run. A script with the same
 name, source, engine version and modules reuses its definition. Grants the daemon's

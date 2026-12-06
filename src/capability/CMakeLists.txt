@@ -5,4 +5,5 @@ centurion_engine_add_module(capability
   DOMAIN capability
   INTERFACES capability.cppm
   SOURCES capability.cpp
-  DEPS centurion_engine::async centurion_engine::json centurion_engine::store)
+  DEPS centurion_engine::async centurion_engine::json centurion_engine::store
+  PRIVATE_DEPS centurion_engine::crypto)

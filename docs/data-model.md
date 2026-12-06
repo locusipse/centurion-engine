@@ -14,7 +14,7 @@ same change.
 
 ## Overview
 
-Twenty-five tables in five areas. Arrows point from a table to the table it
+Twenty-seven tables in five areas. Arrows point from a table to the table it
 references.
 
 ```mermaid
@@ -34,6 +34,7 @@ flowchart LR
     workflow_signals
     workflow_signal_waits
     run_capability_grants
+    run_effect_settings
     workflow_child_groups
     workflow_child_items
   end
@@ -42,6 +43,7 @@ flowchart LR
     activity_attempts
     activity_contracts
     activity_effect_records
+    capability_calls
     durable_timers
     activity_attempt_resource_reservations
   end
@@ -63,6 +65,9 @@ flowchart LR
   workflow_child_items --> workflow_runs
   workflow_events --> workflow_runs
   run_capability_grants --> workflow_runs
+  run_effect_settings --> workflow_runs
+  capability_calls --> activity_attempts
+  capability_calls --> capability_calls
   workflow_bundle_grants --> workflow_bundles
   workflow_child_groups --> workflow_runs
   workflow_child_items --> workflow_child_groups
@@ -109,6 +114,8 @@ erDiagram
   workflow_child_items |o--o| workflow_runs : "started as child run"
   workflow_runs ||--o{ workflow_signals : "inbox (ADR-0022)"
   workflow_runs ||--o{ run_capability_grants : "holds (ADR-0030)"
+  workflow_runs ||--o| run_effect_settings : "records calls as (ADR-0032)"
+  activity_attempts ||--o{ capability_calls : "made (ADR-0032)"
   workflow_bundles ||--o{ workflow_bundle_grants : "requests for its runs"
   workflow_runs ||--o{ workflow_signal_waits : "receives"
   workflow_signals |o--o| workflow_signal_waits : "consumed by"
@@ -234,6 +241,8 @@ erDiagram
 | `workflow_runs` | The current projection of each run: status, lineage, control intent and fences, counters | Status moves only along the [run state machine](#runs); a child or continuation shares its root's policy and budget |
 | `workflow_events` | The append-only history replay reads | `(run_id, sequence)` unique; each insert must take the next sequence, and events are never updated or deleted (schema triggers); the projection's `last_event_sequence` is the latest one |
 | `run_resource_budgets` | The frozen resource ceilings of a root run and what has been used | One row per root run, written at creation |
+| `run_effect_settings` | What a run records of its capability calls (capture, retention, byte ceiling) and what its unclear once calls do ([ADR-0032](adr/0032-the-effect-log.md), [ADR-0031](adr/0031-lua-activities-over-capabilities.md)) | One row per run, written at creation and fixed; only `bytes_recorded` grows. A descendant holds its lineage's settings; a run without a row has the defaults |
+| `capability_calls` | The effect log: one row per capability call, beside the history and never read by replay ([ADR-0032](adr/0032-the-effect-log.md)) | `(attempt_id, position)` unique; written `started` and settled once, or written `memoized` naming the row it reuses; payloads may later be dropped, nothing else changes, and no row is deleted (schema triggers) |
 | `run_capability_grants` | The capabilities a run may call, each with the limits the capability enforces ([ADR-0030](adr/0030-capabilities-and-grants-on-the-run.md)) | `(run_id, capability)` unique; written with the run and never changed (schema triggers). A child or a continuation holds at most its lineage's grants, with the same limits |
 | `workflow_signals` | A run's inbox: signals sent to it, outside its history ([ADR-0022](adr/0022-signals.md)) | `(run_id, ordinal)` unique; a send never changes the run's event sequence; at most 1,000 pending per run; a receive consumes the oldest pending of its name, once |
 | `workflow_signal_waits` | Each `workflow.receive` a run made, and how it settled | `(run_id, command_key)` unique; at most one `open` per run; `received` exactly when it names the signal it consumed |

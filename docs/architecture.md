@@ -64,7 +64,7 @@ repository.
 | `workflow` | domain | `centurion.workflow` | P3 | built |
 | `activity` | domain | `centurion.activity` | P3 | built |
 | `extension` | domain | `centurion.extension` | P3 | built |
-| `capability` | domain | (new, [ADR-0030](adr/0030-capabilities-and-grants-on-the-run.md)) the capability interface a host implements, the registry of what a runtime serves, and the grant check every call passes. The engine ships no capability | after P4 | built |
+| `capability` | domain | (new, [ADR-0030](adr/0030-capabilities-and-grants-on-the-run.md)) the capability interface a host implements, the registry of what a runtime serves, the grant check every call passes, and an attempt's calls recorded in the effect log ([ADR-0032](adr/0032-the-effect-log.md)). The engine ships no capability | after P4 | built |
 | `lua` | domain | `centurion.lua` | P3 | built |
 | `scheduler` | domain | (new, [ADR-0009](adr/0009-runtime-scheduling-policies.md)) the pass and when it runs; replaces the workflow and activity supervisors and takes run-control reconciliation from `runtime` | after P4 | built |
 | `runtime` | domain | minimal composition (plan 3.4): recovery, bundle loading and starts, and starting the scheduler | P4 | built |

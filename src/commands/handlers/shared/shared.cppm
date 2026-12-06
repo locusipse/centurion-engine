@@ -116,6 +116,13 @@ export auto start_through_daemon(context& invocation, std::string_view op, std::
 /// @return The refusal's exit code, or none when the start may go ahead (in-process when no daemon serves the file).
 export auto refuse_local(context& invocation, bool local) -> std::optional<exit_code>;
 
+/// The `--effects JSON` option of a start (ADR-0032): what the run records of its capability calls, in the protocol's
+/// shape, `{"capture": "full"|"metadata", "retention_ms": N, "unclear": "park"|"fail", "park_timeout_ms": N}`.
+export inline cli::option_spec const effects_option{
+    .name_ = "effects",
+    .help_ =
+        R"(what the run's effect log records, as JSON: {"capture":"full|metadata","retention_ms":N,"unclear":"park|fail","park_timeout_ms":N})"};
+
 /// Reads `--timeout` (seconds, default 600).
 /// @param args The arguments.
 /// @return The timeout.

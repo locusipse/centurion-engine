@@ -32,12 +32,14 @@ drives `centurion.engine.runtime`
 | `bundle list` | the bundles the principal may start; the published version is marked |
 | `bundle publish <name@ver>` / `bundle retire <name@ver>` | choose the version a bare-name start selects, or stop admitting new runs of a version |
 | `script check <file> [--input JSON] [--engine-version V] [--modules DIR]` | evaluate the script once against an empty history and store nothing: what a new run's first step would decide, including syntax and runtime errors |
-| `script run <file> [--input JSON] [--engine-version V] [--modules DIR] [--grants JSON] [--wait] [--timeout S] [--local]` | install the script as a `generated` definition named `script:<stem>` and start a run of it, owned by the principal; through the daemon when one serves the database ([client mode](#client-mode)). `--modules` freezes every other `.lua` file under `DIR` as one of its [modules](#lua-modules), on `lua-5.5-v10` and later. `--grants` gives the run its [capability grants](#capabilities-and-grants) |
+| `script run <file> [--input JSON] [--engine-version V] [--modules DIR] [--grants JSON] [--effects JSON] [--wait] [--timeout S] [--local]` | install the script as a `generated` definition named `script:<stem>` and start a run of it, owned by the principal; through the daemon when one serves the database ([client mode](#client-mode)). `--modules` freezes every other `.lua` file under `DIR` as one of its [modules](#lua-modules), on `lua-5.5-v10` and later. `--grants` gives the run its [capability grants](#capabilities-and-grants) |
 | `definition modules <id> [--source NAME]` | the [modules](#lua-modules) a definition froze, each with its digest, or with `--source` one module's stored source |
-| `run start <name[@ver]> [--input JSON] [--key K] [--wait] [--timeout S] [--local]` | start a bundle run: the published version, or the version named; through the daemon when one serves the database |
+| `run start <name[@ver]> [--input JSON] [--key K] [--effects JSON] [--wait] [--timeout S] [--local]` | start a bundle run: the published version, or the version named; through the daemon when one serves the database. `--effects` sets what its [effect log](#the-effect-log) records |
 | `run list [--all]` | the runs the principal owns that aren't finished, or all the runs it owns, newest first; other principals' runs never appear ([ADR-0014](adr/0014-shared-engine-daemon.md#principals-and-isolation)). An operator who wants every run reads the file with `run export` or SQL |
 | `run show <id>` | one run: status, result, error, its [grants](#capabilities-and-grants), and its pending activities, marked by whether this binary serves them |
 | `run history <id>` | the run's event history |
+| `run effects <id> [--activity ID]` | the run's capability calls from its [effect log](#the-effect-log), oldest first: each with its activity and position, capability, version and implementation, state, rule and timing, and its recorded input, output or failure; `--json` gives them as the protocol's `run.effects` does |
+| `run prune-effects` | drop the payloads each run's retention allows, and say how many calls lost them |
 | `run pause` / `run resume` / `run cancel <id> [--lineage REF] [--key K]` | durable run control, authorized against the run's owners |
 | `run signal <id> <name> [--payload JSON] [--lineage REF] [--key K]` | send a signal to the run's inbox, authorized against the run's owners and idempotent by key; prints the signal, its ordinal, and whether it was `delivered` to a waiting receive or `queued` ([ADR-0022](adr/0022-signals.md)) |
 | `interaction list [--status S] [--lineage REF]` | the interactions (`workflow.interact`) of runs the principal owns, oldest first: `pending` by default, or `answered`, `expired` or `cancelled`; each with its prompt and what it takes |
@@ -231,6 +233,43 @@ never runs. A name with no registered capability can still be required and
 granted, as a permission. A run that started before grants existed holds
 none, so its activities that require a capability fail this way. `run show`
 lists a run's grants.
+
+### The effect log
+
+Every capability call a run makes is recorded in its **effect log**
+([ADR-0032](adr/0032-the-effect-log.md)), a stream beside the history that
+replay never reads. A native handler gets an attempt's calls from
+`runtime::attempt_calls_for(claim, cancellation)`; each `call(name, input)`
+checks the run's grant, writes the call `started`, calls the capability, and
+then records it `finished` or `failed`. Calls are numbered from 0 in the
+order an attempt makes them. A call refused before it reaches a capability
+(no grant, nothing registered) is not recorded. If the start can't be
+written, the capability isn't called and the call fails with
+`effect_log_unavailable`, retryable.
+
+A row keeps the capability's name, contract version and implementation
+label (so a substitute never passes for the real one), the rule resolved
+for the call, the SHA-256 of its minified input, its timing, and the
+**record form** the capability returned, never the value the activity saw.
+Rows settle once and are never deleted (schema triggers).
+
+A run's effect settings are fixed at its start, and a child or a
+continuation holds its lineage's. A start sets them with `--effects` (or a
+start's `effects`):
+
+- `capture`: `full` (the default) records inputs and outputs; `metadata`
+  records everything else.
+- `retention_ms`: once a call's activity is settled and this long has
+  passed since the call settled, `run prune-effects` drops its payloads and
+  keeps the row. Without it, payloads are kept.
+- `unclear` and `park_timeout_ms`: what an unclear once call does
+  ([ADR-0031](adr/0031-lua-activities-over-capabilities.md)); `park` by
+  default.
+
+The budget's `effect_log_bytes` (default 64 MiB) caps the payload bytes a run
+records. A call whose input or output would pass it is recorded without its
+payloads, as `ceiling`; the call itself isn't refused. `run effects` lists a
+run's calls.
 
 ## Client mode
 

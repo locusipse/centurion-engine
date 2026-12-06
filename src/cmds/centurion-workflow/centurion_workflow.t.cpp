@@ -108,7 +108,7 @@ TEST_CASE("the command set installs, runs, replays and exports a bundle", "[cli]
   space.write("bundles/greet/bundle.json", manifest);
   space.write("bundles/greet/main.lua", "return workflow.complete(workflow.input())\n");
 
-  CHECK(invoke(space, {"db", "migrate"}).out_.starts_with("applied 9 migration(s)"));
+  CHECK(invoke(space, {"db", "migrate"}).out_.starts_with("applied 10 migration(s)"));
   CHECK(invoke(space, {"db", "status"}).out_.find("applied") != std::string::npos);
   auto installed = invoke(space, {"bundle", "install", space.path("bundles")});
   REQUIRE(installed.code_ == 0);
@@ -475,4 +475,27 @@ TEST_CASE("script run --grants starts a run holding them, locally and through a 
   REQUIRE(host->stop().has_value());
   CHECK(host->workflows().grants(run_id).value() ==
         std::vector<centurion::engine::store::capability_grant>{{.capability_ = "clock", .limits_json_ = "{}"}});
+}
+
+TEST_CASE("run effects lists a run's capability calls, and --effects sets what it records (ADR-0032)", "[cli][e2e][effects]") {
+  workspace space;
+  space.write("done.lua", "workflow.complete('{}')");
+  auto ran = invoke(space, {"script", "run", space.path("done.lua"), "--effects",
+                            R"({"capture":"metadata","retention_ms":60000})", "--wait", "--timeout", "20"});
+  INFO(ran.out_ << ran.err_);
+  REQUIRE(ran.code_ == 0);
+  auto const run_id = first_run_id(space);
+
+  auto listed = invoke(space, {"run", "effects", run_id});
+  CHECK(listed.code_ == 0);
+  CHECK(listed.out_.empty());
+  auto as_json = invoke(space, {"--json", "run", "effects", run_id, "--activity", run_id});
+  CHECK(as_json.out_ == "[]\n");
+  auto pruned = invoke(space, {"run", "prune-effects"});
+  CHECK(pruned.code_ == 0);
+  CHECK(pruned.out_ == "pruned the payloads of 0 call(s)\n");
+
+  auto bad = invoke(space, {"script", "run", space.path("done.lua"), "--effects", R"({"capture":"some"})"});
+  CHECK(bad.code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(bad.err_.starts_with("error: --effects: "));
 }

@@ -35,6 +35,7 @@ constexpr std::array operation_names{
     std::string_view{"run.get"},          std::string_view{"run.list"},           std::string_view{"run.follow"},
     std::string_view{"run.pause"},        std::string_view{"run.resume"},         std::string_view{"run.cancel"},
     std::string_view{"interaction.list"}, std::string_view{"interaction.answer"}, std::string_view{"activity.pending"},
+    std::string_view{"run.effects"},
 };
 
 // The worker operations, served when the daemon has remote contracts (ADR-0014 phase 3).
@@ -328,12 +329,13 @@ struct reader {
   store::activity_repository    activities_;
   store::interaction_repository interactions_;
   store::bundle_repository      bundles_;
+  store::effect_repository      effects_;
   runtime::runtime*             host_;
   detail::hub const*            workers_;
 
   reader(store::database opened, runtime::runtime* host, detail::hub const* workers)
       : database_(std::move(opened)), workflows_(database_), activities_(database_), interactions_(database_),
-        bundles_(database_), host_(host), workers_(workers) {
+        bundles_(database_), effects_(database_), host_(host), workers_(workers) {
   }
   reader(reader const&)                    = delete;
   auto operator=(reader const&) -> reader& = delete;
@@ -446,6 +448,31 @@ auto run_get(reader& from, std::string_view principal, std::string_view args_jso
   }
   out.end_array().end_object();
   return finished(out);
+}
+
+// ADR-0032: a run's capability calls, under the same authorization as `run.get`.
+auto run_effects(reader& from, std::string_view principal, std::string_view args_json) -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"run_id", "activity_id"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto run_id   = args->text("run_id", true);
+  auto activity = args->text("activity_id", false);
+  if (!run_id) {
+    return std::unexpected(run_id.error());
+  }
+  if (!activity) {
+    return std::unexpected(activity.error());
+  }
+  auto run = owned_run(from, principal, **run_id);
+  if (!run) {
+    return std::unexpected(run.error());
+  }
+  auto calls = from.effects_.calls(run->id_, *activity ? std::optional<std::string_view>{**activity} : std::nullopt);
+  if (!calls) {
+    return std::unexpected(internal(calls.error().message()));
+  }
+  return std::format(R"({{"calls":{}}})", runtime::effects_json(*calls));
 }
 
 auto interaction_list(reader& from, std::string_view principal, std::string_view args_json)
@@ -630,7 +657,7 @@ auto from_store(store::error const& failed) -> failure {
 }
 
 // A start's optional `budget`: an object of `input_bytes`, `result_bytes`, `evidence_bytes`, `activity_concurrency`,
-// `attempt_ceiling` and `run_deadline_ms`, each an unsigned integer.
+// `attempt_ceiling`, `run_deadline_ms` and `effect_log_bytes`, each an unsigned integer.
 auto parse_budget(std::string_view text) -> std::expected<runtime::run_budget, failure> {
   auto budget = runtime::run_budget{};
   if (text == "null") {
@@ -661,11 +688,26 @@ auto parse_budget(std::string_view text) -> std::expected<runtime::run_budget, f
       budget.attempt_ceiling_ = *number;
     } else if (member.key_ == "run_deadline_ms") {
       budget.run_deadline_ = std::chrono::milliseconds{*number};
+    } else if (member.key_ == "effect_log_bytes") {
+      budget.effect_log_bytes_ = *number;
     } else {
       return std::unexpected(invalid(std::format("unknown budget \"{}\"", member.key_)));
     }
   }
   return budget;
+}
+
+// A start's optional `effects` (ADR-0032): what the run records of its capability calls.
+auto start_effects(arguments const& args) -> std::expected<runtime::run_effects, failure> {
+  auto text = args.value("effects", "{}");
+  if (!text) {
+    return std::unexpected(text.error());
+  }
+  auto effects = runtime::parse_effects_json(*text);
+  if (!effects) {
+    return std::unexpected(invalid(std::string{effects.error().message()}));
+  }
+  return *effects;
 }
 
 auto run_result(store::workflow_run const& run) -> std::expected<std::string, failure> {
@@ -678,7 +720,7 @@ auto run_result(store::workflow_run const& run) -> std::expected<std::string, fa
 
 auto start_bundle(runtime::runtime& host, std::string_view principal, std::string_view args_json)
     -> std::expected<std::string, failure> {
-  auto args = arguments::parse(args_json, {"bundle", "version", "input", "request_key", "budget", "auto_resume"});
+  auto args = arguments::parse(args_json, {"bundle", "version", "input", "request_key", "budget", "auto_resume", "effects"});
   if (!args) {
     return std::unexpected(args.error());
   }
@@ -699,6 +741,10 @@ auto start_bundle(runtime::runtime& host, std::string_view principal, std::strin
   if (!budget) {
     return std::unexpected(budget.error());
   }
+  auto effects = start_effects(*args);
+  if (!effects) {
+    return std::unexpected(effects.error());
+  }
   auto run =
       runtime::start_bundle_run(host, runtime::bundle_start{.name_       = **name,
                                                             .version_    = *version == 0 ? std::nullopt : std::optional{*version},
@@ -706,7 +752,8 @@ auto start_bundle(runtime::runtime& host, std::string_view principal, std::strin
                                                             .principal_  = std::string{principal},
                                                             .request_key_ = *key,
                                                             .auto_resume_ = *resume,
-                                                            .budget_      = *budget});
+                                                            .budget_      = *budget,
+                                                            .effects_     = *effects});
   if (!run) {
     return std::unexpected(from_runtime(run.error()));
   }
@@ -715,8 +762,8 @@ auto start_bundle(runtime::runtime& host, std::string_view principal, std::strin
 
 auto start_script(runtime::runtime& host, std::string_view principal, std::string_view args_json)
     -> std::expected<std::string, failure> {
-  auto args = arguments::parse(
-      args_json, {"name", "source", "engine_version", "input", "request_key", "budget", "auto_resume", "modules", "grants"});
+  auto args = arguments::parse(args_json, {"name", "source", "engine_version", "input", "request_key", "budget", "auto_resume",
+                                           "modules", "grants", "effects"});
   if (!args) {
     return std::unexpected(args.error());
   }
@@ -769,6 +816,10 @@ auto start_script(runtime::runtime& host, std::string_view principal, std::strin
   if (!grants) {
     return std::unexpected(invalid(std::string{grants.error().message()}));
   }
+  auto effects = start_effects(*args);
+  if (!effects) {
+    return std::unexpected(effects.error());
+  }
   auto run = runtime::start_script_run(host, runtime::script_start{.source_         = **source,
                                                                    .name_           = **name,
                                                                    .engine_version_ = version->value_or(""),
@@ -778,7 +829,8 @@ auto start_script(runtime::runtime& host, std::string_view principal, std::strin
                                                                    .budget_         = *budget,
                                                                    .request_key_    = *key,
                                                                    .modules_        = std::move(modules),
-                                                                   .grants_         = std::move(*grants)});
+                                                                   .grants_         = std::move(*grants),
+                                                                   .effects_        = *effects});
   if (!run) {
     return std::unexpected(from_runtime(run.error()));
   }
@@ -1366,6 +1418,8 @@ struct server::state {
       handler = run_get;
     } else if (op == "run.list") {
       handler = run_list;
+    } else if (op == "run.effects") {
+      handler = run_effects;
     } else if (op == "activity.pending") {
       handler = activity_pending;
     } else {

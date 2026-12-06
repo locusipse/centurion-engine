@@ -269,7 +269,7 @@ TEST_CASE("the handshake answers welcome, or an error and a close", "[transport]
   CHECK(welcome.principal_ == principal("app"));
   CHECK(welcome.ops_ == std::vector<std::string>{"bundle.list", "run.start_bundle", "run.start_script", "run.get", "run.list",
                                                  "run.follow", "run.pause", "run.resume", "run.cancel", "interaction.list",
-                                                 "interaction.answer", "activity.pending"});
+                                                 "interaction.answer", "activity.pending", "run.effects"});
   CHECK(welcome.limits_.max_frame_bytes_ == wire::default_max_frame_bytes);
 
   auto future = client{socket};
@@ -325,6 +325,14 @@ TEST_CASE("a principal lists and gets only the runs it owns", "[transport][princ
   auto pending = alice.call(4, "activity.pending", std::format(R"({{"run_id":"{}"}})", yours));
   REQUIRE_FALSE(pending.outcome_.has_value());
   CHECK(pending.outcome_.error().code_ == wire::status::not_found);
+
+  // ADR-0032: a run's effect log, under the same rule.
+  auto effects = alice.call(5, "run.effects", std::format(R"({{"run_id":"{}"}})", mine));
+  REQUIRE(effects.outcome_.has_value());
+  CHECK(field(*effects.outcome_, "/calls") == "[]");
+  auto theirs = alice.call(6, "run.effects", std::format(R"({{"run_id":"{}"}})", yours));
+  REQUIRE_FALSE(theirs.outcome_.has_value());
+  CHECK(theirs.outcome_.error().code_ == wire::status::not_found);
 
   auto carol = client{served.server_->socket()};
   carol.hello("carol");
