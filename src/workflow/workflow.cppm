@@ -63,6 +63,9 @@ export struct child_item_command {
   std::string item_key_;     /**< Unique within the group; letters, digits, `.`, `:`, `_` and `-`. */
   std::string workflow_ref_; /**< The workflow as named: a bundle name, `name@version` or a built-in. */
   std::string input_json_;   /**< The child's input JSON. */
+  /** The capabilities the child may hold, by name, sorted and without repeats; none for all of the parent's grants
+   *  (ADR-0030 §2, `lua-5.5-v11`). Part of the group digest when present. */
+  std::optional<std::vector<std::string>> grant_names_{};
 };
 
 /** @brief A child group emitted by deterministic evaluation: new, or replayed against its record (ADR-0015). */
@@ -80,6 +83,8 @@ export struct detached_start_command {
   std::string workflow_ref_; /**< The workflow as named. */
   std::string input_json_;   /**< The new run's input JSON. */
   std::string input_sha256_; /**< Lowercase SHA-256 of the input. */
+  /** The capabilities the new run may hold, by name; none for all of the parent's grants (ADR-0030 §2, `lua-5.5-v11`). */
+  std::optional<std::vector<std::string>> grant_names_{};
 };
 
 /** @brief A durable timer emitted by deterministic evaluation: new, or replayed against its record (ADR-0021). */

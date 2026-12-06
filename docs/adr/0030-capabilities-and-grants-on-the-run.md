@@ -164,7 +164,17 @@ activity or a native handler (decided by the owner on 2026-12-06).
   - the engine's own examples and tests that declare capabilities, including
     the remote-worker contracts files, are updated in the same change.
 
-## Consequences
+## Implementation notes (2026-12-06)
+
+A workflow narrows a child's grants on `lua-5.5-v11`: `grants`, a list of
+capability names, on `workflow.children`'s spec and items, and in a fourth
+argument to `workflow.child` and `workflow.start`. A child item stores the
+names (migration 0012) and resolves them against its parent's grants when it
+starts, so a name the parent doesn't hold refuses that item with
+`capability_not_granted`; a refused `workflow.start` returns `nil` and the
+refusal. The names join the group's digest only when present, so groups
+recorded before keep their digests.
+
 
 - A host can expose a narrow, recorded way to touch the world, and both
   activities and the record see the same names.

@@ -19,6 +19,7 @@ module centurion.engine.lua;
 
 import :sandbox;
 import centurion.engine.async;
+import centurion.engine.capability;
 import centurion.engine.crypto;
 import centurion.engine.extension;
 import centurion.engine.store;
@@ -114,6 +115,7 @@ struct allocator_state {
 };
 
 struct evaluation_state {
+  host_api                                     api_{host_api::completion_v0}; // Set when the evaluation begins.
   std::string_view                             input_json_;
   std::span<const store::activity>             activities_;
   std::span<const store::interaction>          interactions_;
@@ -774,7 +776,8 @@ auto group_digest(const workflow::child_group_command& command) -> std::string {
                                               .workflow_ref_  = item.workflow_ref_,
                                               .definition_id_ = std::nullopt,
                                               .input_json_    = item.input_json_,
-                                              .refusal_json_  = std::nullopt});
+                                              .refusal_json_  = std::nullopt,
+                                              .grant_names_   = item.grant_names_});
   }
   return store::child_group_digest(items);
 }
@@ -838,6 +841,59 @@ auto field_string(lua_State* state, int table, const char* name) -> std::optiona
   return value;
 }
 
+// The most capability names a child may list (ADR-0030 §2).
+constexpr std::size_t maximum_grant_names = 256U;
+
+// `grants` at @p index, on `lua-5.5-v11` (ADR-0030 §2): nil, or an array of capability names, returned sorted and
+// without repeats.
+auto grant_names(lua_State* state, int index, const char* function) -> std::optional<std::vector<std::string>> {
+  if (lua_isnil(state, index))
+    return std::nullopt;
+  if (!lua_istable(state, index))
+    luaL_error(state, "%s grants must be an array of capability names", function);
+  const auto count = luaL_len(state, index);
+  if (count < 0 || static_cast<std::size_t>(count) > maximum_grant_names)
+    luaL_error(state, "%s takes at most 256 grants", function);
+  std::vector<std::string> names;
+  names.reserve(static_cast<std::size_t>(count));
+  for (lua_Integer position = 1; position <= count; ++position) {
+    std::size_t length{};
+    const auto* name = lua_geti(state, index, position) == LUA_TSTRING ? lua_tolstring(state, -1, &length) : nullptr;
+    if (!name || !capability::valid_name(std::string_view(name, length)))
+      luaL_error(state, "%s grant %d must be a capability name", function, static_cast<int>(position));
+    names.emplace_back(name, length);
+    lua_pop(state, 1);
+  }
+  std::ranges::sort(names);
+  names.erase(std::ranges::unique(names).begin(), names.end());
+  return names;
+}
+
+// The `grants` field of the table at @p table, on `lua-5.5-v11`; nothing before it.
+auto grant_names_field(lua_State* state, int table, const char* function) -> std::optional<std::vector<std::string>> {
+  if (!since(evaluation_of(state).api_, host_api::durable_v11))
+    return std::nullopt;
+  lua_getfield(state, table, "grants");
+  auto names = grant_names(state, lua_gettop(state), function);
+  lua_pop(state, 1);
+  return names;
+}
+
+// The fourth argument of `workflow.child` and `workflow.start` on `lua-5.5-v11`: nil, or `{grants = {...}}`.
+auto start_options(lua_State* state, const char* function) -> std::optional<std::vector<std::string>> {
+  if (!since(evaluation_of(state).api_, host_api::durable_v11) || lua_isnoneornil(state, 4))
+    return std::nullopt;
+  if (!lua_istable(state, 4))
+    luaL_error(state, "%s options must be a table", function);
+  lua_pushnil(state);
+  while (lua_next(state, 4) != 0) {
+    if (lua_type(state, -2) != LUA_TSTRING || std::string_view(lua_tostring(state, -2)) != "grants")
+      luaL_error(state, "%s takes only the option grants", function);
+    lua_pop(state, 1);
+  }
+  return grant_names_field(state, 4, function);
+}
+
 // workflow.children(key, spec) -> outcome table
 auto run_children(lua_State* state) -> int {
   sandbox::refuse_while_unwinding(state, "workflow.children");
@@ -856,6 +912,7 @@ auto run_children(lua_State* state) -> int {
                                         .group_digest_ = {},
                                         .items_        = {}};
   const auto                    default_workflow = field_string(state, 2, "workflow");
+  const auto                    default_grants   = grant_names_field(state, 2, "workflow.children");
   const auto                    on_failure       = field_string(state, 2, "on_failure");
   if (on_failure == std::optional<std::string>{"fail_fast"})
     command.on_failure_ = store::child_failure_mode::fail_fast;
@@ -884,8 +941,11 @@ auto run_children(lua_State* state) -> int {
     auto       item_key = field_string(state, item, "key");
     auto       input    = field_string(state, item, "input");
     auto       target   = field_string(state, item, "workflow");
+    auto       grants   = grant_names_field(state, item, "workflow.children");
     if (!target)
       target = default_workflow;
+    if (!grants)
+      grants = default_grants;
     if (!item_key || !valid_child_item_key(*item_key))
       return luaL_error(state, "workflow.children item %d needs a key of 1 to 128 letters, digits, '.', ':', '_' or '-'",
                         static_cast<int>(index));
@@ -895,8 +955,10 @@ auto run_children(lua_State* state) -> int {
       return luaL_error(state, "workflow.children item %s names no workflow", item_key->c_str());
     if (!input || !centurion::engine::json::document::parse(*input))
       return luaL_error(state, "workflow.children item %s input must be valid JSON", item_key->c_str());
-    command.items_.push_back(workflow::child_item_command{
-        .item_key_ = std::move(*item_key), .workflow_ref_ = std::move(*target), .input_json_ = std::move(*input)});
+    command.items_.push_back(workflow::child_item_command{.item_key_     = std::move(*item_key),
+                                                          .workflow_ref_ = std::move(*target),
+                                                          .input_json_   = std::move(*input),
+                                                          .grant_names_  = std::move(grants)});
     lua_pop(state, 1);
   }
   lua_pop(state, 1);
@@ -970,15 +1032,18 @@ auto run_child(lua_State* state) -> int {
   const auto* ref = luaL_checklstring(state, 2, &ref_length);
   if (key_length == 0U || !valid_workflow_ref(std::string_view(ref, ref_length)))
     return luaL_error(state, "workflow.child requires a non-empty command key and workflow");
-  auto input = checked_input(state, 3, "workflow.child");
+  auto input  = checked_input(state, 3, "workflow.child");
+  auto grants = start_options(state, "workflow.child");
 
   workflow::child_group_command command{
       .command_key_  = std::string(key, key_length),
       .on_failure_   = store::child_failure_mode::fail_fast,
       .concurrency_  = 1,
       .group_digest_ = {},
-      .items_        = {workflow::child_item_command{
-          .item_key_ = "child", .workflow_ref_ = std::string(ref, ref_length), .input_json_ = std::move(input)}},
+      .items_        = {workflow::child_item_command{.item_key_     = "child",
+                                                     .workflow_ref_ = std::string(ref, ref_length),
+                                                     .input_json_   = std::move(input),
+                                                     .grant_names_  = std::move(grants)}},
   };
   const auto* recorded = issue_group(state, evaluation, std::move(command));
   if (!recorded)
@@ -1188,11 +1253,13 @@ auto start_detached_run(lua_State* state) -> int {
   if (key_length == 0U || !valid_workflow_ref(std::string_view(ref, ref_length)))
     return luaL_error(state, "workflow.start requires a non-empty command key and workflow");
   auto                             input  = checked_input(state, 3, "workflow.start");
+  auto                             grants = start_options(state, "workflow.start");
   auto                             digest = crypto::sha256_hex(input);
   workflow::detached_start_command command{.command_key_  = std::string(key, key_length),
                                            .workflow_ref_ = std::string(ref, ref_length),
                                            .input_json_   = std::move(input),
-                                           .input_sha256_ = std::move(digest)};
+                                           .input_sha256_ = std::move(digest),
+                                           .grant_names_  = std::move(grants)};
   if (!evaluation.command_keys_.insert(command.command_key_).second) {
     evaluation.command_order_.push_back({.kind_ = workflow::command_kind::detached, .command_key_ = command.command_key_});
     return invalid_history(
@@ -1292,6 +1359,7 @@ auto failure_result(std::string_view code, std::vector<workflow::activity_comman
 
 auto evaluate_with(workflow::evaluation_context& context, evaluation_state& execution, host_api api, sandbox_limits limits)
     -> workflow::evaluation_result {
+  execution.api_ = api;
   allocator_state allocation{.limit_ = limits.memory_bytes_};
   auto*           state = lua_newstate(limited_allocate, std::addressof(allocation), workflow_hash_seed);
   if (!state) {
@@ -1611,6 +1679,8 @@ auto engine_version(host_api api) noexcept -> std::string_view {
     return "lua-5.5-v9";
   case host_api::durable_v10:
     return "lua-5.5-v10";
+  case host_api::durable_v11:
+    return "lua-5.5-v11";
   }
   std::unreachable();
 }

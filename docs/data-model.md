@@ -187,6 +187,7 @@ erDiagram
     text status "waiting, started, settled, skipped"
     integer settle_ordinal "settlement order in the group"
     text terminal_status "or refused"
+    text grant_names_json "capabilities it may hold; null for all (lua-5.5-v11)"
   }
   workflow_signals {
     text id PK "UUIDv7"

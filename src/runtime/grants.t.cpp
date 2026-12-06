@@ -231,6 +231,134 @@ workflow.complete("{}")
         std::vector<std::string>{R"({"keys":["a"]})"});
 }
 
+TEST_CASE("on lua-5.5-v11 a child and a started run may name the parent's grants they hold (ADR-0030 §2)",
+          "[runtime][grant][children][v11]") {
+  workspace space;
+  space.write("leaf/bundle.json", manifest("leaf", "lua-5.5-v11", ""));
+  space.write("leaf/main.lua", "workflow.complete('{}')");
+  space.write("tree/bundle.json",
+              manifest("tree", "lua-5.5-v11", R"([{"capability":"clock"},{"capability":"kv.lookup","limits":{"keys":["a"]}}])"));
+  space.write("tree/main.lua", R"lua(
+local group = workflow.children("group", {
+  workflow = "leaf", on_failure = "collect_all", grants = { "clock" },
+  items = {
+    { key = "inherits", input = "{}" },
+    { key = "kv", input = "{}", grants = { "kv.lookup" } },
+    { key = "none", input = "{}", grants = {} },
+    { key = "missing", input = "{}", grants = { "process.exec" } },
+  },
+})
+workflow.child("one", "leaf", "{}", { grants = { "kv.lookup", "kv.lookup" } })
+local started = workflow.start("later", "leaf", "{}", { grants = { "clock" } })
+local refused, why = workflow.start("refused", "leaf", "{}", { grants = { "process.exec" } })
+workflow.complete(json.encode({ outcome = table.concat({
+  group.succeeded, group.failures[1].key, group.failures[1].status, json.decode(group.failures[1].error).code,
+  tostring(started ~= nil), tostring(refused == nil), json.decode(why).code }, " ") }))
+)lua");
+  auto host = open();
+  REQUIRE(install(host, space.path()).has_value());
+  auto run = rt::start_bundle_run(host, rt::bundle_start{.name_ = "tree", .principal_ = "local", .request_key_ = "v11"});
+  REQUIRE(run.has_value());
+  auto settled = host.run_until_settled(run->id_, std::chrono::seconds{20});
+  REQUIRE(settled.has_value());
+  REQUIRE(settled->run_.has_value());
+  INFO(settled->run_->error_json_.value_or(""));
+  REQUIRE(settled->run_->status_ == st::run_status::completed);
+  CHECK(settled->run_->result_json_.value_or("") ==
+        R"({"outcome":"3 missing refused capability_not_granted true true capability_not_granted"})");
+
+  // Each child holds the named part of its parent's grants, with the parent's limits; the group's default applies
+  // to an item that names none, and an empty list drops them all.
+  auto const held = [&](std::string_view item) {
+    return rows(host, std::format("SELECT coalesce(group_concat(g.capability || g.limits_json, ' '), '') FROM "
+                                  "(SELECT g.capability, g.limits_json FROM workflow_child_items AS i "
+                                  "JOIN run_capability_grants AS g ON g.run_id = i.child_run_id "
+                                  "WHERE i.item_key = '{}' ORDER BY g.capability) AS g",
+                                  item));
+  };
+  CHECK(held("inherits") == std::vector<std::string>{"clock{}"});
+  CHECK(held("kv") == std::vector<std::string>{R"(kv.lookup{"keys":["a"]})"});
+  CHECK(held("none") == std::vector<std::string>{""});
+  CHECK(held("child") == std::vector<std::string>{R"(kv.lookup{"keys":["a"]})"});
+  CHECK(rows(host, "SELECT grant_names_json FROM workflow_child_items WHERE item_key = 'missing'") ==
+        std::vector<std::string>{R"(["process.exec"])"});
+  CHECK(rows(host, "SELECT g.capability FROM workflow_runs AS r JOIN run_capability_grants AS g ON g.run_id = r.id "
+                   "WHERE r.started_by_command_key = 'later'") == std::vector<std::string>{"clock"});
+  CHECK(rows(host, "SELECT count(*) FROM workflow_runs WHERE started_by_command_key = 'refused'") ==
+        std::vector<std::string>{"0"});
+}
+
+TEST_CASE("before lua-5.5-v11 grants are ignored, and on it a malformed list is an error (ADR-0030 §2)",
+          "[runtime][grant][children][v11]") {
+  workspace space;
+  space.write("leaf/bundle.json", manifest("leaf", "lua-5.5-v10", ""));
+  space.write("leaf/main.lua", "workflow.complete('{}')");
+  auto const tree = [&](std::string name, std::string_view version, std::string_view script) {
+    space.write(name + "/bundle.json", manifest(name, version, R"([{"capability":"clock"},{"capability":"kv.lookup"}])"));
+    space.write(name + "/main.lua", script);
+  };
+  tree("old", "lua-5.5-v10", R"lua(
+workflow.child("one", "leaf", "{}", { grants = { "clock" } })
+workflow.complete("{}")
+)lua");
+  // Each malformed call raises an error before it issues a command, so the script catches it and reports the message.
+  tree("badname", "lua-5.5-v11", R"lua(
+local ok, err = pcall(workflow.child, "one", "leaf", "{}", { grants = { "Not A Name" } })
+workflow.complete(json.encode({ err = err }))
+)lua");
+  tree("badoption", "lua-5.5-v11", R"lua(
+local ok, err = pcall(workflow.start, "one", "leaf", "{}", { grant = { "clock" } })
+workflow.complete(json.encode({ err = err }))
+)lua");
+  tree("badlist", "lua-5.5-v11", R"lua(
+local ok, err = pcall(workflow.children, "g", { workflow = "leaf", on_failure = "collect_all", grants = "clock",
+  items = { { key = "a", input = "{}" } } })
+workflow.complete(json.encode({ err = err }))
+)lua");
+  auto host = open();
+  REQUIRE(install(host, space.path()).has_value());
+  auto const settle = [&](std::string name) {
+    auto run = rt::start_bundle_run(host, rt::bundle_start{.name_ = name, .principal_ = "local", .request_key_ = name});
+    REQUIRE(run.has_value());
+    auto settled = host.run_until_settled(run->id_, std::chrono::seconds{20});
+    REQUIRE(settled.has_value());
+    REQUIRE(settled->run_.has_value());
+    return *settled->run_;
+  };
+
+  auto old = settle("old");
+  CHECK(old.status_ == st::run_status::completed);
+  CHECK(rows(host, std::format("SELECT count(*) FROM workflow_runs AS r JOIN run_capability_grants AS g ON g.run_id = r.id "
+                               "WHERE r.parent_run_id = '{}'",
+                               old.id_)) == std::vector<std::string>{"2"});
+  for (auto const& [name, message] : {std::pair{"badname", "workflow.child grant 1 must be a capability name"},
+                                      std::pair{"badoption", "workflow.start takes only the option grants"},
+                                      std::pair{"badlist", "workflow.children grants must be an array"}}) {
+    auto caught = settle(name);
+    INFO(name);
+    CHECK(caught.status_ == st::run_status::completed);
+    CHECK(caught.result_json_.value_or("").contains(message));
+  }
+}
+
+TEST_CASE("named grants join a child group's digest only when present (ADR-0030 §2)", "[runtime][grant][children][v11]") {
+  auto       items = std::vector{st::child_item_request{.item_key_      = "a",
+                                                        .workflow_ref_  = "leaf",
+                                                        .definition_id_ = std::nullopt,
+                                                        .input_json_    = "{}",
+                                                        .refusal_json_  = std::nullopt}};
+  auto const plain = st::child_group_digest(items);
+  // The digest ADR-0015 recorded before grants existed: SHA-256 of "a\nleaf\n<sha256 of {}>\n".
+  CHECK(plain == "7a16b67a1038de7513be7644d970afcc4819fbfc80952dda0cc27bb3a07cfc76");
+  items.front().grant_names_ = std::vector<std::string>{"clock"};
+  auto const named           = st::child_group_digest(items);
+  items.front().grant_names_ = std::vector<std::string>{};
+  auto const none            = st::child_group_digest(items);
+  CHECK(named != plain);
+  CHECK(none != plain);
+  CHECK(none != named);
+}
+
 TEST_CASE("a descendant run can drop its lineage's grants but not add or widen one (ADR-0030 §2)", "[runtime][grant][store]") {
   auto host = open();
   auto parent =

@@ -101,11 +101,11 @@ values ('{1}', '{0}', '{1}', 'pending', '{{}}', '{{}}', '{{}}', 0, 1, 1);
 
 TEST_CASE("the engine schema applies once and is recorded in _engine_migrations", "[store][schema]") {
   auto connection = open_memory();
-  CHECK(store::migrate(connection).value() == 11U);
+  CHECK(store::migrate(connection).value() == 12U);
   CHECK(store::migrate(connection).value() == 0U);
   auto* raw = connection.native_handle();
   CHECK(rows(raw, "select version from _engine_migrations order by version") ==
-        std::vector<std::string>{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"});
+        std::vector<std::string>{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"});
   CHECK(rows(raw, "select count(*) from sqlite_master where name = '_sqlx_migrations'") == std::vector<std::string>{"0"});
 
   auto const migrations = store::engine_migrations();
@@ -113,7 +113,7 @@ TEST_CASE("the engine schema applies once and is recorded in _engine_migrations"
   CHECK(migrations->table() == store::migrations_table);
   auto status = migrations->status(connection);
   REQUIRE(status.has_value());
-  REQUIRE(status->size() == 11U);
+  REQUIRE(status->size() == 12U);
   CHECK(status->front().description_ == "engine core");
   CHECK((*status)[1].description_ == "evaluation leases");
   CHECK((*status)[2].description_ == "child workflows");
@@ -124,7 +124,8 @@ TEST_CASE("the engine schema applies once and is recorded in _engine_migrations"
   CHECK((*status)[7].description_ == "capability grants");
   CHECK((*status)[8].description_ == "lua modules");
   CHECK((*status)[9].description_ == "effect log");
-  CHECK(status->back().description_ == "lua activities");
+  CHECK((*status)[10].description_ == "lua activities");
+  CHECK(status->back().description_ == "child grants");
   CHECK(std::ranges::all_of(*status, [](auto const& entry) { return entry.applied_; }));
 }
 
@@ -157,7 +158,11 @@ TEST_CASE("reverting the engine schema removes every engine table", "[store][sch
   auto connection = migrated();
   auto migrations = store::engine_migrations();
   REQUIRE(migrations.has_value());
-  // 0011 first (ADR-0031): the pinned Lua activity code and the park deadlines go.
+  // 0012 first (ADR-0030 §2): child items no longer name their grants.
+  CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{12});
+  CHECK(rows(connection.native_handle(), "select count(*) from pragma_table_info('workflow_child_items') "
+                                         "where name = 'grant_names_json'") == std::vector<std::string>{"0"});
+  // Then 0011 (ADR-0031): the pinned Lua activity code and the park deadlines go.
   CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{11});
   CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where name in ('activity_lua_sources', "
                                          "'activity_lua_modules', 'activity_park_deadlines')") == std::vector<std::string>{"0"});
@@ -322,6 +327,7 @@ insert into consumer_links (run_id) values ('{1}');
 
   auto migrations = store::engine_migrations();
   REQUIRE(migrations.has_value());
+  REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{12});
   REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{11});
   REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{10});
   REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{9});
@@ -331,7 +337,7 @@ insert into consumer_links (run_id) values ('{1}');
   REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{5});
   REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{4});
   REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{3});
-  REQUIRE(store::migrate(connection).value() == 9U);
+  REQUIRE(store::migrate(connection).value() == 10U);
 
   CHECK(rows(raw, "select count(*) from workflow_runs") == std::vector<std::string>{"2"});
   CHECK(rows(raw, std::format("select parent_run_id from workflow_runs where id = '{}'", child_id)) ==
@@ -361,6 +367,7 @@ TEST_CASE("reverting durable timers refuses a run still asleep, and keeps rows a
   auto migrations = store::engine_migrations();
   REQUIRE(migrations.has_value());
 
+  REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{12});
   REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{11});
   REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{10});
   REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{9});
@@ -376,7 +383,7 @@ TEST_CASE("reverting durable timers refuses a run still asleep, and keeps rows a
 
   REQUIRE(run(raw, std::format("update workflow_runs set status = 'runnable' where id = '{}'", run_id)).has_value());
   REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{5});
-  REQUIRE(store::migrate(connection).value() == 7U);
+  REQUIRE(store::migrate(connection).value() == 8U);
   CHECK(rows(raw, "select count(*) from workflow_runs") == std::vector<std::string>{"1"});
   CHECK(rows(raw, "select count(*) from pragma_foreign_key_check") == std::vector<std::string>{"0"});
   CHECK(run(raw, std::format("update workflow_runs set status = 'waiting_timer' where id = '{}'", run_id)).has_value());
@@ -390,6 +397,7 @@ TEST_CASE("reverting signals refuses a run still waiting on one, and keeps rows 
   auto migrations = store::engine_migrations();
   REQUIRE(migrations.has_value());
 
+  REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{12});
   REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{11});
   REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{10});
   REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{9});
@@ -401,7 +409,7 @@ TEST_CASE("reverting signals refuses a run still waiting on one, and keeps rows 
 
   REQUIRE(run(raw, std::format("update workflow_runs set status = 'runnable' where id = '{}'", run_id)).has_value());
   REQUIRE(migrations->revert(connection).value() == std::optional<std::int64_t>{6});
-  REQUIRE(store::migrate(connection).value() == 6U);
+  REQUIRE(store::migrate(connection).value() == 7U);
   CHECK(rows(raw, "select count(*) from workflow_runs") == std::vector<std::string>{"1"});
   CHECK(rows(raw, "select count(*) from pragma_foreign_key_check") == std::vector<std::string>{"0"});
 }

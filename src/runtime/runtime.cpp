@@ -667,6 +667,8 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   auto v9_resolver = v5_resolver;
   // `lua-5.5-v10` (ADR-0029) is v9 plus `require` of the definition's frozen modules, with the same resolver.
   auto v10_resolver = v5_resolver;
+  // `lua-5.5-v11` (ADR-0030 §2) is v10 plus narrowed child grants, with the same resolver.
+  auto v11_resolver = v5_resolver;
   if (auto registered =
           register_lua(lua::host_api::durable_v5, lua::make_evaluator(lua::host_api::durable_v5, std::move(v5_resolver)), false);
       !registered) {
@@ -694,6 +696,11 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   }
   if (auto registered = register_lua(lua::host_api::durable_v10,
                                      lua::make_evaluator(lua::host_api::durable_v10, std::move(v10_resolver)), false);
+      !registered) {
+    return std::unexpected(std::move(registered.error()));
+  }
+  if (auto registered = register_lua(lua::host_api::durable_v11,
+                                     lua::make_evaluator(lua::host_api::durable_v11, std::move(v11_resolver)), false);
       !registered) {
     return std::unexpected(std::move(registered.error()));
   }

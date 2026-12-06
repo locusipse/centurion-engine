@@ -205,6 +205,36 @@ auto refusal(std::string_view code, std::string_view message) -> std::string {
   return std::format(R"json({{"code":{},"message":{},"schema_version":1}})json", json_string(code), json_string(message));
 }
 
+// ADR-0030 §2: the parent's grants of the named capabilities, with the parent's limits; or the first name the parent
+// doesn't hold.
+auto narrow_grants(std::vector<capability_grant> held, std::span<const std::string> names)
+    -> std::expected<std::vector<capability_grant>, std::string> {
+  for (auto const& name : names) {
+    if (!std::ranges::contains(held, name, &capability_grant::capability_))
+      return std::unexpected(name);
+  }
+  std::erase_if(held, [&](const capability_grant& grant) { return !std::ranges::contains(names, grant.capability_); });
+  return held;
+}
+
+auto not_granted(std::string_view name) -> std::string {
+  return refusal("capability_not_granted",
+                 std::format("the child names {}, a capability its parent doesn't hold; a child holds at most its parent's "
+                             "grants",
+                             name));
+}
+
+// The canonical JSON array of grant names.
+auto names_json(std::span<const std::string> names) -> std::string {
+  std::string out = "[";
+  for (auto const& name : names) {
+    if (out.size() > 1U)
+      out += ',';
+    out += json_string(name);
+  }
+  return out + "]";
+}
+
 // An item key: 1 to 128 bytes of letters, digits, `.`, `:`, `_` and `-`.
 auto valid_item_key(std::string_view key) noexcept -> bool {
   return !key.empty() && key.size() <= 128 && std::ranges::all_of(key, [](char byte) {
@@ -224,6 +254,14 @@ auto child_group_digest(std::span<const child_item_request> items) -> std::strin
     material += '\n';
     material += crypto::sha256_hex(item.input_json_);
     material += '\n';
+    // ADR-0030 §2: named grants join the digest only when present, so a group without them keeps its digest.
+    if (item.grant_names_) {
+      auto names = *item.grant_names_;
+      std::ranges::sort(names);
+      material += "grants:";
+      material += names_json(names);
+      material += '\n';
+    }
   }
   return crypto::sha256_hex(material);
 }
@@ -295,8 +333,8 @@ VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7)
     statement   insert;
     if (auto prepared = insert.prepare(connection, R"sql(
 INSERT INTO workflow_child_items (parent_run_id, command_key, item_key, ordinal, workflow_ref, definition_id, input_json,
-  input_sha256, status)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'waiting')
+  input_sha256, status, grant_names_json)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'waiting', ?9)
 )sql");
         !prepared)
       return std::unexpected(std::move(prepared.error()));
@@ -314,6 +352,15 @@ VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'waiting')
     if (auto bound = bind_text(connection, insert.get(), 7, item.input_json_, "bind child item input"); !bound)
       return std::unexpected(std::move(bound.error()));
     if (auto bound = bind_text(connection, insert.get(), 8, input_digest, "bind child item input digest"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    std::optional<std::string> names;
+    if (item.grant_names_) {
+      auto sorted = *item.grant_names_;
+      std::ranges::sort(sorted);
+      sorted.erase(std::ranges::unique(sorted).begin(), sorted.end());
+      names = names_json(sorted);
+    }
+    if (auto bound = bind_optional_text(connection, insert.get(), 9, names, "bind child item grants"); !bound)
       return std::unexpected(std::move(bound.error()));
     if (sqlite3_bind_int64(insert.get(), 4, static_cast<std::int64_t>(ordinal)) != SQLITE_OK ||
         sqlite3_step(insert.get()) != SQLITE_DONE)
@@ -479,6 +526,54 @@ SELECT child_ceiling, children_started FROM run_resource_budgets WHERE run_id = 
     return std::unexpected(sqlite_error(connection, "read child budget"));
   sqlite3_reset(budget.get());
 
+  // ADR-0030 §2: an item that names its grants holds only the parent's grants of those capabilities.
+  std::optional<std::vector<capability_grant>> child_grants;
+  statement                                    named;
+  if (auto prepared = named.prepare(connection, R"sql(
+SELECT names.value FROM workflow_child_items AS item, json_each(item.grant_names_json) AS names
+WHERE item.parent_run_id = ?1 AND item.command_key = ?2 AND item.item_key = ?3
+UNION ALL
+SELECT NULL FROM workflow_child_items
+WHERE parent_run_id = ?1 AND command_key = ?2 AND item_key = ?3 AND grant_names_json IS NOT NULL
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const std::array named_values{parent_run_id, command_key, std::string_view(next->item_key_)};
+  for (int index = 0; auto value : named_values) {
+    if (auto bound = bind_text(connection, named.get(), ++index, value, "bind child grant names"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  }
+  std::optional<std::vector<std::string>> names;
+  while (true) {
+    const auto step = sqlite3_step(named.get());
+    if (step == SQLITE_DONE)
+      break;
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "read child grant names"));
+    if (!names)
+      names.emplace();
+    if (auto name = optional_text(named.get(), 0))
+      names->push_back(std::move(*name));
+  }
+  if (names) {
+    auto held = grants(parent_run_id);
+    if (!held)
+      return std::unexpected(std::move(held.error()));
+    auto narrowed = narrow_grants(std::move(*held), *names);
+    if (!narrowed) {
+      auto json = not_granted(narrowed.error());
+      if (auto refused = refuse_item(connection, parent_run_id, command_key, next->item_key_, json); !refused)
+        return std::unexpected(std::move(refused.error()));
+      if (auto committed = transaction.commit("commit refused child"); !committed)
+        return std::unexpected(std::move(committed.error()));
+      auto reread = read_items(connection, parent_run_id, command_key);
+      if (!reread)
+        return std::unexpected(std::move(reread.error()));
+      return std::optional{(*reread)[next->ordinal_]};
+    }
+    child_grants = std::move(*narrowed);
+  }
+
   auto created = create_run(new_workflow_run{
       .id_                    = std::string(child_run_id),
       .definition_id_         = *next->definition_id_,
@@ -497,6 +592,7 @@ SELECT child_ceiling, children_started FROM run_resource_budgets WHERE run_id = 
                                             R"json("schema_version":1}})json",
                                             json_string(command_key), json_string(next->item_key_), json_string(parent_run_id)),
       .created_at_            = now,
+      .grants_                = std::move(child_grants),
   });
   if (!created)
     return std::unexpected(std::move(created.error()));
@@ -745,7 +841,9 @@ ORDER BY i.ordinal
   }
 }
 
-auto workflow_repository::start_detached(const start_detached_request& request) -> std::expected<workflow_run, error> {
+auto workflow_repository::start_detached(const start_detached_request& original) -> std::expected<workflow_run, error> {
+  // A copy, so a start whose named grants the parent doesn't hold can be recorded as refused (ADR-0030 §2).
+  auto request = original;
   if (!_database->is_open())
     return std::unexpected(error(error_code::closed, "cannot start a detached run in a closed database"));
   if (request.definition_id_.has_value() == request.refusal_json_.has_value() || request.command_key_.empty())
@@ -766,16 +864,30 @@ auto workflow_repository::start_detached(const start_detached_request& request) 
       (**parent).control_intent_)
     return std::unexpected(error(error_code::conflict, "workflow run changed before its detached start was recorded"));
 
+  // ADR-0030: a detached run is a new root, and holds what the run that started it holds, or the part it names. A
+  // name the parent doesn't hold refuses the start.
+  std::vector<capability_grant> held;
+  if (request.definition_id_) {
+    auto inherited = grants(request.run_id_);
+    if (!inherited)
+      return std::unexpected(std::move(inherited.error()));
+    held = std::move(*inherited);
+    if (request.grant_names_) {
+      auto narrowed = narrow_grants(std::move(held), *request.grant_names_);
+      if (narrowed) {
+        held = std::move(*narrowed);
+      } else {
+        request.definition_id_ = std::nullopt;
+        request.refusal_json_  = not_granted(narrowed.error());
+      }
+    }
+  }
   if (request.definition_id_) {
     auto root = run((**parent).root_run_id_);
     if (!root)
       return std::unexpected(std::move(root.error()));
     if (!*root)
       return std::unexpected(error(error_code::sqlite, "the parent's root run cannot be read"));
-    // ADR-0030: a detached run is a new root, and holds what the run that started it holds.
-    auto inherited = grants(request.run_id_);
-    if (!inherited)
-      return std::unexpected(std::move(inherited.error()));
     auto created = create_run(new_workflow_run{
         .id_                    = request.child_run_id_,
         .definition_id_         = *request.definition_id_,
@@ -794,7 +906,7 @@ auto workflow_repository::start_detached(const start_detached_request& request) 
             std::format(R"json({{"schema_version":1,"started_by_command_key":{},"started_by_run_id":{}}})json",
                         json_string(request.command_key_), json_string(request.run_id_)),
         .created_at_ = request.created_at_,
-        .grants_     = std::move(*inherited),
+        .grants_     = std::move(held),
     });
     if (!created)
       return std::unexpected(std::move(created.error()));
