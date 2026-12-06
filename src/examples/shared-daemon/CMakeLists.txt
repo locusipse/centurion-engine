@@ -8,7 +8,11 @@ centurion_engine_add_example(shared-daemon
     centurion_engine::crypto
     centurion_engine::extension
     centurion_engine::runtime
-    centurion_engine::store)
+    centurion_engine::store
+    centurion_engine::transport
+  TEST_DEPS
+    centurion_engine::client
+    centurion_engine::wire)
 
 # The tests' callers are the engine's own binary.
 target_compile_definitions(example_shared_daemon_tests PRIVATE CENTURION_WORKFLOW="$<TARGET_FILE:centurion_workflow>")

@@ -17,7 +17,7 @@ other code.
 | [human-approval](human-approval/README.md) | A run that asks a person and waits, answered from another runtime on the same database (S9) |
 | [run-control](run-control/README.md) | Pausing, resuming and cancelling a run from another caller (S18) |
 | [capacity-lanes](capacity-lanes/README.md) | Concurrency limits per activity type and per process, shared by every run (S14) |
-| [shared-daemon](shared-daemon/README.md) | One daemon process serving a consumer's activities, and callers in other processes using `centurion-workflow` as different principals (H3) |
+| [shared-daemon](shared-daemon/README.md) | One daemon process serving a consumer's activities, and callers in other processes using `centurion-workflow` as different principals and following their runs over the daemon's socket (H3) |
 | [fan-out](fan-out/README.md) | A parent waiting on owned child runs with a concurrency bound, reading their results, then starting a detached run (S6, S7) |
 | [retry-backoff](retry-backoff/README.md) | Per-call retries with backoff, a code that is never retried, and a deadline, on `lua-5.5-v7` (S15) |
 | [paced-steps](paced-steps/README.md) | Steps a durable sleep apart, and a publication time computed from the recorded start, on `lua-5.5-v8` (S10) |

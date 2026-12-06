@@ -90,7 +90,11 @@ anyone else is refused, and runs started while the daemon is down run when
 it comes back.
 
 So a shared database already gives H3 for callers that can open it. What a
-real daemon still needs, in Centurion's terms:
+real daemon still needs, in Centurion's terms, is what
+[ADR-0014](adr/0014-shared-engine-daemon.md) builds. As of 2026-12-05 the
+daemon lock, the socket, principals and following (push) are built, and the
+shared-daemon example follows runs over the socket. Mutations over the
+socket are next. The needs were:
 
 - a **transport** for callers that shouldn't open the database (other
   languages, other users, other machines): start, get, list, follow
