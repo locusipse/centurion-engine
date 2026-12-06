@@ -41,6 +41,8 @@
 
 # Build directories
 build/
+# SwiftPM's build directory (src/examples/swift-caller)
+.build/
 Build/
 build-*/
 
