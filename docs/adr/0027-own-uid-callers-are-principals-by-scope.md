@@ -47,10 +47,11 @@ The daemon sends that principal in `welcome`, as before.
   user can never act as one of the daemon user's principals. A plain name
   never contains `:` (the scope's alphabet excludes it), so the two forms
   can't collide.
-- **Client mode passes `--principal` as the scope.** A `--principal` the
-  scope alphabet can't carry (an upper-case letter, a space, a colon) is
-  refused in client mode with a message naming the rule; `--local` still
-  serves it in-process.
+- **Client mode passes `--principal` as the scope.** While a daemon serves
+  the database, a start with a `--principal` the scope alphabet can't carry
+  (an upper-case letter, a space, a colon) is refused with a message naming
+  the rule. Such a principal still works in-process when no daemon serves
+  the file, and for reads, which keep reading the file directly.
 
 ## Consequences
 
