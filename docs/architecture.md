@@ -1,7 +1,7 @@
 # Architecture
 
 How the engine's code is laid out and which way its dependencies point. The
-general rules are the [conventions](conventions/organization.md); this page
+general rules are the [conventions](https://github.com/locusipse/project-standards/blob/main/cpp/docs/organization.md); this page
 applies them to the engine. What the engine does at runtime (replay, the Lua
 host, activities) is in the [host surfaces](cli.md#host-surfaces), the
 [data model](data-model.md) and the [ADRs](adr/README.md).

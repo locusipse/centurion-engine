@@ -1,5 +1,5 @@
 # Configure-time enforcement of the production dependency graph
-# (docs/conventions/organization.md#dependency-direction):
+# (project-standards cpp/docs/organization.md#dependency-direction):
 #
 #   cmd / service / tool  ->  domain  ->  lib  ->  third-party
 #

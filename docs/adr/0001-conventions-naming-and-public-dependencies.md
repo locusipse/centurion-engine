@@ -26,7 +26,8 @@ decides how every later phase lays out code:
 ## Decision
 
 1. **The engine follows `conventions-cpp`**, imported into
-   [docs/conventions/](../conventions/README.md) at `a5e4c1d`, the same
+   [docs/conventions/](https://github.com/locusipse/project-standards/tree/main/cpp) at `a5e4c1d` (moved to project-standards'
+   `cpp/` on 2026-12-06), the same
    import Tessera uses. C++26, named modules with `import std`, the layout and
    target helpers described in [architecture](../architecture.md), colocated
    `*.t.cpp` tests, and the `make test-all` gate. Engine-specific rules carry
