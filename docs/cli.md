@@ -30,7 +30,7 @@ drives `centurion.engine.runtime`
 | `script check <file> [--input JSON] [--engine-version V]` | evaluate the script once against an empty history and store nothing: what a new run's first step would decide, including syntax and runtime errors |
 | `script run <file> [--input JSON] [--engine-version V] [--wait] [--timeout S]` | install the script as a `generated` definition named `script:<stem>` and start a run of it, owned by the principal |
 | `run start <name[@ver]> [--input JSON] [--key K] [--wait] [--timeout S]` | start a bundle run: the published version, or the version named |
-| `run list [--all]` | runs that aren't finished, or every run, newest first |
+| `run list [--all]` | the runs the principal owns that aren't finished, or all the runs it owns, newest first; other principals' runs never appear ([ADR-0014](adr/0014-shared-engine-daemon.md#principals-and-isolation)). An operator who wants every run reads the file with `run export` or SQL |
 | `run show <id>` | one run: status, result, error, and its pending activities, marked by whether this binary serves them |
 | `run history <id>` | the run's event history |
 | `run pause` / `run resume` / `run cancel <id> [--lineage REF] [--key K]` | durable run control, authorized against the run's owners |

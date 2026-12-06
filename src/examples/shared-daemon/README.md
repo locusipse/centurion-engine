@@ -55,5 +55,4 @@ can't are what the transport in
 - a run started while the daemon is down stays `pending`, and runs when the
   daemon comes back.
 
-`run list` doesn't yet hide other principals' runs; the use-case document
-records that.
+`run list` shows each principal only the runs it owns.

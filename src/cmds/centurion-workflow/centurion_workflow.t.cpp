@@ -276,3 +276,38 @@ TEST_CASE("interaction list and answer release a run waiting on an approval (S9)
   CHECK(history.out_.find(R"("response":"approve")") != std::string::npos);
   CHECK(invoke(space, {"interaction", "list", "--status", "done"}).code_ == static_cast<int>(cmdlib::exit_code::usage));
 }
+
+TEST_CASE("run list shows only the runs the principal owns (ADR-0014)", "[cli][e2e][principal]") {
+  workspace space;
+  space.write("done.lua", "return workflow.complete(workflow.input())\n");
+  space.write(
+      "ask.lua",
+      R"lua(return workflow.complete(workflow.interact("approve", [[{"version":1,"prompt":"Go?","type":"approval"}]])))lua");
+  auto const waiting = static_cast<int>(cmdlib::exit_code::run_waiting);
+  REQUIRE(invoke(space, {"--principal", "alice", "script", "run", space.path("done.lua"), "--wait", "--timeout", "20"}).code_ ==
+          0);
+  REQUIRE(invoke(space, {"--principal", "alice", "script", "run", space.path("ask.lua"), "--wait", "--timeout", "20"}).code_ ==
+          waiting);
+  REQUIRE(invoke(space, {"--principal", "bob", "script", "run", space.path("ask.lua"), "--wait", "--timeout", "20"}).code_ ==
+          waiting);
+
+  // Counts the runs a `run list --json` prints: one `definition_id` per run.
+  auto const runs = [&](std::string const& principal, bool all) {
+    auto words = std::vector<std::string>{"--principal", principal, "run", "list", "--json"};
+    if (all) {
+      words.emplace_back("--all");
+    }
+    auto const listed = invoke(space, words);
+    REQUIRE(listed.code_ == 0);
+    auto count = 0;
+    for (auto at = listed.out_.find("\"definition_id\""); at != std::string::npos;
+         at      = listed.out_.find("\"definition_id\"", at + 1)) {
+      ++count;
+    }
+    return count;
+  };
+  CHECK(runs("alice", true) == 2);
+  CHECK(runs("alice", false) == 1);
+  CHECK(runs("bob", true) == 1);
+  CHECK(runs("carol", true) == 0);
+}
