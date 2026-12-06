@@ -1,6 +1,6 @@
 /// @file
 /// @brief Helpers every command family uses: rendering runs and events,
-/// reporting failures, reading files, and driving a run to settlement.
+/// reporting failures, reading files, driving a run to settlement, and starting one through a daemon.
 export module centurion.engine.commands.handlers.shared;
 
 import std;
@@ -91,6 +91,30 @@ export auto parse_selector(std::string_view selector)
 /// @return The run's exit code, or a failure.
 export auto drive(runtime::runtime& host, context& invocation, std::string_view run_id, std::chrono::milliseconds timeout)
     -> exit_code;
+
+/// Returns whether a daemon serves the invocation's database (ADR-0014): its lock is held.
+/// @param invocation The context.
+/// @return The daemon's pid (0 when its lock file names none), or none when no daemon serves the file.
+export [[nodiscard]] auto daemon_pid(context const& invocation) -> std::optional<int>;
+
+/// Starts a run through the daemon that serves the invocation's database (client mode, ADR-0014), as the principal
+/// `--principal` names (ADR-0027). Without @p wait it prints the run as started. With it, it follows the run over the
+/// socket until it settles, then prints it and exits as `drive` does; a run waiting on an activity the daemon doesn't
+/// serve exits `run_waiting` at once, naming the type, as `drive` does in-process.
+/// @param invocation The context.
+/// @param op The start operation: `run.start_bundle` or `run.start_script`.
+/// @param args_json The operation's args, with its `request_key`.
+/// @param wait Whether to follow the run until it settles.
+/// @param timeout How long to follow.
+/// @return The exit code.
+export auto start_through_daemon(context& invocation, std::string_view op, std::string const& args_json, bool wait,
+                                 std::chrono::milliseconds timeout) -> exit_code;
+
+/// Checks a start's `--local` against the daemon: refused while one serves the database.
+/// @param invocation The context.
+/// @param local Whether `--local` was given.
+/// @return The refusal's exit code, or none when the start may go ahead (in-process when no daemon serves the file).
+export auto refuse_local(context& invocation, bool local) -> std::optional<exit_code>;
 
 /// Reads `--timeout` (seconds, default 600).
 /// @param args The arguments.

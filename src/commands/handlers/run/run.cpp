@@ -20,6 +20,26 @@ auto run_start(cli::arguments const& args, context& invocation) -> exit_code {
     invocation.err_ << "error: " << selector.error() << '\n';
     return exit_code::usage;
   }
+  if (auto refused = refuse_local(invocation, args.flag("local"))) {
+    return *refused;
+  }
+  if (!args.flag("local") && daemon_pid(invocation)) {
+    // Client mode (ADR-0014): the daemon starts the run, and evaluates it.
+    auto input = json::document::parse(args.value("input").value_or("{}"));
+    if (!input) {
+      invocation.err_ << "error: --input is not JSON\n";
+      return exit_code::usage;
+    }
+    auto request = json::writer{};
+    request.begin_object().key("bundle").value(selector->first);
+    if (selector->second) {
+      request.key("version").value(*selector->second);
+    }
+    request.key("input").value(input->root()).key("request_key").value(args.value("key").value_or(crypto::random_hex_token()));
+    request.end_object();
+    return start_through_daemon(invocation, "run.start_bundle", request.finish().value_or("{}"), args.flag("wait"),
+                                wait_timeout(args));
+  }
   auto host = open_runtime(invocation);
   if (!host) {
     return fail(invocation, host.error());
@@ -350,8 +370,13 @@ auto add_run_commands(cli::application& application, runtime::runtime_options co
        .positionals_ = {{.name_ = "bundle", .help_ = "name (published version) or name@version"}},
        .options_     = {{.name_ = "input", .help_ = "input JSON", .default_ = "{}"},
                         key,
-                        {.name_ = "wait", .help_ = "run the workflow in this process until it settles", .flag_ = true},
-                        {.name_ = "timeout", .help_ = "seconds to wait with --wait", .default_ = "600"}},
+                        {.name_ = "wait",
+                         .help_ = "wait until the run settles (through the daemon when one serves the database)",
+                         .flag_ = true},
+                        {.name_ = "timeout", .help_ = "seconds to wait with --wait", .default_ = "600"},
+                        {.name_ = "local",
+                         .help_ = "start and evaluate in this process; refused while a daemon serves the database",
+                         .flag_ = true}},
        .handler_     = bind(base, run_start)},
       {.path_    = {"run", "list"},
        .help_    = "list runs that are not finished (or every run, newest first)",

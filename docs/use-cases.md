@@ -93,9 +93,10 @@ So a shared database already gives H3 for callers that can open it. What a
 real daemon still needs, in Centurion's terms, is what
 [ADR-0014](adr/0014-shared-engine-daemon.md) builds. As of 2026-12-05 the
 daemon lock, the socket, principals, following (push) and the mutations
-(starts, control, answers) are built, and the shared-daemon example follows
-runs over the socket. `centurion-workflow` client mode is next. The needs
-were:
+(starts, control, answers) are built, `centurion-workflow` starts runs
+through a daemon when one serves the file (client mode), and the
+shared-daemon example starts and follows runs over the socket. Remote
+activity workers (phase 3) are next. The needs were:
 
 - a **transport** for callers that shouldn't open the database (other
   languages, other users, other machines): start, get, list, follow

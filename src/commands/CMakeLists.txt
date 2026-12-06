@@ -18,6 +18,7 @@ centurion_engine_add_module(commands
     commands.cpp
     context.cpp
     handlers/shared/shared.cpp
+    handlers/shared/daemon.cpp
     handlers/db/db.cpp
     handlers/bundle/bundle.cpp
     handlers/script/script.cpp
@@ -31,6 +32,8 @@ centurion_engine_add_module(commands
     centurion_engine::store
     centurion_engine::workflow
   PRIVATE_DEPS
+    centurion_engine::client
     centurion_engine::transport
+    centurion_engine::wire
     centurion_engine::crypto
     centurion_engine::json)

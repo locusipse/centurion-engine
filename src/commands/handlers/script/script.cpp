@@ -5,6 +5,7 @@ module centurion.engine.commands.handlers.script;
 import std;
 import centurion.engine.commands.context;
 import centurion.engine.commands.handlers.shared;
+import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.workflow;
 
@@ -62,6 +63,26 @@ auto script_run(cli::arguments const& args, context& invocation) -> exit_code {
   if (!source) {
     return fail(invocation, source.error());
   }
+  if (auto refused = refuse_local(invocation, args.flag("local"))) {
+    return *refused;
+  }
+  if (!args.flag("local") && daemon_pid(invocation)) {
+    // Client mode (ADR-0014): the daemon starts the run, and evaluates it.
+    auto input = json::document::parse(args.value("input").value_or("{}"));
+    if (!input) {
+      invocation.err_ << "error: --input is not JSON\n";
+      return exit_code::usage;
+    }
+    auto request = json::writer{};
+    request.begin_object().key("name").value(path.stem().string()).key("source").value(std::string_view{*source});
+    if (auto const version = args.value("engine-version")) {
+      request.key("engine_version").value(*version);
+    }
+    request.key("input").value(input->root()).key("request_key").value(crypto::random_hex_token());
+    request.end_object();
+    return start_through_daemon(invocation, "run.start_script", request.finish().value_or("{}"), args.flag("wait"),
+                                wait_timeout(args));
+  }
   auto host = open_runtime(invocation);
   if (!host) {
     return fail(invocation, host.error());
@@ -102,8 +123,13 @@ auto add_script_commands(cli::application& application, runtime::runtime_options
        .positionals_ = {file},
        .options_     = {input,
                         version,
-                        {.name_ = "wait", .help_ = "run the workflow in this process until it settles", .flag_ = true},
-                        {.name_ = "timeout", .help_ = "seconds to wait with --wait", .default_ = "600"}},
+                        {.name_ = "wait",
+                         .help_ = "wait until the run settles (through the daemon when one serves the database)",
+                         .flag_ = true},
+                        {.name_ = "timeout", .help_ = "seconds to wait with --wait", .default_ = "600"},
+                        {.name_ = "local",
+                         .help_ = "start and evaluate in this process; refused while a daemon serves the database",
+                         .flag_ = true}},
        .handler_     = bind(base, script_run)},
   };
   for (auto& added : commands) {
