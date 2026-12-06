@@ -18,7 +18,7 @@ namespace {
 
 constexpr auto call_columns = std::string_view{
     "id, run_id, activity_id, attempt_id, position, capability, capability_version, implementation, rule, input_digest, "
-    "input_json, output_json, capture, state, reuses, started_at, finished_at, failure_json"};
+    "input_json, output_json, capture, state, reuses, started_at, finished_at, failure_json, output_is_value"};
 
 auto parse_rule(std::string_view text) -> std::optional<call_rule> {
   if (text == "run_again")
@@ -81,6 +81,7 @@ auto read_call_row(sqlite3_stmt* row) -> std::expected<capability_call, error> {
       .started_at_   = from_milliseconds(sqlite3_column_int64(row, 15)),
       .finished_at_  = column_timestamp(row, 16),
       .failure_json_ = optional_text(row, 17),
+      .output_is_value_ = sqlite3_column_int(row, 18) != 0,
   };
 }
 
@@ -418,7 +419,7 @@ auto effect_repository::start(capability_call_start const& request) -> std::expe
   return std::move(**row);
 }
 
-auto effect_repository::finish(std::int64_t id, std::string_view output_json, timestamp finished_at)
+auto effect_repository::finish(std::int64_t id, std::string_view output_json, timestamp finished_at, bool output_is_value)
     -> std::expected<capability_call, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot record a capability call in a closed database"));
@@ -450,7 +451,7 @@ auto effect_repository::finish(std::int64_t id, std::string_view output_json, ti
   statement update;
   if (auto prepared = update.prepare(connection, R"sql(
 UPDATE capability_calls
-SET state = 'finished', finished_at = ?2, output_json = ?3,
+SET state = 'finished', finished_at = ?2, output_json = ?3, output_is_value = ?4 AND ?5,
     capture = CASE WHEN ?4 THEN capture WHEN capture = 'full' THEN 'ceiling' ELSE capture END,
     input_json = CASE WHEN ?4 THEN input_json ELSE NULL END
 WHERE id = ?1 AND state = 'started'
@@ -464,7 +465,7 @@ WHERE id = ?1 AND state = 'started'
           SQLITE_OK ||
       (keep ? sqlite3_bind_text(value, 3, output_json.data(), static_cast<int>(output_json.size()), SQLITE_TRANSIENT)
             : sqlite3_bind_null(value, 3)) != SQLITE_OK ||
-      sqlite3_bind_int(value, 4, keep ? 1 : 0) != SQLITE_OK) {
+      sqlite3_bind_int(value, 4, keep ? 1 : 0) != SQLITE_OK || sqlite3_bind_int(value, 5, output_is_value ? 1 : 0) != SQLITE_OK) {
     return std::unexpected(sqlite_error(connection, "bind capability call finish"));
   }
   if (sqlite3_step(value) != SQLITE_DONE) {

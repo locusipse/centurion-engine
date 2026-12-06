@@ -2362,6 +2362,7 @@ export struct capability_call {
   timestamp                   started_at_;           /**< When it started. */
   std::optional<timestamp>    finished_at_;          /**< When it finished or failed. */
   std::optional<std::string>  failure_json_;         /**< For `failed`, the failure value. */
+  bool output_is_value_{}; /**< The recorded output is the value the activity got, nothing redacted: a retry may reuse it. */
 };
 
 /**
@@ -2389,9 +2390,12 @@ public:
    * @param output_json The capability's record form of the value. Kept when the row kept its input and it fits under
    * the ceiling; otherwise both payloads go and the row says `ceiling`.
    * @param finished_at When it returned.
+   * @param output_is_value Whether @p output_json is the value itself, with nothing redacted, so a retry may reuse it
+   * (ADR-0031). Recorded only when the output is kept.
    * @return The settled row, or a store error (`invalid_state` when the row isn't `started`).
    */
-  auto finish(std::int64_t id, std::string_view output_json, timestamp finished_at) -> std::expected<capability_call, error>;
+  auto finish(std::int64_t id, std::string_view output_json, timestamp finished_at, bool output_is_value = false)
+      -> std::expected<capability_call, error>;
 
   /**
    * @brief Record that a started call failed.

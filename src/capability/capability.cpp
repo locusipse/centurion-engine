@@ -170,10 +170,13 @@ auto attempt_calls::call(std::string name, json::value input) -> async::task<cal
                                                input, limits->root());
   if (outcome) {
     auto       recorded = json::minify(outcome->recorded_.root()).value_or("null");
+    auto const value    = json::minify(outcome->value_.root());
+    auto const is_value = value && *value == recorded;
     auto const id       = started->id_;
     auto const at       = _clock();
     // If the end can't be written, the call still happened; a retry sees it as unfinished (ADR-0031 §3).
-    (void)co_await on_store(_scope.store_executor_, [this, id, &recorded, at] { return _effects->finish(id, recorded, at); });
+    (void)co_await on_store(_scope.store_executor_,
+                            [this, id, &recorded, at, is_value] { return _effects->finish(id, recorded, at, is_value); });
   } else {
     auto       failure = failure_json(outcome.error());
     auto const id      = started->id_;

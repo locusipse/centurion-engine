@@ -10,6 +10,8 @@
 -- A row's payloads are the capability's record form. They are absent when the
 -- run captures metadata only, when recording them would pass the run's effect
 -- log ceiling (`ceiling`), or once retention has dropped them (`pruned`).
+-- `output_is_value` says the recorded output is the value the activity got,
+-- with nothing redacted, so a retry may memoize from it (ADR-0031).
 -- Nothing else about a row ever changes, and no row is deleted.
 CREATE TABLE run_effect_settings (
   run_id text primary key not null references workflow_runs (id) on delete restrict,
@@ -56,6 +58,7 @@ CREATE TABLE capability_calls (
   input_digest text not null check (length(input_digest) = 64 and input_digest not glob '*[^0-9a-f]*'),
   input_json text check (input_json is null or json_valid(input_json)),
   output_json text check (output_json is null or json_valid(output_json)),
+  output_is_value integer not null default 0 check (output_is_value in (0, 1)),
   capture text not null check (capture in ('full', 'metadata', 'ceiling', 'pruned')),
   state text not null check (state in ('started', 'finished', 'failed', 'memoized')),
   reuses integer references capability_calls (id) on delete restrict,
@@ -68,6 +71,7 @@ CREATE TABLE capability_calls (
   check (finished_at is null or finished_at >= started_at),
   check (capture = 'full' or (input_json is null and output_json is null)),
   check (output_json is null or state = 'finished'),
+  check (output_is_value = 0 or state = 'finished'),
   unique (attempt_id, position)
 );
 
@@ -96,7 +100,7 @@ WHEN NOT (
       AND (NEW.capture = OLD.capture OR NEW.capture = 'ceiling')
       AND (NEW.input_json IS OLD.input_json OR NEW.input_json IS NULL))
     OR (OLD.state <> 'started' AND NEW.state = OLD.state AND NEW.capture = 'pruned'
-      AND NEW.input_json IS NULL AND NEW.output_json IS NULL
+      AND NEW.input_json IS NULL AND NEW.output_json IS NULL AND NEW.output_is_value = OLD.output_is_value
       AND NEW.finished_at IS OLD.finished_at AND NEW.failure_json IS OLD.failure_json)
   )
 )

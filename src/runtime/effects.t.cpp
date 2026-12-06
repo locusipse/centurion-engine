@@ -212,6 +212,7 @@ TEST_CASE("every capability call is recorded around the call, in order, in its r
   CHECK(calls[0].input_digest_ == centurion::engine::crypto::sha256_hex(R"({"key":"a"})"));
   // The record form, never the value the activity saw.
   CHECK(calls[0].output_json_ == std::optional<std::string>{R"({"value":"[redacted]"})"});
+  CHECK_FALSE(calls[0].output_is_value_); // so a retry can't memoize from it
   CHECK(calls[0].finished_at_.has_value());
 
   CHECK(calls[1].position_ == 1U);
@@ -222,6 +223,7 @@ TEST_CASE("every capability call is recorded around the call, in order, in its r
   CHECK(calls[2].capability_ == "clock");
   CHECK(calls[2].rule_ == st::call_rule::run_again);
   CHECK(calls[2].position_ == 2U);
+  CHECK(calls[2].output_is_value_); // the clock records its value as it is
   CHECK(calls[2].activity_id_ == calls[0].activity_id_);
   CHECK(calls[2].attempt_id_ == calls[0].attempt_id_);
 
