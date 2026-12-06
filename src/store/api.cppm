@@ -335,6 +335,9 @@ export struct child_item_request {
   std::optional<std::string> definition_id_; /**< What it resolved to when first recorded; empty when refused. */
   std::string                input_json_;    /**< The child's input. */
   std::optional<std::string> refusal_json_;  /**< Why it can't start, when resolution refused it. */
+  /** The capabilities the child may hold, by name, sorted and without repeats; none to hold all of its parent's
+   *  grants (ADR-0030 §2, `lua-5.5-v11`). Resolved against the parent's grants when the child starts. */
+  std::optional<std::vector<std::string>> grant_names_{};
 };
 
 /** @brief Request to make a running run wait on a group of owned children (ADR-0015). */
@@ -479,6 +482,9 @@ export struct start_detached_request {
   std::string                child_event_id_;      /**< The new run's `workflow.started` event identifier. */
   std::string                event_id_;            /**< The parent's `child.started` event identifier. */
   timestamp                  created_at_{};        /**< The start time. */
+  /** The capabilities the new run may hold, by name; none to hold all of the parent's grants (ADR-0030 §2,
+   *  `lua-5.5-v11`). A name the parent doesn't hold refuses the start with `capability_not_granted`. */
+  std::optional<std::vector<std::string>> grant_names_{};
 };
 
 /** @brief An owned child the engine must cancel: left live by a `fail_fast` group or a closing parent (ADR-0015). */

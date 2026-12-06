@@ -157,6 +157,14 @@ receive. A send to an ended run is refused.
 ([ADR-0029](adr/0029-lua-modules-frozen-with-the-run.md)), and is always
 served; see [Lua modules](#lua-modules).
 
+`lua-5.5-v11` is v10 plus narrowed child grants
+([ADR-0030 §2](adr/0030-capabilities-and-grants-on-the-run.md)), and is always
+served: `workflow.children` takes `grants` on its spec and its items, and
+`workflow.child` and `workflow.start` take `{grants = {...}}` as a fourth
+argument; see [capabilities and grants](#capabilities-and-grants). The names
+are part of a group's digest, so changing them under a recorded group is
+nondeterminism; a group that names none keeps the digest it had on v10.
+
 The engine's own binary registers no activities, so its runs can complete,
 interact, hold and release. A run that schedules an activity waits in
 `waiting_activity` until a process that serves that activity's type and
@@ -219,7 +227,15 @@ capability enforces, as `[{"capability": "kv.lookup", "limits": {"keys":
 - a script run holds what `--grants` (or `run.start_script`'s `grants`)
   gives it, and a bundle run what the bundle's manifest declares;
 - a child run and a run started with `workflow.start` hold what their parent
-  holds. A child may drop grants but never add one or change its limits;
+  holds. A child may drop grants but never add one or change its limits. On
+  `lua-5.5-v11` the workflow names what it keeps: `grants = {...}`, a list of
+  capability names, on `workflow.children`'s spec (the default for its items)
+  and on each item, and in a fourth argument to `workflow.child` and
+  `workflow.start`. The child then holds only its parent's grants of those
+  capabilities, with the parent's limits; an empty list drops them all. A name
+  the parent doesn't hold refuses that child, or that start, with
+  `capability_not_granted`. Without `grants`, and on older surfaces, a child
+  holds everything its parent holds;
 - the host's `runtime_options::grant_policy_` sees the principal and the
   requested grants of every root start, and may refuse them. The start then
   fails with `grant_refused` and the policy's reason. The engine has no

@@ -92,6 +92,15 @@ export enum class host_api {
    * file access and no `package` table.
    */
   durable_v10,
+  /**
+   * @brief V10 plus narrowed child grants, for `lua-5.5-v11` (ADR-0030 §2).
+   *
+   * `workflow.children` takes `grants`, a list of capability names, on the spec and on each item;
+   * `workflow.child` and `workflow.start` take it in a fourth argument, `{grants = {...}}`. A child or a started run
+   * then holds only its parent's grants of those capabilities, with the parent's limits; without `grants` it holds
+   * them all, as before. A name the parent doesn't hold refuses the child with `capability_not_granted`.
+   */
+  durable_v11,
 };
 
 /**

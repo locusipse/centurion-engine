@@ -73,7 +73,8 @@ auto item_requests(const child_group_command& command) -> std::vector<store::chi
                                               .workflow_ref_  = item.workflow_ref_,
                                               .definition_id_ = std::nullopt,
                                               .input_json_    = item.input_json_,
-                                              .refusal_json_  = std::nullopt});
+                                              .refusal_json_  = std::nullopt,
+                                              .grant_names_   = item.grant_names_});
   }
   return items;
 }
@@ -1087,6 +1088,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
         .child_event_id_    = _identifiers(),
         .event_id_          = _identifiers(),
         .created_at_        = _clock(),
+        .grant_names_       = command.grant_names_,
     });
     if (!started) {
       if (expected_control_race(started.error()))
