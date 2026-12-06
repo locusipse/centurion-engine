@@ -44,6 +44,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0022](0022-signals.md) | Signals | Accepted |
 | [0023](0023-deduplicated-starts-and-exclusive-keys.md) | Deduplicated starts and exclusive keys | Accepted |
 | [0024](0024-proven-overruns-settle-in-full.md) | A proven outcome settles its actual size, marked as an overrun | Accepted |
+| [0025](0025-consumer-binaries-share-the-engine-commands.md) | Consumer binaries share the engine's commands | Proposed |
 
 The first consumer was called herdr-prompter until 2026-12-01 and is now
 [impulsor](https://github.com/locumipsum/impulsor) (binary
