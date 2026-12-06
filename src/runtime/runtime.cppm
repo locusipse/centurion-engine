@@ -19,6 +19,7 @@ import centurion.engine.notify;
 import centurion.engine.store;
 import centurion.engine.workflow;
 import centurion.engine.activity;
+import centurion.engine.async;
 import centurion.engine.scheduler;
 
 namespace centurion::engine::runtime {
@@ -337,6 +338,11 @@ public:
   /// Returns the effect log (ADR-0032).
   /// @return The repository; valid for the runtime's lifetime.
   [[nodiscard]] auto effects() noexcept -> store::effect_repository&;
+  /// Returns the executor the store is used from now: the scheduler's thread while it runs, else the executor
+  /// `drain` runs on the calling thread; none before either. Work that writes the store from another thread posts
+  /// there, so it never interleaves with the scheduler's transactions.
+  /// @return The executor, or null.
+  [[nodiscard]] auto store_executor() noexcept -> async::executor*;
   /// Prepares a claimed attempt's capability calls, each recorded in the effect log: what a native handler uses to
   /// call capabilities (ADR-0030, ADR-0032).
   /// @param claim The attempt, as the handler received it.

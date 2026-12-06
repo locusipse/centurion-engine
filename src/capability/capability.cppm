@@ -122,6 +122,10 @@ export struct attempt_scope {
   std::vector<store::capability_grant>                 grants_;       ///< The run's grants.
   std::stop_token                                      cancellation_; ///< Set when the attempt should stop.
   std::optional<std::chrono::steady_clock::time_point> deadline_{};   ///< When the attempt must be done, if bounded.
+  /// The executor the store is used from. The effect log's reads and writes hop onto it, so they never interleave with
+  /// the scheduler's transactions on the shared connection; the capability itself runs back on the caller's executor.
+  /// Null uses the store from the calling thread, for hosts that use it from one thread only.
+  async::executor* store_executor_{};
 };
 
 /// One attempt's capability calls, each recorded in the effect log around the call (ADR-0032 §1). Calls are numbered

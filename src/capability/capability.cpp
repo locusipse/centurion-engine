@@ -73,6 +73,21 @@ auto call(registry const& capabilities, std::span<const store::capability_grant>
   co_return co_await implementation->call(std::move(context), input, limits->root());
 }
 
+namespace {
+
+// Runs @p work against the store on @p store, or here when it is null, and comes back to the caller's executor.
+template <typename Work> auto on_store(async::executor* store, Work work) -> async::task<std::invoke_result_t<Work&>> {
+  if (store == nullptr) {
+    co_return work();
+  }
+  co_await async::resume_on(*store);
+  auto result = work();
+  co_await async::reschedule();
+  co_return result;
+}
+
+} // namespace
+
 auto failure_json(capability_failure const& failure) -> std::string {
   auto out = json::writer{};
   out.begin_object()
@@ -124,7 +139,7 @@ auto attempt_calls::call(std::string name, json::value input) -> async::task<cal
   }
   auto const& descriptor = implementation->descriptor();
   auto const  position   = _next_position;
-  auto        started    = _effects->start(store::capability_call_start{
+  auto const  request    = store::capability_call_start{
       .run_id_             = _scope.run_id_,
       .activity_id_        = _scope.activity_id_,
       .attempt_id_         = _scope.attempt_id_,
@@ -136,7 +151,8 @@ auto attempt_calls::call(std::string name, json::value input) -> async::task<cal
       .input_json_         = *input_json,
       .input_digest_       = crypto::sha256_hex(*input_json),
       .started_at_         = _clock(),
-  });
+  };
+  auto started = co_await on_store(_scope.store_executor_, [this, &request] { return _effects->start(request); });
   if (!started) {
     co_return std::unexpected(
         capability_failure{.code_      = "effect_log_unavailable",
@@ -153,14 +169,16 @@ auto attempt_calls::call(std::string name, json::value input) -> async::task<cal
                                                                   .deadline_     = _scope.deadline_},
                                                input, limits->root());
   if (outcome) {
-    auto recorded = json::minify(outcome->recorded_.root());
-    auto settled  = _effects->finish(started->id_, recorded ? std::string_view{*recorded} : std::string_view{"null"}, _clock());
-    if (!settled) {
-      // The call happened; only its record is missing its end. A retry sees it as unfinished (ADR-0031 §3).
-      co_return outcome;
-    }
+    auto       recorded = json::minify(outcome->recorded_.root()).value_or("null");
+    auto const id       = started->id_;
+    auto const at       = _clock();
+    // If the end can't be written, the call still happened; a retry sees it as unfinished (ADR-0031 §3).
+    (void)co_await on_store(_scope.store_executor_, [this, id, &recorded, at] { return _effects->finish(id, recorded, at); });
   } else {
-    (void)_effects->fail(started->id_, failure_json(outcome.error()), _clock());
+    auto       failure = failure_json(outcome.error());
+    auto const id      = started->id_;
+    auto const at      = _clock();
+    (void)co_await on_store(_scope.store_executor_, [this, id, &failure, at] { return _effects->fail(id, failure, at); });
   }
   co_return outcome;
 }

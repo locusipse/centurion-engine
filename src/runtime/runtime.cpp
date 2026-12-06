@@ -848,6 +848,14 @@ auto runtime::bundles() noexcept -> store::bundle_repository& {
   return *_state->bundles;
 }
 
+auto runtime::store_executor() noexcept -> async::executor* {
+  // The scheduler's thread while it runs, else the drain's executor, which the draining thread runs.
+  if (_state->executor) {
+    return _state->executor.get();
+  }
+  return _state->manual.get();
+}
+
 auto runtime::effects() noexcept -> store::effect_repository& {
   return *_state->effects;
 }
@@ -860,12 +868,13 @@ auto runtime::attempt_calls_for(store::activity_claim const& claim, std::stop_to
   }
   return capability::attempt_calls(
       _state->capabilities, *_state->effects,
-      capability::attempt_scope{.run_id_       = claim.activity_.run_id_,
-                                .activity_id_  = claim.activity_.id_,
-                                .attempt_id_   = claim.attempt_.id_,
-                                .grants_       = std::move(*grants),
-                                .cancellation_ = std::move(cancellation),
-                                .deadline_     = std::nullopt},
+      capability::attempt_scope{.run_id_         = claim.activity_.run_id_,
+                                .activity_id_    = claim.activity_.id_,
+                                .attempt_id_     = claim.attempt_.id_,
+                                .grants_         = std::move(*grants),
+                                .cancellation_   = std::move(cancellation),
+                                .deadline_       = std::nullopt,
+                                .store_executor_ = store_executor()},
       [] { return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()); });
 }
 
