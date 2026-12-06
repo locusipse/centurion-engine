@@ -715,7 +715,8 @@ auto start_bundle(runtime::runtime& host, std::string_view principal, std::strin
 
 auto start_script(runtime::runtime& host, std::string_view principal, std::string_view args_json)
     -> std::expected<std::string, failure> {
-  auto args = arguments::parse(args_json, {"name", "source", "engine_version", "input", "request_key", "budget", "auto_resume"});
+  auto args = arguments::parse(args_json,
+                               {"name", "source", "engine_version", "input", "request_key", "budget", "auto_resume", "grants"});
   if (!args) {
     return std::unexpected(args.error());
   }
@@ -737,6 +738,15 @@ auto start_script(runtime::runtime& host, std::string_view principal, std::strin
   if (!budget) {
     return std::unexpected(budget.error());
   }
+  // ADR-0030: the run's grants, in the manifest's shape.
+  auto grants_text = args->value("grants", "[]");
+  if (!grants_text) {
+    return std::unexpected(grants_text.error());
+  }
+  auto grants = runtime::parse_grants_json(*grants_text);
+  if (!grants) {
+    return std::unexpected(invalid(std::string{grants.error().message()}));
+  }
   auto run = runtime::start_script_run(host, runtime::script_start{.source_         = **source,
                                                                    .name_           = **name,
                                                                    .engine_version_ = version->value_or(""),
@@ -744,7 +754,8 @@ auto start_script(runtime::runtime& host, std::string_view principal, std::strin
                                                                    .principal_      = std::string{principal},
                                                                    .auto_resume_    = *resume,
                                                                    .budget_         = *budget,
-                                                                   .request_key_    = *key});
+                                                                   .request_key_    = *key,
+                                                                   .grants_         = std::move(*grants)});
   if (!run) {
     return std::unexpected(from_runtime(run.error()));
   }

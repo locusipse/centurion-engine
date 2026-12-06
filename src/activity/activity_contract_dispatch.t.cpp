@@ -80,7 +80,8 @@ auto record_contract(centurion::engine::store::activity_repository&       activi
 }
 
 auto prepare_running_workflow(centurion::engine::store::workflow_repository& workflows, const std::string& run_id,
-                              std::uint64_t event_base, bool insert_definition) -> centurion::engine::store::workflow_run {
+                              std::uint64_t event_base, bool insert_definition, bool granted = true)
+    -> centurion::engine::store::workflow_run {
   if (insert_definition) {
     REQUIRE(workflows
                 .insert_definition(centurion::engine::store::workflow_definition{
@@ -115,6 +116,9 @@ auto prepare_running_workflow(centurion::engine::store::workflow_repository& wor
       .correlation_id_        = run_id,
       .started_payload_json_  = "{}",
       .created_at_            = contract_time(1),
+      // The shipping contract requires network.outbound, a grant the run must hold (ADR-0030 §5).
+      .grants_ = granted ? std::vector<centurion::engine::store::capability_grant>{{.capability_ = "network.outbound"}}
+                         : std::vector<centurion::engine::store::capability_grant>{},
   });
   INFO((created.has_value() ? std::string_view{} : created.error().message()));
   REQUIRE(created.has_value());
@@ -462,4 +466,36 @@ TEST_CASE("a pinned activity stays pending for a worker that cannot resolve its 
   auto untouched = activities.find(pinned.id_);
   REQUIRE(untouched.has_value());
   CHECK((**untouched).status_ == centurion::engine::store::activity_status::pending);
+}
+
+TEST_CASE("a contract's required capability the run holds no grant for fails the attempt unrun (ADR-0030 §5)",
+          "[activity][contract][grant]") {
+  contract_workspace                            workspace;
+  auto                                          connection = open_database(workspace.database_path());
+  centurion::engine::store::workflow_repository workflows(connection);
+  centurion::engine::store::activity_repository activities(connection);
+  auto                                          run = prepare_running_workflow(workflows, contract_uuid(0x10), 0x20, true, false);
+  const auto                                    contract = record_contract(activities, shipping_contract(), 0x30);
+  auto pinned = schedule_pinned(activities, run, 0x40, "acme.ship@2", contract.id_, 0x50);
+  CHECK(activities.missing_grants(pinned.id_).value() == std::vector<std::string>{"network.outbound"});
+
+  auto                                           invocations = std::make_shared<std::size_t>(0);
+  centurion::engine::activity::activity_registry registry;
+  register_contract_handler(registry, "acme.ship@2", shipping_contract(), invocations);
+  centurion::engine::async::manual_executor executor;
+  deterministic_ids                         ids(0x60);
+  auto worker = make_worker(activities, registry, executor, ids, [id = contract.id_] { return std::vector{id}; });
+  centurion::engine::async::task_scope scope(executor);
+  REQUIRE(worker.dispatch_one(scope).value());
+  REQUIRE(executor.run_until_idle() > 0U);
+
+  CHECK(*invocations == 0U);
+  auto failed = activities.find(pinned.id_);
+  REQUIRE(failed.has_value());
+  REQUIRE(failed->has_value());
+  CHECK((**failed).status_ == centurion::engine::store::activity_status::failed);
+  REQUIRE((**failed).error_json_.has_value());
+  CHECK((**failed).error_json_->find(R"("code":"capability_not_granted")") != std::string::npos);
+  CHECK((**failed).error_json_->find(R"("capabilities":["network.outbound"])") != std::string::npos);
+  CHECK((**failed).error_json_->find(R"("retryable":false)") != std::string::npos);
 }

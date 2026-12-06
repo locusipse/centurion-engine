@@ -6,6 +6,7 @@ module centurion.engine.transport;
 import std;
 import centurion.engine.activity;
 import centurion.engine.async;
+import centurion.engine.capability;
 import centurion.engine.extension;
 import centurion.engine.json;
 import centurion.engine.store;
@@ -159,10 +160,11 @@ auto read_remote_contracts(std::filesystem::path const& file)
       if (!names) {
         return std::unexpected(where("capabilities is an array of strings"));
       }
-      for (auto const capability : *names) {
-        auto one = capability.get<std::string>();
-        if (!one || one->empty()) {
-          return std::unexpected(where("capabilities is an array of strings"));
+      for (auto const named : *names) {
+        auto one = named.get<std::string>();
+        if (!one || !capability::valid_name(*one)) {
+          return std::unexpected(
+              where("capabilities is an array of capability names: 1 to 64 characters of a-z, 0-9, '_' and '.'"));
         }
         descriptor.required_capabilities_.push_back(std::move(*one));
       }
@@ -195,7 +197,8 @@ auto worker_hub::create(std::vector<extension::activity_descriptor> contracts, e
       return std::unexpected(
           error{error_code::invalid, std::format("remote contract {}: {}", qualified, added.error().message())});
     }
-    // The file is the daemon's acceptance: it grants each contract exactly what it requires.
+    // The file is the daemon's acceptance: it authorizes each contract for exactly what it requires. Whether a given
+    // run may use one is the run's grants' business, checked at dispatch (ADR-0030 §5).
     if (auto granted = extensions.authorize(qualified, descriptor.required_capabilities_); !granted) {
       return std::unexpected(
           error{error_code::invalid, std::format("remote contract {}: {}", qualified, granted.error().message())});

@@ -32,10 +32,10 @@ drives `centurion.engine.runtime`
 | `bundle list` | the bundles the principal may start; the published version is marked |
 | `bundle publish <name@ver>` / `bundle retire <name@ver>` | choose the version a bare-name start selects, or stop admitting new runs of a version |
 | `script check <file> [--input JSON] [--engine-version V]` | evaluate the script once against an empty history and store nothing: what a new run's first step would decide, including syntax and runtime errors |
-| `script run <file> [--input JSON] [--engine-version V] [--wait] [--timeout S] [--local]` | install the script as a `generated` definition named `script:<stem>` and start a run of it, owned by the principal; through the daemon when one serves the database ([client mode](#client-mode)) |
+| `script run <file> [--input JSON] [--engine-version V] [--grants JSON] [--wait] [--timeout S] [--local]` | install the script as a `generated` definition named `script:<stem>` and start a run of it, owned by the principal; through the daemon when one serves the database ([client mode](#client-mode)). `--grants` gives the run its [capability grants](#capabilities-and-grants) |
 | `run start <name[@ver]> [--input JSON] [--key K] [--wait] [--timeout S] [--local]` | start a bundle run: the published version, or the version named; through the daemon when one serves the database |
 | `run list [--all]` | the runs the principal owns that aren't finished, or all the runs it owns, newest first; other principals' runs never appear ([ADR-0014](adr/0014-shared-engine-daemon.md#principals-and-isolation)). An operator who wants every run reads the file with `run export` or SQL |
-| `run show <id>` | one run: status, result, error, and its pending activities, marked by whether this binary serves them |
+| `run show <id>` | one run: status, result, error, its [grants](#capabilities-and-grants), and its pending activities, marked by whether this binary serves them |
 | `run history <id>` | the run's event history |
 | `run pause` / `run resume` / `run cancel <id> [--lineage REF] [--key K]` | durable run control, authorized against the run's owners |
 | `run signal <id> <name> [--payload JSON] [--lineage REF] [--key K]` | send a signal to the run's inbox, authorized against the run's owners and idempotent by key; prints the signal, its ordinal, and whether it was `delivered` to a waiting receive or `queued` ([ADR-0022](adr/0022-signals.md)) |
@@ -43,7 +43,7 @@ drives `centurion.engine.runtime`
 | `interaction answer <id> <answer> [--lineage REF] [--key K]` | answer one: `approve` or `reject`, one of a choice's options, or any text for a question. An answer it doesn't take exits with the usage code. A run waiting on it becomes runnable, and continues at the next scheduler pass |
 | `run replay <id> [--source FILE]` | re-evaluate the run against its frozen source, or against `FILE`, and report any divergence; read-only |
 | `run export <id>` | JSON lines: the run, its definition and source, every event, every activity, and every interaction |
-| `serve [--socket PATH] [--max-frame-bytes N] [--remote-contracts FILE]` | the engine daemon: take the daemon lock (`<database>.serve.lock`; a second `serve` on the same file exits 1 with `conflict: database is served by pid N`), recover, run workflows, and serve the [protocol](protocol.md) on an owner-only socket (`<database>.sock` by default, at most 103 bytes) until interrupted (SIGINT or SIGTERM). Stopping removes the socket and ends open streams with `shutdown`. `--remote-contracts` names a JSON file of the activity contracts [remote workers](protocol.md#remote-workers) may serve: `{"schema_version": 1, "contracts": [{"namespace", "name", "version", "input_schema_digest", "result_schema_digest", "effect"}]}`, where each schema digest is a SHA-256 in 64 lowercase hexadecimal digits, each optionally with `result_nullable`, `max_concurrent_attempts` (default 1), `capabilities` (granted) and `intent_before_effect`; an unknown field or a bad value exits 2 |
+| `serve [--socket PATH] [--max-frame-bytes N] [--remote-contracts FILE]` | the engine daemon: take the daemon lock (`<database>.serve.lock`; a second `serve` on the same file exits 1 with `conflict: database is served by pid N`), recover, run workflows, and serve the [protocol](protocol.md) on an owner-only socket (`<database>.sock` by default, at most 103 bytes) until interrupted (SIGINT or SIGTERM). Stopping removes the socket and ends open streams with `shutdown`. `--remote-contracts` names a JSON file of the activity contracts [remote workers](protocol.md#remote-workers) may serve: `{"schema_version": 1, "contracts": [{"namespace", "name", "version", "input_schema_digest", "result_schema_digest", "effect"}]}`, where each schema digest is a SHA-256 in 64 lowercase hexadecimal digits, each optionally with `result_nullable`, `max_concurrent_attempts` (default 1), `capabilities` (the capability names the contract requires, each a grant a run must hold) and `intent_before_effect`; an unknown field or a bad value exits 2 |
 
 ### Bundles
 
@@ -64,12 +64,17 @@ ignored:
     "additional_properties": false,
     "required": { "who": "string" }
   },
-  "authorized_principals": ["local"]
+  "authorized_principals": ["local"],
+  "grants": [{ "capability": "clock" }]
 }
 ```
 
+`grants` is optional: the [capability grants](#capabilities-and-grants)
+every run started through the bundle requests.
+
 The entry has to stay inside the bundle directory. Installing is idempotent
-over the whole frozen tuple: the source, the contract and the principals. A
+over the whole frozen tuple: the source, the contract, the principals and
+the grants. A
 changed bundle under an installed `name@version` is refused, which catches
 "edited the Lua but forgot to bump the version".
 
@@ -155,6 +160,38 @@ activity type <type> (<effect>), which no handler in this process serves`.
 `run show` lists the run's pending activities and whether this binary serves
 them. The binary can share a database with a consumer that serves its own
 activities, and never takes the consumer's work.
+
+### Capabilities and grants
+
+A capability is the only code that touches the world, such as running a
+process or reading a file
+([ADR-0030](adr/0030-capabilities-and-grants-on-the-run.md)). A host
+implements it in C++ and registers it in `runtime_options::capabilities_`,
+one per name. The engine ships the interface (`centurion.engine.capability`)
+and no capability.
+
+A run holds **grants**: each names a capability and the limits the
+capability enforces, as `[{"capability": "kv.lookup", "limits": {"keys":
+["a"]}}]` (`limits` defaults to `{}`). A name is 1 to 64 characters of `a-z`,
+`0-9`, `_` and `.`. Grants are fixed when the run starts:
+
+- a script run holds what `--grants` (or `run.start_script`'s `grants`)
+  gives it, and a bundle run what the bundle's manifest declares;
+- a child run and a run started with `workflow.start` hold what their parent
+  holds. A child may drop grants but never add one or change its limits;
+- the host's `runtime_options::grant_policy_` sees the principal and the
+  requested grants of every root start, and may refuse them. The start then
+  fails with `grant_refused` and the policy's reason. The engine has no
+  policy of its own.
+
+A native contract's required capabilities are capability names. Before an
+attempt starts, the worker checks that the run holds a grant for each one;
+if not, the attempt fails with `capability_not_granted`, naming the missing
+grants, not retryable, and the handler, native or a remote worker's proxy,
+never runs. A name with no registered capability can still be required and
+granted, as a permission. A run that started before grants existed holds
+none, so its activities that require a capability fail this way. `run show`
+lists a run's grants.
 
 ## Client mode
 

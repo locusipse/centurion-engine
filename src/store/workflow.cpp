@@ -406,6 +406,34 @@ auto workflow_repository::create_run(const new_workflow_run& request, std::optio
     budget_snapshot     = defaults.second;
   }
 
+  // ADR-0030: a root run holds what it was started with; a child or a continuation holds at most its lineage's
+  // grants, and by default exactly them.
+  auto grants = std::vector<capability_grant>{};
+  if (lineage_id) {
+    auto inherited = read_grants(connection, "run_capability_grants", "run_id", *lineage_id);
+    if (!inherited) {
+      return std::unexpected(std::move(inherited.error()));
+    }
+    grants = std::move(*inherited);
+    if (request.grants_) {
+      for (auto const& grant : *request.grants_) {
+        if (!std::ranges::contains(grants, grant)) {
+          return std::unexpected(
+              error(error_code::invalid_data, std::format("a descendant run can't hold a grant of {} its lineage doesn't hold, "
+                                                          "or hold it with other limits",
+                                                          grant.capability_)));
+        }
+      }
+      grants = *request.grants_;
+    }
+  } else if (request.grants_) {
+    grants = *request.grants_;
+  }
+  auto sorted = sorted_grants(std::move(grants));
+  if (!sorted) {
+    return std::unexpected(std::move(sorted.error()));
+  }
+
   statement insert;
   if (auto prepared = insert.prepare(connection, R"sql(
 INSERT INTO workflow_runs (
@@ -447,6 +475,9 @@ INSERT INTO workflow_runs (
   }
   if (sqlite3_step(value) != SQLITE_DONE) {
     return std::unexpected(constraint_error(connection, "insert workflow run"));
+  }
+  if (auto granted = insert_grants(connection, "run_capability_grants", "run_id", request.id_, *sorted); !granted) {
+    return std::unexpected(std::move(granted.error()));
   }
   if (root_run_id == request.id_) {
     if (auto budget = insert_run_resource_budget(connection, request.id_, policy_snapshot, budget_snapshot); !budget) {
@@ -831,6 +862,13 @@ auto workflow_repository::append_run_event(const run_event_append& request) -> s
     return std::unexpected(error(error_code::sqlite, "appended workflow run cannot be read back"));
   }
   return std::move(**updated);
+}
+
+auto workflow_repository::grants(std::string_view run_id) const -> std::expected<std::vector<capability_grant>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read grants from a closed database"));
+  }
+  return read_grants(_database->native_handle(), "run_capability_grants", "run_id", run_id);
 }
 
 auto workflow_repository::run(std::string_view id) const -> std::expected<std::optional<workflow_run>, error> {

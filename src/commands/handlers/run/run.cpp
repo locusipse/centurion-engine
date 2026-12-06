@@ -100,6 +100,15 @@ auto run_show(cli::arguments const& args, context& invocation) -> exit_code {
   }
   print_run(invocation, **run);
   if (!invocation.json_) {
+    // What the run may use (ADR-0030).
+    auto grants = host->workflows().grants((**run).id_);
+    if (!grants) {
+      return fail(invocation, grants.error().message());
+    }
+    for (auto const& grant : *grants) {
+      invocation.out_ << std::format("  grant: {}{}\n", grant.capability_,
+                                     grant.limits_json_ == "{}" ? std::string{} : std::format(" {}", grant.limits_json_));
+    }
     // Pending activities, and whether this binary would run them (ADR-0010).
     auto pending = host->pending_activities((**run).id_);
     if (!pending) {
