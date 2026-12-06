@@ -31,7 +31,7 @@ src/cmds/centurion-workflow ──► src/<domain> ──► src/libs/<library> 
 | Layer | Directory | Holds |
 |---|---|---|
 | lib | `src/libs/<library>/` | facilities with no workflow concepts: version, error, JSON, logging, async, notify, crypto, command-line parsing, the daemon protocol's wire format |
-| domain | `src/<domain>/` | the engine itself: store, workflow, lua, activity, extension, the scheduler, the runtime composition, and the command families any binary can add |
+| domain | `src/<domain>/` | the engine itself: store, workflow, lua, activity, extension, the scheduler, the runtime composition, the daemon's transport, and the command families any binary can add |
 | cmd | `src/cmds/<command>/` | a binary: its entry point and the assembly of its command tree |
 | example | `src/examples/<example>/` | a small consumer of the engine, built and tested but never installed ([examples](../src/examples/README.md)) |
 
@@ -67,6 +67,7 @@ repository.
 | `lua` | domain | `centurion.lua` | P3 | built |
 | `scheduler` | domain | (new, [ADR-0009](adr/0009-runtime-scheduling-policies.md)) the pass and when it runs; replaces the workflow and activity supervisors and takes run-control reconciliation from `runtime` | after P4 | built |
 | `runtime` | domain | minimal composition (plan 3.4): recovery, bundle loading and starts, and starting the scheduler | P4 | built |
+| `transport` | domain | (new, [ADR-0014](adr/0014-shared-engine-daemon.md)) the daemon lock and the Unix-socket server: handshake, principals, the read operations and following ([protocol](protocol.md)) | after P4 | read side built |
 | `cli` | lib | `etc.argpcli` (over CLI11): command trees, global options, help and usage | P4 | built |
 | `commands` | domain | (new, [ADR-0025](adr/0025-consumer-binaries-share-the-engine-commands.md)) the command families, one per domain, for any binary ([CLI](cli.md#layout)) | after P4 | built |
 | `centurion-workflow` | cmd | (new) the engine's binary: every command family with its own defaults ([CLI](cli.md)) | P4 | built |

@@ -1,0 +1,513 @@
+// The daemon transport (ADR-0014): the lock, the handshake, the read operations, principal isolation and following.
+#include <catch2/catch_test_macros.hpp>
+
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+import std;
+import centurion.engine.json;
+import centurion.engine.runtime;
+import centurion.engine.store;
+import centurion.engine.transport;
+import centurion.engine.wire;
+
+namespace {
+
+namespace rt        = centurion::engine::runtime;
+namespace store     = centurion::engine::store;
+namespace transport = centurion::engine::transport;
+namespace wire      = centurion::engine::wire;
+namespace json      = centurion::engine::json;
+
+using namespace std::chrono_literals;
+
+// A short directory: socket paths are limited to 103 bytes.
+struct scratch {
+  std::filesystem::path path_;
+  scratch() {
+    auto pattern = std::string{"/tmp/cet-XXXXXX"};
+    REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+    path_ = pattern;
+  }
+  scratch(scratch const&)                    = delete;
+  auto operator=(scratch const&) -> scratch& = delete;
+  ~scratch() {
+    auto ignored = std::error_code{};
+    std::filesystem::remove_all(path_, ignored);
+  }
+  [[nodiscard]] auto database() const -> std::filesystem::path {
+    return path_ / "engine.db";
+  }
+};
+
+// A blocking test client over the wire module.
+class client {
+  int                _descriptor{-1};
+  wire::frame_reader _reader{};
+
+public:
+  explicit client(std::filesystem::path const& socket) {
+    _descriptor = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    REQUIRE(_descriptor >= 0);
+    auto address       = ::sockaddr_un{};
+    address.sun_family = AF_UNIX;
+    std::ranges::copy(socket.string(), address.sun_path);
+    REQUIRE(::connect(_descriptor, reinterpret_cast<::sockaddr const*>(&address), sizeof address) == 0);
+  }
+  client(client const&)                    = delete;
+  auto operator=(client const&) -> client& = delete;
+  ~client() {
+    ::close(_descriptor);
+  }
+
+  auto send_raw(std::string_view body) -> void {
+    auto frame = wire::encode_frame(body);
+    REQUIRE(frame.has_value());
+    REQUIRE(::send(_descriptor, frame->data(), frame->size(), 0) == static_cast<::ssize_t>(frame->size()));
+  }
+
+  auto send(wire::client_message const& message) -> void {
+    auto body = wire::encode(message);
+    REQUIRE(body.has_value());
+    send_raw(*body);
+  }
+
+  // The next message, or none when the server closed the connection or nothing came in time.
+  auto next(std::chrono::milliseconds wait = 10s) -> std::optional<wire::server_message> {
+    auto const deadline = std::chrono::steady_clock::now() + wait;
+    while (true) {
+      auto body = _reader.next();
+      REQUIRE(body.has_value());
+      if (*body) {
+        auto message = wire::parse_server_message(**body);
+        REQUIRE(message.has_value());
+        return std::move(*message);
+      }
+      auto const left =
+          std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+      if (left <= 0) {
+        return std::nullopt;
+      }
+      auto ready = ::pollfd{.fd = _descriptor, .events = POLLIN, .revents = 0};
+      if (::poll(&ready, 1, static_cast<int>(left)) <= 0) {
+        return std::nullopt;
+      }
+      auto       buffer = std::array<char, 4096>{};
+      auto const read   = ::read(_descriptor, buffer.data(), buffer.size());
+      if (read <= 0) {
+        return std::nullopt;
+      }
+      _reader.feed(std::string_view{buffer.data(), static_cast<std::size_t>(read)});
+    }
+  }
+
+  auto hello(std::string scope = "test") -> wire::welcome {
+    send(wire::hello{.protocols_ = {1}, .client_ = "transport-test", .scope_ = std::move(scope)});
+    auto answer = next();
+    REQUIRE(answer.has_value());
+    REQUIRE(std::holds_alternative<wire::welcome>(*answer));
+    return std::get<wire::welcome>(*answer);
+  }
+
+  // Sends a request and returns its response.
+  auto call(std::uint64_t id, std::string op, std::string args = "{}") -> wire::response {
+    send(wire::request{.id_ = id, .op_ = std::move(op), .args_json_ = std::move(args)});
+    auto answer = next();
+    REQUIRE(answer.has_value());
+    REQUIRE(std::holds_alternative<wire::response>(*answer));
+    auto response = std::get<wire::response>(*answer);
+    CHECK(response.id_ == id);
+    return response;
+  }
+};
+
+auto principal(std::string_view scope) -> std::string {
+  return std::format("unix:{}:{}", ::geteuid(), scope);
+}
+
+// A daemon over a file database: the lock, a started runtime and a server.
+struct served_daemon {
+  scratch                               space_{};
+  std::optional<transport::daemon_lock> lock_{};
+  std::optional<rt::runtime>            host_{};
+  std::optional<transport::server>      server_{};
+  // Acts as another process would: its own connection to the same file, never the daemon's.
+  std::optional<rt::runtime> caller_{};
+
+  explicit served_daemon(transport::serve_options options = {}) {
+    auto locked = transport::daemon_lock::acquire(space_.database());
+    REQUIRE(locked.has_value());
+    lock_.emplace(std::move(*locked));
+    auto opened = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = space_.database()}});
+    REQUIRE(opened.has_value());
+    host_.emplace(std::move(*opened));
+    REQUIRE(host_->recover().has_value());
+    REQUIRE(host_->start().has_value());
+    auto started = transport::server::start(*host_, *lock_, std::move(options));
+    REQUIRE(started.has_value());
+    server_.emplace(std::move(*started));
+    auto other = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = space_.database()}});
+    REQUIRE(other.has_value());
+    caller_.emplace(std::move(*other));
+  }
+  served_daemon(served_daemon const&)                    = delete;
+  auto operator=(served_daemon const&) -> served_daemon& = delete;
+  ~served_daemon() {
+    caller_.reset();
+    server_.reset();
+    if (host_) {
+      static_cast<void>(host_->stop());
+    }
+  }
+
+  auto start(std::string source, std::string owner) -> std::string {
+    auto run = rt::start_script_run(*caller_, rt::script_start{.source_         = std::move(source),
+                                                               .name_           = "script",
+                                                               .engine_version_ = "lua-5.5-v9",
+                                                               .input_json_     = "{}",
+                                                               .principal_      = std::move(owner),
+                                                               .auto_resume_    = true,
+                                                               .budget_         = {}});
+    REQUIRE(run.has_value());
+    return run->id_;
+  }
+
+  auto wait_until(std::string_view run_id, store::run_status status) -> void {
+    auto const deadline = std::chrono::steady_clock::now() + 10s;
+    while (std::chrono::steady_clock::now() < deadline) {
+      auto store_run = caller_->workflows().run(run_id);
+      if (store_run && *store_run && (*store_run)->status_ == status) {
+        return;
+      }
+      std::this_thread::sleep_for(10ms);
+    }
+    FAIL("the run did not reach the status in time");
+  }
+};
+
+constexpr auto waits_for_signal = R"lua(
+return workflow.complete(workflow.receive("go", "go"))
+)lua";
+
+auto field(std::string const& text, std::string_view pointer) -> std::string {
+  auto document = json::document::parse(text);
+  REQUIRE(document.has_value());
+  auto found = document->at_pointer(pointer);
+  REQUIRE(found.has_value());
+  auto minified = json::minify(*found);
+  REQUIRE(minified.has_value());
+  return *minified;
+}
+
+} // namespace
+
+TEST_CASE("the daemon lock is exclusive, names its holder, and is released with it", "[transport][lock]") {
+  auto const space = scratch{};
+  CHECK_FALSE(transport::served_by(space.database()).has_value());
+  {
+    auto held = transport::daemon_lock::acquire(space.database());
+    REQUIRE(held.has_value());
+    CHECK(transport::served_by(space.database()) == ::getpid());
+    auto second = transport::daemon_lock::acquire(space.database());
+    REQUIRE_FALSE(second.has_value());
+    CHECK(second.error().code() == transport::error_code::conflict);
+    CHECK(second.error().message() == std::format("database is served by pid {}", ::getpid()));
+  }
+  CHECK_FALSE(transport::served_by(space.database()).has_value());
+  CHECK(transport::daemon_lock::acquire(space.database()).has_value());
+}
+
+TEST_CASE("the socket is owner-only, replaces a stale one, and goes away on stop", "[transport][socket]") {
+  auto       served = served_daemon{};
+  auto const socket = transport::socket_path(served.space_.database());
+  CHECK(served.server_->socket() == socket);
+  struct ::stat status{};
+  REQUIRE(::stat(socket.c_str(), &status) == 0);
+  CHECK((status.st_mode & 0777) == 0600);
+  served.server_->stop();
+  CHECK_FALSE(std::filesystem::exists(socket));
+
+  // A socket file left behind by a daemon that is gone is replaced by the next lock holder.
+  auto const stale   = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  auto       address = ::sockaddr_un{};
+  address.sun_family = AF_UNIX;
+  std::ranges::copy(socket.string(), address.sun_path);
+  REQUIRE(::bind(stale, reinterpret_cast<::sockaddr const*>(&address), sizeof address) == 0);
+  ::close(stale);
+  REQUIRE(std::filesystem::is_socket(socket));
+  auto restarted = transport::server::start(*served.host_, *served.lock_, {});
+  REQUIRE(restarted.has_value());
+  auto connected = client{socket};
+  CHECK(connected.hello().principal_ == principal("test"));
+}
+
+TEST_CASE("a socket path that is too long is refused, naming --socket", "[transport][socket]") {
+  auto served     = served_daemon{};
+  auto options    = transport::serve_options{};
+  options.socket_ = served.space_.path_ / std::string(120, 's');
+  auto refused    = transport::server::start(*served.host_, *served.lock_, options);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == transport::error_code::invalid);
+  CHECK(refused.error().message().contains("--socket"));
+}
+
+TEST_CASE("the handshake answers welcome, or an error and a close", "[transport][handshake]") {
+  auto       served = served_daemon{};
+  auto const socket = served.server_->socket();
+
+  auto       greeted = client{socket};
+  auto const welcome = greeted.hello("app");
+  CHECK(welcome.protocol_ == 1);
+  CHECK(welcome.principal_ == principal("app"));
+  CHECK(welcome.ops_ == std::vector<std::string>{"run.get", "run.list", "run.follow", "activity.pending"});
+  CHECK(welcome.limits_.max_frame_bytes_ == wire::default_max_frame_bytes);
+
+  auto future = client{socket};
+  future.send(wire::hello{.protocols_ = {7}, .client_ = "later", .scope_ = "default"});
+  auto refused = future.next();
+  REQUIRE(refused.has_value());
+  auto const& error = std::get<wire::connection_error>(*refused);
+  CHECK(error.failure_.code_ == wire::status::unsupported_protocol);
+  CHECK(error.supported_ == std::vector<std::uint32_t>{1});
+  CHECK_FALSE(future.next(2s).has_value());
+
+  auto rude = client{socket};
+  rude.send(wire::request{.id_ = 1, .op_ = "run.list", .args_json_ = "{}"});
+  auto closed = rude.next();
+  REQUIRE(closed.has_value());
+  CHECK(std::get<wire::connection_error>(*closed).failure_.code_ == wire::status::protocol);
+  CHECK_FALSE(rude.next(2s).has_value());
+
+  auto garbled = client{socket};
+  garbled.send_raw("not json");
+  auto broken = garbled.next();
+  REQUIRE(broken.has_value());
+  CHECK(std::get<wire::connection_error>(*broken).failure_.code_ == wire::status::protocol);
+}
+
+TEST_CASE("a principal lists and gets only the runs it owns", "[transport][principal]") {
+  auto       served = served_daemon{};
+  auto const mine   = served.start(waits_for_signal, principal("alice"));
+  auto const yours  = served.start(waits_for_signal, principal("bob"));
+  served.wait_until(mine, store::run_status::waiting_signal);
+  served.wait_until(yours, store::run_status::waiting_signal);
+
+  auto alice = client{served.server_->socket()};
+  alice.hello("alice");
+  auto listed = alice.call(1, "run.list");
+  REQUIRE(listed.outcome_.has_value());
+  CHECK(field(*listed.outcome_, "/runs/0/id") == std::format("\"{}\"", mine));
+  CHECK(field(*listed.outcome_, "/runs/0/status") == "\"waiting_signal\"");
+  CHECK(field(*listed.outcome_, "/next") == "null");
+  CHECK_FALSE(json::document::parse(*listed.outcome_)->at_pointer("/runs/1").has_value());
+
+  auto got = alice.call(2, "run.get", std::format(R"({{"run_id":"{}"}})", mine));
+  REQUIRE(got.outcome_.has_value());
+  CHECK(field(*got.outcome_, "/run/id") == std::format("\"{}\"", mine));
+  CHECK(field(*got.outcome_, "/activities") == "[]");
+
+  // Another principal's run is as unknown as a run that doesn't exist.
+  for (auto const& id : {yours, std::string{"01a248f8-b455-7ae6-9b02-f01a5a8a1e7d"}}) {
+    auto hidden = alice.call(3, "run.get", std::format(R"({{"run_id":"{}"}})", id));
+    REQUIRE_FALSE(hidden.outcome_.has_value());
+    CHECK(hidden.outcome_.error().code_ == wire::status::not_found);
+  }
+  auto pending = alice.call(4, "activity.pending", std::format(R"({{"run_id":"{}"}})", yours));
+  REQUIRE_FALSE(pending.outcome_.has_value());
+  CHECK(pending.outcome_.error().code_ == wire::status::not_found);
+
+  auto carol = client{served.server_->socket()};
+  carol.hello("carol");
+  auto empty = carol.call(1, "run.list", R"({"status":"all"})");
+  REQUIRE(empty.outcome_.has_value());
+  CHECK(field(*empty.outcome_, "/runs") == "[]");
+}
+
+TEST_CASE("run.list filters by status and pages with a cursor", "[transport][list]") {
+  auto       served = served_daemon{};
+  auto const owner  = principal("pager");
+  auto       ids    = std::vector<std::string>{};
+  for (auto index = 0; index < 3; ++index) {
+    ids.push_back(served.start(waits_for_signal, owner));
+  }
+  auto const done = served.start(R"lua(return workflow.complete('{"done":true}'))lua", owner);
+  served.wait_until(done, store::run_status::completed);
+  for (auto const& id : ids) {
+    served.wait_until(id, store::run_status::waiting_signal);
+  }
+
+  auto pager = client{served.server_->socket()};
+  pager.hello("pager");
+  auto const count = [](std::string const& result) {
+    auto document = json::document::parse(result);
+    REQUIRE(document.has_value());
+    return document->at_pointer("/runs")->get_array()->size();
+  };
+  CHECK(count(*pager.call(1, "run.list").outcome_) == 4);
+  CHECK(count(*pager.call(2, "run.list", R"({"status":"live"})").outcome_) == 3);
+  CHECK(count(*pager.call(3, "run.list", R"({"status":"completed"})").outcome_) == 1);
+
+  auto first = pager.call(4, "run.list", R"({"limit":2})");
+  REQUIRE(first.outcome_.has_value());
+  CHECK(count(*first.outcome_) == 2);
+  auto const cursor = field(*first.outcome_, "/next");
+  REQUIRE(cursor != "null");
+  auto second = pager.call(5, "run.list", std::format(R"({{"limit":2,"after":{}}})", cursor));
+  REQUIRE(second.outcome_.has_value());
+  CHECK(count(*second.outcome_) == 2);
+  CHECK(field(*second.outcome_, "/runs/1/id") == std::format("\"{}\"", ids.front()));
+}
+
+TEST_CASE("operations refuse unknown ops, unknown args and bad values as invalid", "[transport][args]") {
+  auto served = served_daemon{};
+  auto caller = client{served.server_->socket()};
+  caller.hello();
+  for (auto const& [op, args] : std::vector<std::pair<std::string, std::string>>{
+           {"run.teleport", "{}"},
+           {"run.list", R"({"stauts":"live"})"},
+           {"run.list", R"({"status":"sleepy"})"},
+           {"run.list", R"({"limit":0})"},
+           {"run.list", R"({"limit":"ten"})"},
+           {"run.get", "{}"},
+           {"run.follow", R"({"run_id":""})"},
+       }) {
+    INFO(op << " " << args);
+    auto refused = caller.call(9, op, args);
+    REQUIRE_FALSE(refused.outcome_.has_value());
+    CHECK(refused.outcome_.error().code_ == wire::status::invalid);
+  }
+}
+
+TEST_CASE("run.follow replays, pushes new events as they commit, and ends terminal with the cursor", "[transport][follow]") {
+  auto       served = served_daemon{};
+  auto const owner  = principal("follower");
+  auto const run    = served.start(waits_for_signal, owner);
+  served.wait_until(run, store::run_status::waiting_signal);
+
+  auto follower = client{served.server_->socket()};
+  follower.hello("follower");
+  follower.send(wire::request{.id_ = 5, .op_ = "run.follow", .args_json_ = std::format(R"({{"run_id":"{}"}})", run)});
+
+  // The history so far, in sequence order.
+  auto       sequence         = std::uint64_t{0};
+  auto const replayed_through = [&] {
+    auto stored = served.caller_->workflows().run(run);
+    REQUIRE(stored.has_value());
+    return (*stored)->last_event_sequence_;
+  }();
+  while (sequence < replayed_through) {
+    auto message = follower.next();
+    REQUIRE(message.has_value());
+    auto const& item = std::get<wire::event>(*message);
+    CHECK(item.id_ == 5);
+    auto const next = std::stoull(field(item.data_json_, "/sequence"));
+    CHECK(next == sequence + 1);
+    sequence = next;
+  }
+
+  // A signal makes the run move; its events are pushed without being asked for, then the stream ends.
+  auto sent = served.caller_->signal(rt::signal_send{.run_id_       = run,
+                                                     .name_         = "go",
+                                                     .payload_json_ = R"({"ok":true})",
+                                                     .principal_    = owner,
+                                                     .lineage_ref_  = std::nullopt,
+                                                     .request_key_  = {}});
+  REQUIRE(sent.has_value());
+  auto saw_completed = false;
+  while (true) {
+    auto message = follower.next();
+    REQUIRE(message.has_value());
+    if (auto const* ended = std::get_if<wire::stream_end>(&*message)) {
+      CHECK(ended->id_ == 5);
+      CHECK(ended->reason_ == wire::end_reason::terminal);
+      CHECK(ended->cursor_ == sequence);
+      break;
+    }
+    auto const& item = std::get<wire::event>(*message);
+    auto const  next = std::stoull(field(item.data_json_, "/sequence"));
+    CHECK(next == sequence + 1);
+    sequence      = next;
+    saw_completed = saw_completed || field(item.data_json_, "/type") == "\"workflow.completed\"";
+  }
+  CHECK(saw_completed);
+
+  // Following from the end of a settled run ends at once, with the same cursor.
+  follower.send(wire::request{
+      .id_ = 6, .op_ = "run.follow", .args_json_ = std::format(R"({{"run_id":"{}","after_sequence":{}}})", run, sequence)});
+  auto again = follower.next();
+  REQUIRE(again.has_value());
+  CHECK(std::get<wire::stream_end>(*again).cursor_ == sequence);
+}
+
+TEST_CASE("a follow is refused for a run the principal doesn't own, and ends cancelled or on shutdown", "[transport][follow]") {
+  auto       served = served_daemon{};
+  auto const run    = served.start(waits_for_signal, principal("owner"));
+  served.wait_until(run, store::run_status::waiting_signal);
+
+  auto stranger = client{served.server_->socket()};
+  stranger.hello("stranger");
+  auto refused = stranger.call(1, "run.follow", std::format(R"({{"run_id":"{}"}})", run));
+  REQUIRE_FALSE(refused.outcome_.has_value());
+  CHECK(refused.outcome_.error().code_ == wire::status::not_found);
+
+  auto owner = client{served.server_->socket()};
+  owner.hello("owner");
+  auto const follow = [&](std::uint64_t id) {
+    owner.send(wire::request{
+        .id_ = id, .op_ = "run.follow", .args_json_ = std::format(R"({{"run_id":"{}","until_settled":false}})", run)});
+    auto last = std::uint64_t{0};
+    while (true) {
+      auto message = owner.next(1s);
+      if (!message) {
+        return last; // replayed everything, and nothing more is coming
+      }
+      auto const next = std::stoull(field(std::get<wire::event>(*message).data_json_, "/sequence"));
+      CHECK(next == last + 1);
+      last = next;
+    }
+  };
+  auto const cursor = follow(2);
+  owner.send(wire::cancel{.id_ = 2});
+  auto cancelled = owner.next();
+  REQUIRE(cancelled.has_value());
+  CHECK(std::get<wire::stream_end>(*cancelled).reason_ == wire::end_reason::cancelled);
+  CHECK(std::get<wire::stream_end>(*cancelled).cursor_ == cursor);
+
+  // The id can be reused at once: the new stream replays from its own cursor, untouched by the old one's jobs.
+  CHECK(follow(2) == cursor);
+  owner.send(wire::cancel{.id_ = 2});
+  REQUIRE(owner.next().has_value());
+
+  follow(3);
+  served.server_->stop();
+  auto stopped = owner.next();
+  REQUIRE(stopped.has_value());
+  CHECK(std::get<wire::stream_end>(*stopped).reason_ == wire::end_reason::shutdown);
+  CHECK(std::get<wire::stream_end>(*stopped).cursor_ == cursor);
+}
+
+TEST_CASE("too many open requests are refused as resource_exhausted", "[transport][limits]") {
+  auto options           = transport::serve_options{};
+  options.max_in_flight_ = 1;
+  auto       served      = served_daemon{options};
+  auto const run         = served.start(waits_for_signal, principal("busy"));
+  served.wait_until(run, store::run_status::waiting_signal);
+  auto busy = client{served.server_->socket()};
+  CHECK(busy.hello("busy").limits_.max_in_flight_ == 1);
+  busy.send(
+      wire::request{.id_ = 1, .op_ = "run.follow", .args_json_ = std::format(R"({{"run_id":"{}","until_settled":false}})", run)});
+  busy.send(wire::request{.id_ = 2, .op_ = "run.list", .args_json_ = "{}"});
+  while (true) {
+    auto message = busy.next();
+    REQUIRE(message.has_value());
+    if (auto const* answer = std::get_if<wire::response>(&*message)) {
+      CHECK(answer->id_ == 2);
+      REQUIRE_FALSE(answer->outcome_.has_value());
+      CHECK(answer->outcome_.error().code_ == wire::status::resource_exhausted);
+      break;
+    }
+  }
+}

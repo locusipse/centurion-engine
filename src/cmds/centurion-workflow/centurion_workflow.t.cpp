@@ -3,10 +3,12 @@
 // waiting run, export a run, and the exit codes scripts branch on.
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
+#include <unistd.h>
 
 import centurion.engine.cmd.centurion_workflow.application;
 import centurion.engine.commands;
 import centurion.engine.runtime;
+import centurion.engine.transport;
 import std;
 
 namespace {
@@ -310,4 +312,13 @@ TEST_CASE("run list shows only the runs the principal owns (ADR-0014)", "[cli][e
   CHECK(runs("alice", false) == 1);
   CHECK(runs("bob", true) == 1);
   CHECK(runs("carol", true) == 0);
+}
+
+TEST_CASE("serve refuses a database another daemon holds (ADR-0014)", "[cli][serve]") {
+  workspace space;
+  auto      held = centurion::engine::transport::daemon_lock::acquire(space.path("engine.db"));
+  REQUIRE(held.has_value());
+  auto const refused = invoke(space, {"serve"});
+  CHECK(refused.code_ == static_cast<int>(cmdlib::exit_code::failure));
+  CHECK(refused.err_ == std::format("error: conflict: database is served by pid {}\n", ::getpid()));
 }

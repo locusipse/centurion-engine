@@ -14,6 +14,7 @@ export module centurion.engine.runtime;
 import std;
 import centurion.engine.error;
 import centurion.engine.extension;
+import centurion.engine.notify;
 import centurion.engine.store;
 import centurion.engine.workflow;
 import centurion.engine.activity;
@@ -121,6 +122,12 @@ export struct signal_send {
   std::string                principal_;          ///< Who sends it; must own the run.
   std::optional<std::string> lineage_ref_{};      ///< The lineage the principal acts through, or none (ADR-0003).
   std::string                request_key_{};      ///< Idempotency key, or empty for a new one.
+};
+
+/// What a runtime's workers serve, as `pending_activities` and claims see it (ADR-0010).
+export struct served_activities {
+  std::vector<store::served_activity> activities_; ///< Each registered type and effect class.
+  std::vector<std::string>            contracts_;  ///< The contract rows it resolves.
 };
 
 /// One process's engine: a database, its repositories, the evaluators, the workers and, once started,
@@ -235,6 +242,18 @@ public:
   /// @return The groups, unserved first, or a `store` error.
   auto pending_activities(std::optional<std::string_view> run_id = std::nullopt)
       -> std::expected<std::vector<store::pending_activity_group>, error>;
+
+  /// Returns what this runtime's workers serve. It is fixed once the runtime is open, so a copy taken then stays
+  /// right for the runtime's life, and a reader on another connection passes it to
+  /// `store::activity_repository::pending_activities`.
+  /// @return The registrations and the contracts they resolve.
+  [[nodiscard]] auto served() const -> served_activities;
+
+  /// Returns the run notifier. Every history event this runtime commits is published on it as `(run_id, sequence)`,
+  /// on the committing thread, which is the scheduler's while it runs. Subscribers must not block (ADR-0014: the
+  /// transport wakes its followers from it).
+  /// @return The notifier; it lives as long as the runtime.
+  [[nodiscard]] auto notifier() noexcept -> notify::run_notifier&;
 
   /// Returns the evaluator registry.
   /// @return The registry.

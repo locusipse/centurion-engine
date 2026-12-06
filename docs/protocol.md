@@ -7,10 +7,10 @@ implement it from this page. The golden frames in
 encoding, and a client should check itself against them.
 
 **Status, 2026-12-05.** The framing, handshake and envelope are built in
-`centurion.engine.wire`. No daemon serves them yet: the transport, the
-operations and the C++ client come next (ADR-0014 rollout phase 1). The
-operations section lists what protocol 1 will serve, and it changes as they
-are built.
+`centurion.engine.wire`. `centurion-workflow serve` serves the read side
+(`centurion.engine.transport`): `run.get`, `run.list`, `run.follow` and
+`activity.pending`. Mutations, client mode and remote workers come in
+ADR-0014's rollout phases 2 and 3.
 
 ## Connecting
 
@@ -107,12 +107,91 @@ A client reads a code it doesn't know as `internal`.
 
 ## Operations
 
-What protocol 1 will serve
-([ADR-0014](adr/0014-shared-engine-daemon.md#operations-protocol-1)). None is
-served yet. Each one gets its args, result and errors here when it is built.
+Each operation's args are closed: an arg not listed is `invalid`. Runs,
+events and activity groups are encoded as below.
+
+**A run:**
+
+```json
+{"id":"…","definition_id":"…","root_run_id":"…","parent_run_id":null,"status":"waiting_signal",
+ "last_event_sequence":4,"input":{},"result":null,"error":null,
+ "created_at":"2026-12-05T21:39:19.771Z","updated_at":"2026-12-05T21:39:19.902Z"}
+```
+
+`status` is one of `pending`, `runnable`, `running`, `waiting_activity`,
+`waiting_retry`, `waiting_user`, `waiting_children`, `waiting_timer`,
+`waiting_signal`, `paused`, `suspended`, `completed`, `failed`, `cancelled`
+and `nondeterministic`. `input`, `result` and `error` are JSON values.
+
+**An event:** `sequence`, `id`, `type` (such as `workflow.completed`),
+`command_key`, `activity_id`, `interaction_id`, `causation_event_id`,
+`correlation_id`, `payload` (a JSON value) and `created_at`.
+
+**An activity group:** `type`, `effect`, `contract_id`, `served` (whether
+this daemon can run them), `served_by` (`in_process`, or null when nothing
+serves them; `worker` comes with remote workers), `activities`, `runs` and
+`oldest_created_at`.
+
+### `run.get`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `run_id` | yes | the run |
+
+Result: `{"run": <run>, "activities": [<group>…]}`, the run and its pending
+activities. A run the principal doesn't own is `not_found`. Pending
+interactions are added with `interaction.list`, in phase 2.
+
+### `run.list`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `status` | no | `all` (the default), `live` (not ended), or one run status |
+| `after` | no | the `next` of the previous page |
+| `limit` | no, default 100 | 1 to 1,000 |
+
+Result: `{"runs": [<run>…], "next": <run id or null>}`, the principal's runs,
+newest first. `next` is set when the page is full. An `after` that isn't one
+of the principal's runs is `invalid`.
+
+### `run.follow`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `run_id` | yes | the run |
+| `after_sequence` | no, default 0 | the cursor: events after this sequence |
+| `until_settled` | no, default true | end the stream once the run is settled |
+
+A stream. The daemon sends each event after the cursor as an `event`, in
+sequence order, then each new event as it commits. A run the principal
+doesn't own is a `not_found` response, and no stream opens.
+
+The stream ends with an `end` whose `cursor` is the last sequence sent:
+
+| `reason` | When |
+|---|---|
+| `terminal` | with `until_settled`, the run is settled: ended, or waiting on something outside the engine (an answer, a resume) |
+| `cancelled` | the client sent `cancel` |
+| `lagging` | more than 1,024 events were queued for a client that isn't reading |
+| `shutdown` | the daemon is stopping |
+
+To resume, follow again with `after_sequence` set to the cursor. Nothing is
+lost.
+
+### `activity.pending`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `run_id` | no | only this run's activities |
+
+Result: `{"groups": [<group>…]}`, pending and retry-waiting activities
+grouped by type, effect and contract, unserved first. With `run_id`, a run
+the principal doesn't own is `not_found`. Without it, the groups count every
+run's activities, and name no run.
+
+### Later operations
 
 | Op | Rollout phase |
 |---|---|
-| `run.get`, `run.list`, `run.follow`, `activity.pending` | 1, the read side |
 | `bundle.list`, `run.start_bundle`, `run.start_script`, `run.pause`, `run.resume`, `run.cancel`, `interaction.list`, `interaction.answer` | 2, mutations |
 | `worker.register`, `activity.claim`, `activity.heartbeat`, `activity.evidence`, `activity.complete`, `activity.fail` | 3, remote workers |

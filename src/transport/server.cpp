@@ -1,0 +1,1198 @@
+/// @file
+/// @brief The transport's server: the listener, the I/O thread, sessions, the read pool and the read operations.
+module;
+
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+module centurion.engine.transport;
+
+import std;
+import centurion.engine.json;
+import centurion.engine.notify;
+import centurion.engine.runtime;
+import centurion.engine.store;
+import centurion.engine.version;
+import centurion.engine.wire;
+
+namespace centurion::engine::transport {
+
+namespace {
+
+constexpr std::array operation_names{
+    std::string_view{"run.get"},
+    std::string_view{"run.list"},
+    std::string_view{"run.follow"},
+    std::string_view{"activity.pending"},
+};
+
+constexpr std::array<std::uint32_t, 1> supported_protocols{wire::protocol_version};
+
+// Events a follow job reads at most before it hands the batch back to the I/O thread.
+constexpr std::size_t follow_batch = 256;
+// The largest page `run.list` returns.
+constexpr std::uint64_t max_list_limit = 1000;
+
+// ---------------------------------------------------------------------------
+// JSON for store values
+
+auto timestamp_text(store::timestamp value) -> std::string {
+  return std::format("{:%FT%T}Z", value);
+}
+
+auto run_status_name(store::run_status status) -> std::string_view {
+  using enum store::run_status;
+  switch (status) {
+  case pending:
+    return "pending";
+  case runnable:
+    return "runnable";
+  case running:
+    return "running";
+  case waiting_activity:
+    return "waiting_activity";
+  case waiting_retry:
+    return "waiting_retry";
+  case waiting_user:
+    return "waiting_user";
+  case paused:
+    return "paused";
+  case suspended:
+    return "suspended";
+  case completed:
+    return "completed";
+  case failed:
+    return "failed";
+  case cancelled:
+    return "cancelled";
+  case nondeterministic:
+    return "nondeterministic";
+  case waiting_children:
+    return "waiting_children";
+  case waiting_timer:
+    return "waiting_timer";
+  case waiting_signal:
+    return "waiting_signal";
+  }
+  return "unknown";
+}
+
+auto parse_run_status(std::string_view name) -> std::optional<store::run_status> {
+  for (auto status = 0; status <= static_cast<int>(store::run_status::waiting_signal); ++status) {
+    if (run_status_name(static_cast<store::run_status>(status)) == name) {
+      return static_cast<store::run_status>(status);
+    }
+  }
+  return std::nullopt;
+}
+
+// Writes JSON text as a value; text that isn't JSON (never expected from the store) is written as a string.
+auto embed(json::writer& out, std::optional<std::string> const& text) -> void {
+  if (!text) {
+    out.null();
+    return;
+  }
+  if (auto document = json::document::parse(*text)) {
+    out.value(document->root());
+  } else {
+    out.value(std::string_view{*text});
+  }
+}
+
+auto optional_text(json::writer& out, std::optional<std::string> const& text) -> void {
+  if (text) {
+    out.value(std::string_view{*text});
+  } else {
+    out.null();
+  }
+}
+
+auto write_run(json::writer& out, store::workflow_run const& run) -> void {
+  out.begin_object();
+  out.key("id").value(run.id_);
+  out.key("definition_id").value(run.definition_id_);
+  out.key("root_run_id").value(run.root_run_id_);
+  out.key("parent_run_id");
+  optional_text(out, run.parent_run_id_);
+  out.key("status").value(run_status_name(run.status_));
+  out.key("last_event_sequence").value(run.last_event_sequence_);
+  out.key("input");
+  embed(out, run.input_json_);
+  out.key("result");
+  embed(out, run.result_json_);
+  out.key("error");
+  embed(out, run.error_json_);
+  out.key("created_at").value(timestamp_text(run.created_at_));
+  out.key("updated_at").value(timestamp_text(run.updated_at_));
+  out.end_object();
+}
+
+auto write_event(json::writer& out, store::workflow_event const& event) -> void {
+  out.begin_object();
+  out.key("sequence").value(event.sequence_);
+  out.key("id").value(event.id_);
+  out.key("type").value(event.event_type_);
+  out.key("command_key");
+  optional_text(out, event.command_key_);
+  out.key("activity_id");
+  optional_text(out, event.activity_id_);
+  out.key("interaction_id");
+  optional_text(out, event.interaction_id_);
+  out.key("causation_event_id");
+  optional_text(out, event.causation_event_id_);
+  out.key("correlation_id").value(event.correlation_id_);
+  out.key("payload");
+  embed(out, event.payload_json_);
+  out.key("created_at").value(timestamp_text(event.created_at_));
+  out.end_object();
+}
+
+auto write_groups(json::writer& out, std::vector<store::pending_activity_group> const& groups) -> void {
+  out.begin_array();
+  for (auto const& group : groups) {
+    out.begin_object();
+    out.key("type").value(group.activity_type_);
+    out.key("effect").value(store::activity_effect_name(group.effect_));
+    out.key("contract_id");
+    optional_text(out, group.contract_id_);
+    out.key("served").value(group.served_);
+    // Phase 1 serves activities in-process only; remote workers (phase 3) add "worker".
+    out.key("served_by");
+    if (group.served_) {
+      out.value("in_process");
+    } else {
+      out.null();
+    }
+    out.key("activities").value(static_cast<std::uint64_t>(group.activities_));
+    out.key("runs").value(static_cast<std::uint64_t>(group.runs_));
+    out.key("oldest_created_at").value(timestamp_text(group.oldest_created_at_));
+    out.end_object();
+  }
+  out.end_array();
+}
+
+auto finished(json::writer& out) -> std::string {
+  return out.finish().value_or("null");
+}
+
+// ---------------------------------------------------------------------------
+// operation arguments
+
+using failure = wire::failure;
+
+auto invalid(std::string message) -> failure {
+  return failure{.code_ = wire::status::invalid, .message_ = std::move(message), .details_json_ = "{}"};
+}
+
+auto not_found(std::string_view what) -> failure {
+  return failure{.code_ = wire::status::not_found, .message_ = std::format("{} does not exist", what), .details_json_ = "{}"};
+}
+
+auto internal(std::string_view message) -> failure {
+  return failure{.code_ = wire::status::internal, .message_ = std::string{message}, .details_json_ = "{}"};
+}
+
+// A request's args, parsed, with the names an operation accepts. Unknown names are refused (protocol.md, "Evolution").
+class arguments {
+  json::document _document;
+
+  explicit arguments(json::document document) : _document(std::move(document)) {
+  }
+
+public:
+  static auto parse(std::string_view text, std::initializer_list<std::string_view> accepted)
+      -> std::expected<arguments, failure> {
+    auto document = json::document::parse(text);
+    if (!document) {
+      return std::unexpected(invalid("args are not JSON"));
+    }
+    auto members = document->root().get_object();
+    if (!members) {
+      return std::unexpected(invalid("args are not an object"));
+    }
+    for (auto const& member : *members) {
+      if (!std::ranges::contains(accepted, member.key_)) {
+        return std::unexpected(invalid(std::format("unknown arg \"{}\"", member.key_)));
+      }
+    }
+    return arguments{std::move(*document)};
+  }
+
+  [[nodiscard]] auto text(std::string_view name, bool required) const -> std::expected<std::optional<std::string>, failure> {
+    auto found = _document.at_key(name);
+    if (!found || found->type() == json::value_type::null) {
+      if (required) {
+        return std::unexpected(invalid(std::format("missing arg \"{}\"", name)));
+      }
+      return std::optional<std::string>{};
+    }
+    auto value = found->get<std::string>();
+    if (!value || value->empty()) {
+      return std::unexpected(invalid(std::format("arg \"{}\" is not a non-empty string", name)));
+    }
+    return std::optional{std::move(*value)};
+  }
+
+  [[nodiscard]] auto number(std::string_view name, std::uint64_t fallback) const -> std::expected<std::uint64_t, failure> {
+    auto found = _document.at_key(name);
+    if (!found) {
+      return fallback;
+    }
+    auto value = found->get<std::uint64_t>();
+    if (!value) {
+      return std::unexpected(invalid(std::format("arg \"{}\" is not an unsigned integer", name)));
+    }
+    return *value;
+  }
+
+  [[nodiscard]] auto flag(std::string_view name, bool fallback) const -> std::expected<bool, failure> {
+    auto found = _document.at_key(name);
+    if (!found) {
+      return fallback;
+    }
+    auto value = found->get<bool>();
+    if (!value) {
+      return std::unexpected(invalid(std::format("arg \"{}\" is not a boolean", name)));
+    }
+    return *value;
+  }
+};
+
+// ---------------------------------------------------------------------------
+// the read side: one connection per pool thread
+
+struct reader {
+  store::database             database_;
+  store::workflow_repository  workflows_;
+  store::activity_repository  activities_;
+  runtime::served_activities* served_;
+
+  reader(store::database opened, runtime::served_activities* served)
+      : database_(std::move(opened)), workflows_(database_), activities_(database_), served_(served) {
+  }
+  reader(reader const&)                    = delete;
+  auto operator=(reader const&) -> reader& = delete;
+};
+
+// The run, when @p principal owns it; otherwise `not_found`, the same answer as for a run that doesn't exist.
+auto owned_run(reader& from, std::string_view principal, std::string_view run_id) -> std::expected<store::workflow_run, failure> {
+  auto run = from.workflows_.run(run_id);
+  if (!run) {
+    return std::unexpected(internal(run.error().message()));
+  }
+  if (!*run) {
+    return std::unexpected(not_found("workflow run"));
+  }
+  auto owners = from.workflows_.run_principals(run_id);
+  if (!owners) {
+    return std::unexpected(internal(owners.error().message()));
+  }
+  if (!std::ranges::contains(*owners, principal)) {
+    return std::unexpected(not_found("workflow run"));
+  }
+  return std::move(**run);
+}
+
+auto run_get(reader& from, std::string_view principal, std::string_view args_json) -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"run_id"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto run_id = args->text("run_id", true);
+  if (!run_id) {
+    return std::unexpected(run_id.error());
+  }
+  auto run = owned_run(from, principal, **run_id);
+  if (!run) {
+    return std::unexpected(run.error());
+  }
+  auto groups = from.activities_.pending_activities(from.served_->activities_, from.served_->contracts_, run->id_);
+  if (!groups) {
+    return std::unexpected(internal(groups.error().message()));
+  }
+  auto out = json::writer{};
+  out.begin_object().key("run");
+  write_run(out, *run);
+  out.key("activities");
+  write_groups(out, *groups);
+  out.end_object();
+  return finished(out);
+}
+
+auto run_list(reader& from, std::string_view principal, std::string_view args_json) -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"status", "after", "limit"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto status = args->text("status", false);
+  auto after  = args->text("after", false);
+  auto limit  = args->number("limit", 100);
+  if (!status || !after || !limit) {
+    return std::unexpected(!status ? status.error() : !after ? after.error() : limit.error());
+  }
+  if (*limit == 0 || *limit > max_list_limit) {
+    return std::unexpected(invalid(std::format("arg \"limit\" must be from 1 through {}", max_list_limit)));
+  }
+  auto filter = store::run_filter{};
+  if (*status && **status == "live") {
+    filter.live_only_ = true;
+  } else if (*status && **status != "all") {
+    filter.status_ = parse_run_status(**status);
+    if (!filter.status_) {
+      return std::unexpected(invalid(std::format("arg \"status\" is not live, all or a run status: \"{}\"", **status)));
+    }
+  }
+  if (*after) {
+    // A cursor names a run the principal owns; anything else is as unknown as a run that doesn't exist.
+    if (auto owned = owned_run(from, principal, **after); !owned) {
+      return std::unexpected(owned.error().code_ == wire::status::not_found ? invalid("arg \"after\" is not a run in this list")
+                                                                            : owned.error());
+    }
+  }
+  auto runs = from.workflows_.owned_runs_page(principal, filter, *after, static_cast<std::size_t>(*limit));
+  if (!runs) {
+    return std::unexpected(internal(runs.error().message()));
+  }
+  auto out = json::writer{};
+  out.begin_object().key("runs").begin_array();
+  for (auto const& run : *runs) {
+    write_run(out, run);
+  }
+  out.end_array().key("next");
+  if (runs->size() == *limit) {
+    out.value(runs->back().id_);
+  } else {
+    out.null();
+  }
+  out.end_object();
+  return finished(out);
+}
+
+auto activity_pending(reader& from, std::string_view principal, std::string_view args_json)
+    -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"run_id"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto run_id = args->text("run_id", false);
+  if (!run_id) {
+    return std::unexpected(run_id.error());
+  }
+  if (*run_id) {
+    if (auto owned = owned_run(from, principal, **run_id); !owned) {
+      return std::unexpected(owned.error());
+    }
+  }
+  auto groups = from.activities_.pending_activities(from.served_->activities_, from.served_->contracts_, *run_id);
+  if (!groups) {
+    return std::unexpected(internal(groups.error().message()));
+  }
+  auto out = json::writer{};
+  out.begin_object().key("groups");
+  write_groups(out, *groups);
+  out.end_object();
+  return finished(out);
+}
+
+// ---------------------------------------------------------------------------
+// following
+
+struct follow_args {
+  std::string   run_id_;
+  std::uint64_t after_sequence_{};
+  bool          until_settled_{true};
+};
+
+auto parse_follow(std::string_view args_json) -> std::expected<follow_args, failure> {
+  auto args = arguments::parse(args_json, {"run_id", "after_sequence", "until_settled"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto run_id = args->text("run_id", true);
+  auto after  = args->number("after_sequence", 0);
+  auto until  = args->flag("until_settled", true);
+  if (!run_id || !after || !until) {
+    return std::unexpected(!run_id ? run_id.error() : !after ? after.error() : until.error());
+  }
+  return follow_args{.run_id_ = std::move(**run_id), .after_sequence_ = *after, .until_settled_ = *until};
+}
+
+// What one follow step read: the events after the cursor (at most a batch), and whether the stream is done.
+struct follow_step {
+  std::vector<std::string> events_;    // each event's data JSON
+  std::uint64_t            cursor_{};  // the last sequence read, or the cursor given
+  bool                     more_{};    // a full batch: read again at once
+  bool                     settled_{}; // the run is settled and every event was read
+};
+
+auto follow_once(reader& from, std::string_view run_id, std::uint64_t cursor, bool until_settled)
+    -> std::expected<follow_step, failure> {
+  auto run = from.workflows_.run(run_id);
+  if (!run || !*run) {
+    return std::unexpected(!run ? internal(run.error().message()) : not_found("workflow run"));
+  }
+  auto events = from.workflows_.events(run_id, cursor);
+  if (!events) {
+    return std::unexpected(internal(events.error().message()));
+  }
+  auto step = follow_step{.events_ = {}, .cursor_ = cursor, .more_ = false, .settled_ = false};
+  for (auto const& event : *events) {
+    if (step.events_.size() == follow_batch) {
+      step.more_ = true;
+      break;
+    }
+    auto out = json::writer{};
+    write_event(out, event);
+    step.events_.push_back(finished(out));
+    step.cursor_ = event.sequence_;
+  }
+  // The run was read before its events, so a run read as settled has nothing after the events read here.
+  step.settled_ = until_settled && !step.more_ && runtime::settled((*run)->status_);
+  return step;
+}
+
+// ---------------------------------------------------------------------------
+// sockets
+
+auto system_error(std::string_view what) -> error {
+  return error{error_code::system, std::format("{}: {}", what, std::strerror(errno))};
+}
+
+auto set_nonblocking(int descriptor) -> bool {
+  auto const flags = ::fcntl(descriptor, F_GETFL, 0);
+  return flags >= 0 && ::fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+
+auto peer_uid(int descriptor) -> std::optional<::uid_t> {
+#if defined(__APPLE__)
+  auto uid = ::uid_t{};
+  auto gid = ::gid_t{};
+  if (::getpeereid(descriptor, &uid, &gid) != 0) {
+    return std::nullopt;
+  }
+  return uid;
+#else
+  auto credentials = ::ucred{};
+  auto length      = static_cast<::socklen_t>(sizeof credentials);
+  if (::getsockopt(descriptor, SOL_SOCKET, SO_PEERCRED, &credentials, &length) != 0) {
+    return std::nullopt;
+  }
+  return credentials.uid;
+#endif
+}
+
+// Binds a listening socket at @p path, removing a stale socket file first (the caller holds the daemon lock).
+auto listen_at(std::filesystem::path const& path) -> std::expected<int, error> {
+  auto const text = path.string();
+  if (text.size() > max_socket_path_bytes) {
+    return std::unexpected(
+        error{error_code::invalid, std::format("socket path {} is longer than {} bytes; choose a shorter one with --socket", text,
+                                               max_socket_path_bytes)});
+  }
+  auto status = std::error_code{};
+  if (std::filesystem::is_socket(path, status)) {
+    std::filesystem::remove(path, status);
+  } else if (std::filesystem::exists(path, status)) {
+    return std::unexpected(error{error_code::invalid, std::format("{} exists and is not a socket", text)});
+  }
+  auto const descriptor = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  if (descriptor < 0) {
+    return std::unexpected(system_error("cannot create a socket"));
+  }
+  ::fcntl(descriptor, F_SETFD, FD_CLOEXEC);
+  auto address       = ::sockaddr_un{};
+  address.sun_family = AF_UNIX;
+  std::ranges::copy(text, address.sun_path);
+  // Owner-only from the moment it exists; the peer check on accept is the second gate.
+  auto const previous = ::umask(0177);
+  auto const bound    = ::bind(descriptor, reinterpret_cast<::sockaddr const*>(&address), sizeof address);
+  ::umask(previous);
+  if (bound != 0 || ::chmod(text.c_str(), 0600) != 0 || ::listen(descriptor, 64) != 0 || !set_nonblocking(descriptor)) {
+    auto failure = system_error(std::format("cannot listen on {}", text));
+    ::close(descriptor);
+    return std::unexpected(std::move(failure));
+  }
+  return descriptor;
+}
+
+} // namespace
+
+auto served_operations() -> std::span<std::string_view const> {
+  return operation_names;
+}
+
+// ---------------------------------------------------------------------------
+// the server's state
+
+/// @cond internal
+struct server::state {
+  using job = std::function<void(reader&)>;
+
+  // A stream opened by `run.follow`. Lives on the I/O thread.
+  struct follower {
+    std::string          run_id_;
+    std::uint64_t        cursor_{};
+    bool                 until_settled_{true};
+    bool                 busy_{};       // a follow job is out
+    bool                 dirty_{};      // something may have committed since the last job
+    std::size_t          backlog_{};    // events queued while the session's output hasn't drained
+    std::uint64_t        generation_{}; // tells this stream's jobs from an earlier stream's under a reused id
+    notify::registration wake_;         // the run notifier's subscription; destroyed on the I/O thread
+  };
+
+  struct session {
+    int                               descriptor_{-1};
+    wire::frame_reader                reader_;
+    std::string                       output_;
+    bool                              greeted_{};
+    bool                              closing_{}; // flush, then close
+    std::string                       principal_;
+    std::unordered_set<std::uint64_t> open_;      // unary requests in flight
+    std::map<std::uint64_t, follower> followers_; // by request id
+    std::uint64_t                     streams_{}; // followers opened, for their generations
+  };
+
+  // What a pool job hands back to the I/O thread.
+  struct delivery {
+    std::uint64_t                       session_{};
+    std::uint64_t                       request_{};
+    std::optional<wire::response>       response_{}; // a unary answer
+    bool                                follow_{};   // a follow step's outcome
+    std::expected<follow_step, failure> step_{};
+    bool                                first_step_{}; // the step that checked ownership
+    std::uint64_t                       generation_{}; // the follower a step was for
+  };
+
+  runtime::runtime*          host_;
+  std::filesystem::path      database_;
+  std::filesystem::path      socket_;
+  serve_options              options_;
+  runtime::served_activities served_;
+  std::string                engine_version_;
+  int                        listener_{-1};
+  std::array<int, 2>         wake_{-1, -1};
+  std::atomic_bool           stopping_{false};
+  std::thread                io_;
+  std::vector<std::thread>   pool_;
+
+  std::mutex              jobs_mutex_;
+  std::condition_variable jobs_ready_;
+  std::deque<job>         jobs_;
+  bool                    jobs_closed_{};
+
+  std::mutex                                        inbox_mutex_;
+  std::deque<delivery>                              deliveries_;
+  std::set<std::pair<std::uint64_t, std::uint64_t>> hints_; // (session, request) whose run committed
+
+  std::map<std::uint64_t, session> sessions_; // I/O thread only
+  std::uint64_t                    next_session_{1};
+
+  auto wake() -> void {
+    auto const byte = char{1};
+    static_cast<void>(::write(wake_[1], &byte, 1));
+  }
+
+  auto post(job work) -> void {
+    {
+      auto const guard = std::lock_guard{jobs_mutex_};
+      jobs_.push_back(std::move(work));
+    }
+    jobs_ready_.notify_one();
+  }
+
+  auto deliver(delivery item) -> void {
+    {
+      auto const guard = std::lock_guard{inbox_mutex_};
+      deliveries_.push_back(std::move(item));
+    }
+    wake();
+  }
+
+  // -------------------------------------------------------------------------
+  // pool threads
+
+  auto pool_thread() -> void {
+    auto opened = store::database::open(store::options{.path_         = database_,
+                                                       .busy_timeout_ = std::chrono::seconds{5},
+                                                       .durability_   = store::durability::normal,
+                                                       .create_       = false});
+    auto from   = opened ? std::optional<reader>{std::in_place, std::move(*opened), &served_} : std::nullopt;
+    while (true) {
+      auto work = job{};
+      {
+        auto lock = std::unique_lock{jobs_mutex_};
+        jobs_ready_.wait(lock, [&] { return jobs_closed_ || !jobs_.empty(); });
+        if (jobs_.empty()) {
+          return;
+        }
+        work = std::move(jobs_.front());
+        jobs_.pop_front();
+      }
+      if (from) {
+        work(*from);
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // the I/O thread
+
+  auto send(session& to, wire::server_message const& message) -> void {
+    auto body = wire::encode(message);
+    if (!body) {
+      body = wire::encode(
+          wire::server_message{wire::connection_error{.failure_ = internal("cannot encode a message"), .supported_ = {}}});
+    }
+    auto frame = wire::encode_frame(*body);
+    if (frame) {
+      to.output_ += *frame;
+    }
+  }
+
+  auto refuse(session& to, wire::status code, std::string message) -> void {
+    send(to, wire::connection_error{.failure_   = {.code_ = code, .message_ = std::move(message), .details_json_ = "{}"},
+                                    .supported_ = {}});
+    to.closing_ = true;
+  }
+
+  auto handshake(std::uint64_t, session& to, wire::client_message const& message, ::uid_t uid) -> void {
+    auto const* hello = std::get_if<wire::hello>(&message);
+    if (hello == nullptr) {
+      refuse(to, wire::status::protocol, "the first frame must be hello");
+      return;
+    }
+    auto const chosen = wire::negotiate(*hello, supported_protocols);
+    if (!chosen) {
+      send(to, wire::connection_error{.failure_   = {.code_         = wire::status::unsupported_protocol,
+                                                     .message_      = "no common protocol version",
+                                                     .details_json_ = "{}"},
+                                      .supported_ = {supported_protocols.begin(), supported_protocols.end()}});
+      to.closing_ = true;
+      return;
+    }
+    to.principal_ = std::format("unix:{}:{}", uid, hello->scope_);
+    to.greeted_   = true;
+    auto ops      = std::vector<std::string>{operation_names.begin(), operation_names.end()};
+    send(to,
+         wire::welcome{.protocol_  = *chosen,
+                       .engine_    = engine_version_,
+                       .principal_ = to.principal_,
+                       .ops_       = std::move(ops),
+                       .limits_    = {.max_frame_bytes_ = options_.max_frame_bytes_, .max_in_flight_ = options_.max_in_flight_}});
+  }
+
+  auto request(std::uint64_t id, session& to, wire::request const& message) -> void {
+    auto const answer = [&](failure value) {
+      send(to, wire::response{.id_ = message.id_, .outcome_ = std::unexpected(std::move(value))});
+    };
+    if (to.open_.contains(message.id_) || to.followers_.contains(message.id_)) {
+      answer(invalid(std::format("request id {} is already open", message.id_)));
+      return;
+    }
+    if (to.open_.size() + to.followers_.size() >= options_.max_in_flight_) {
+      answer(failure{.code_         = wire::status::resource_exhausted,
+                     .message_      = std::format("at most {} requests may be open", options_.max_in_flight_),
+                     .details_json_ = "{}"});
+      return;
+    }
+    if (stopping_.load()) {
+      answer(failure{.code_ = wire::status::unavailable, .message_ = "the daemon is stopping", .details_json_ = "{}"});
+      return;
+    }
+    auto const& op = message.op_;
+    if (op == "run.follow") {
+      auto args = parse_follow(message.args_json_);
+      if (!args) {
+        answer(args.error());
+        return;
+      }
+      auto& follow          = to.followers_[message.id_];
+      follow.run_id_        = args->run_id_;
+      follow.cursor_        = args->after_sequence_;
+      follow.until_settled_ = args->until_settled_;
+      follow.generation_    = ++to.streams_;
+      // Subscribe before the first read, so nothing committed after that read is missed. A hint for a run the
+      // principal turns out not to own only marks a follower that is about to be dropped.
+      follow.wake_ = host_->notifier().subscribe_run(
+          follow.run_id_, [this, session = id, request = message.id_](std::string_view, std::uint64_t) {
+            {
+              auto const guard = std::lock_guard{inbox_mutex_};
+              hints_.emplace(session, request);
+            }
+            wake();
+          });
+      dispatch_follow(id, message.id_, follow, to.principal_, true);
+      return;
+    }
+    using operation = std::expected<std::string, failure> (*)(reader&, std::string_view, std::string_view);
+    auto handler    = operation{};
+    if (op == "run.get") {
+      handler = run_get;
+    } else if (op == "run.list") {
+      handler = run_list;
+    } else if (op == "activity.pending") {
+      handler = activity_pending;
+    } else {
+      answer(invalid(std::format("unknown op \"{}\"", op)));
+      return;
+    }
+    to.open_.insert(message.id_);
+    post([this, id, request = message.id_, principal = to.principal_, args = message.args_json_, handler](reader& from) {
+      auto outcome = std::expected<std::string, failure>{};
+      try {
+        outcome = handler(from, principal, args);
+      } catch (std::exception const& thrown) {
+        outcome = std::unexpected(internal(thrown.what()));
+      }
+      deliver(delivery{.session_    = id,
+                       .request_    = request,
+                       .response_   = wire::response{.id_ = request, .outcome_ = std::move(outcome)},
+                       .follow_     = false,
+                       .step_       = {},
+                       .first_step_ = false,
+                       .generation_ = 0});
+    });
+  }
+
+  auto dispatch_follow(std::uint64_t id, std::uint64_t request, follower& follow, std::string const& principal, bool first)
+      -> void {
+    follow.busy_  = true;
+    follow.dirty_ = false;
+    post([this, id, request, principal, run_id = follow.run_id_, cursor = follow.cursor_, until = follow.until_settled_, first,
+          generation = follow.generation_](reader& from) {
+      auto step = std::expected<follow_step, failure>{};
+      try {
+        if (first) {
+          if (auto owned = owned_run(from, principal, run_id); !owned) {
+            step = std::unexpected(owned.error());
+          }
+        }
+        if (step) {
+          step = follow_once(from, run_id, cursor, until);
+        }
+      } catch (std::exception const& thrown) {
+        step = std::unexpected(internal(thrown.what()));
+      }
+      deliver(delivery{.session_    = id,
+                       .request_    = request,
+                       .response_   = std::nullopt,
+                       .follow_     = true,
+                       .step_       = std::move(step),
+                       .first_step_ = first,
+                       .generation_ = generation});
+    });
+  }
+
+  auto end_stream(session& to, std::uint64_t request, follower const& follow, wire::end_reason reason) -> void {
+    send(to, wire::stream_end{.id_ = request, .reason_ = reason, .cursor_ = follow.cursor_});
+  }
+
+  auto apply(delivery& item) -> void {
+    auto found = sessions_.find(item.session_);
+    if (found == sessions_.end()) {
+      return; // the connection closed while the job ran
+    }
+    auto& to = found->second;
+    if (!item.follow_) {
+      to.open_.erase(item.request_);
+      if (!to.closing_) {
+        send(to, *item.response_);
+      }
+      return;
+    }
+    auto at = to.followers_.find(item.request_);
+    if (at == to.followers_.end() || at->second.generation_ != item.generation_) {
+      return; // cancelled while the job ran, perhaps with its id reused since
+    }
+    auto& follow = at->second;
+    follow.busy_ = false;
+    if (!item.step_) {
+      if (item.first_step_) {
+        send(to, wire::response{.id_ = item.request_, .outcome_ = std::unexpected(item.step_.error())});
+      } else {
+        end_stream(to, item.request_, follow, wire::end_reason::shutdown);
+      }
+      to.followers_.erase(at);
+      return;
+    }
+    auto const queued_before = to.output_.empty();
+    for (auto& data : item.step_->events_) {
+      send(to, wire::event{.id_ = item.request_, .data_json_ = std::move(data)});
+    }
+    follow.cursor_  = item.step_->cursor_;
+    follow.backlog_ = queued_before ? item.step_->events_.size() : follow.backlog_ + item.step_->events_.size();
+    if (item.step_->settled_) {
+      end_stream(to, item.request_, follow, wire::end_reason::terminal);
+      to.followers_.erase(at);
+      return;
+    }
+    if (follow.backlog_ > options_.follow_queue_) {
+      end_stream(to, item.request_, follow, wire::end_reason::lagging);
+      to.followers_.erase(at);
+      return;
+    }
+    if (item.step_->more_ || follow.dirty_) {
+      dispatch_follow(item.session_, item.request_, follow, to.principal_, false);
+    }
+  }
+
+  auto receive(std::uint64_t id, session& to) -> void {
+    auto buffer = std::array<char, 64 * 1024>{};
+    while (true) {
+      auto const read = ::read(to.descriptor_, buffer.data(), buffer.size());
+      if (read > 0) {
+        to.reader_.feed(std::string_view{buffer.data(), static_cast<std::size_t>(read)});
+        continue;
+      }
+      if (read == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+        close(id);
+        return;
+      }
+      if (errno == EINTR) {
+        continue;
+      }
+      break;
+    }
+    auto const uid = ::geteuid();
+    while (!to.closing_) {
+      auto body = to.reader_.next();
+      if (!body) {
+        refuse(to, wire::status::protocol, std::string{body.error().message()});
+        return;
+      }
+      if (!*body) {
+        return;
+      }
+      auto message = wire::parse_client_message(**body);
+      if (!message) {
+        refuse(to, wire::status::protocol, std::string{message.error().message()});
+        return;
+      }
+      if (!to.greeted_) {
+        handshake(id, to, *message, uid);
+        continue;
+      }
+      if (auto const* asked = std::get_if<wire::request>(&*message)) {
+        request(id, to, *asked);
+      } else if (auto const* stop = std::get_if<wire::cancel>(&*message)) {
+        if (auto at = to.followers_.find(stop->id_); at != to.followers_.end()) {
+          end_stream(to, stop->id_, at->second, wire::end_reason::cancelled);
+          to.followers_.erase(at);
+        }
+      } else {
+        refuse(to, wire::status::protocol, "hello was already received");
+      }
+    }
+  }
+
+  auto flush(std::uint64_t id, session& to) -> bool {
+    while (!to.output_.empty()) {
+      auto const written = ::send(to.descriptor_, to.output_.data(), to.output_.size(),
+                                  0
+#if defined(MSG_NOSIGNAL)
+                                      | MSG_NOSIGNAL
+#endif
+      );
+      if (written > 0) {
+        to.output_.erase(0, static_cast<std::size_t>(written));
+        continue;
+      }
+      if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+        return true;
+      }
+      close(id);
+      return false;
+    }
+    for (auto& [request, follow] : to.followers_) {
+      follow.backlog_ = 0;
+    }
+    if (to.closing_) {
+      close(id);
+      return false;
+    }
+    return true;
+  }
+
+  auto close(std::uint64_t id) -> void {
+    auto found = sessions_.find(id);
+    if (found == sessions_.end()) {
+      return;
+    }
+    ::close(found->second.descriptor_);
+    sessions_.erase(found); // destroys the followers' notifier subscriptions, here on the I/O thread
+  }
+
+  auto accept() -> void {
+    while (true) {
+      auto const descriptor = ::accept(listener_, nullptr, nullptr);
+      if (descriptor < 0) {
+        return;
+      }
+      ::fcntl(descriptor, F_SETFD, FD_CLOEXEC);
+#if defined(SO_NOSIGPIPE)
+      auto const on = 1;
+      ::setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
+      // Another uid is closed before a byte is read (ADR-0014, "Principals and isolation").
+      auto const uid = peer_uid(descriptor);
+      if (!uid || *uid != ::geteuid() || !set_nonblocking(descriptor)) {
+        ::close(descriptor);
+        continue;
+      }
+      sessions_.emplace(next_session_++, session{.descriptor_ = descriptor,
+                                                 .reader_     = wire::frame_reader{options_.max_frame_bytes_},
+                                                 .output_     = {},
+                                                 .greeted_    = false,
+                                                 .closing_    = false,
+                                                 .principal_  = {},
+                                                 .open_       = {},
+                                                 .followers_  = {},
+                                                 .streams_    = 0});
+    }
+  }
+
+  auto drain_inbox() -> void {
+    auto byte = std::array<char, 256>{};
+    while (::read(wake_[0], byte.data(), byte.size()) > 0) {
+    }
+    auto items = std::deque<delivery>{};
+    auto woken = std::set<std::pair<std::uint64_t, std::uint64_t>>{};
+    {
+      auto const guard = std::lock_guard{inbox_mutex_};
+      items.swap(deliveries_);
+      woken.swap(hints_);
+    }
+    for (auto const& [id, request] : woken) {
+      if (auto found = sessions_.find(id); found != sessions_.end()) {
+        if (auto at = found->second.followers_.find(request); at != found->second.followers_.end()) {
+          at->second.dirty_ = true;
+        }
+      }
+    }
+    for (auto& item : items) {
+      apply(item);
+    }
+  }
+
+  auto dispatch_dirty() -> void {
+    for (auto& [id, to] : sessions_) {
+      if (to.closing_) {
+        continue;
+      }
+      for (auto& [request, follow] : to.followers_) {
+        if (follow.dirty_ && !follow.busy_) {
+          dispatch_follow(id, request, follow, to.principal_, false);
+        }
+      }
+    }
+  }
+
+  auto mark_all_dirty() -> void {
+    for (auto& [id, to] : sessions_) {
+      for (auto& [request, follow] : to.followers_) {
+        follow.dirty_ = true;
+      }
+    }
+  }
+
+  auto io_thread() -> void {
+    auto next_scan = std::chrono::steady_clock::now() + options_.follow_fallback_;
+    while (!stopping_.load()) {
+      auto polled = std::vector<::pollfd>{{.fd = wake_[0], .events = POLLIN, .revents = 0},
+                                          {.fd = listener_, .events = POLLIN, .revents = 0}};
+      auto ids    = std::vector<std::uint64_t>{};
+      for (auto& [id, to] : sessions_) {
+        auto events = static_cast<short>(to.closing_ ? 0 : POLLIN);
+        if (!to.output_.empty()) {
+          events = static_cast<short>(events | POLLOUT);
+        }
+        polled.push_back({.fd = to.descriptor_, .events = events, .revents = 0});
+        ids.push_back(id);
+      }
+      auto const wait =
+          std::chrono::duration_cast<std::chrono::milliseconds>(next_scan - std::chrono::steady_clock::now()).count();
+      if (::poll(polled.data(), static_cast<::nfds_t>(polled.size()), static_cast<int>(std::clamp<long long>(wait, 0, 1000))) <
+              0 &&
+          errno != EINTR) {
+        break;
+      }
+      if (stopping_.load()) {
+        break;
+      }
+      if ((polled[0].revents & POLLIN) != 0) {
+        drain_inbox();
+      }
+      if ((polled[1].revents & POLLIN) != 0) {
+        accept();
+      }
+      for (std::size_t index = 0; index < ids.size(); ++index) {
+        auto const revents = polled[index + 2].revents;
+        auto       found   = sessions_.find(ids[index]);
+        if (found == sessions_.end() || revents == 0) {
+          continue;
+        }
+        if ((revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+          receive(ids[index], found->second);
+        }
+      }
+      if (std::chrono::steady_clock::now() >= next_scan) {
+        mark_all_dirty();
+        next_scan = std::chrono::steady_clock::now() + options_.follow_fallback_;
+      }
+      dispatch_dirty();
+      for (auto const id : ids) {
+        if (auto found = sessions_.find(id); found != sessions_.end()) {
+          flush(id, found->second);
+        }
+      }
+      // Sessions accepted this round have nothing to flush yet; a session closing with output flushes above.
+    }
+    shutdown_sessions();
+  }
+
+  // Ends every stream with `shutdown` and its cursor, best effort, and closes every connection.
+  auto shutdown_sessions() -> void {
+    for (auto& [id, to] : sessions_) {
+      for (auto const& [request, follow] : to.followers_) {
+        end_stream(to, request, follow, wire::end_reason::shutdown);
+      }
+      to.followers_.clear();
+      for (auto const request : to.open_) {
+        send(to, wire::response{.id_      = request,
+                                .outcome_ = std::unexpected(failure{.code_         = wire::status::unavailable,
+                                                                    .message_      = "the daemon is stopping",
+                                                                    .details_json_ = "{}"})});
+      }
+      auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{500};
+      while (!to.output_.empty() && std::chrono::steady_clock::now() < deadline) {
+        auto const written = ::send(to.descriptor_, to.output_.data(), to.output_.size(),
+                                    0
+#if defined(MSG_NOSIGNAL)
+                                        | MSG_NOSIGNAL
+#endif
+        );
+        if (written > 0) {
+          to.output_.erase(0, static_cast<std::size_t>(written));
+        } else if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+          auto out = ::pollfd{.fd = to.descriptor_, .events = POLLOUT, .revents = 0};
+          ::poll(&out, 1, 50);
+        } else {
+          break;
+        }
+      }
+      ::close(to.descriptor_);
+    }
+    sessions_.clear();
+  }
+};
+
+/// @endcond
+
+// ---------------------------------------------------------------------------
+// server
+
+server::server(std::unique_ptr<state> started) noexcept : _state(std::move(started)) {
+}
+
+auto server::start(runtime::runtime& host, daemon_lock const& lock, serve_options options) -> std::expected<server, error> {
+  if (options.max_frame_bytes_ == 0 || options.max_frame_bytes_ > wire::max_frame_bytes_ceiling) {
+    return std::unexpected(
+        error{error_code::invalid, std::format("the frame limit must be from 1 byte through {}", wire::max_frame_bytes_ceiling)});
+  }
+  if (options.max_in_flight_ == 0 || options.read_threads_ == 0 || options.follow_queue_ == 0 ||
+      options.follow_fallback_ <= std::chrono::milliseconds::zero()) {
+    return std::unexpected(
+        error{error_code::invalid, "in-flight requests, read threads, the follow queue and the fallback must be positive"});
+  }
+  auto const database = host.database().path();
+  if (database.empty() || database == ":memory:") {
+    return std::unexpected(error{error_code::invalid, "a daemon serves a database file, not an in-memory database"});
+  }
+  if (std::filesystem::weakly_canonical(lock.database()) != std::filesystem::weakly_canonical(database)) {
+    return std::unexpected(error{error_code::invalid,
+                                 std::format("the daemon lock is for {}, not {}", lock.database().string(), database.string())});
+  }
+  auto s             = std::make_unique<state>();
+  s->host_           = &host;
+  s->database_       = database;
+  s->socket_         = options.socket_.empty() ? socket_path(database) : options.socket_;
+  s->options_        = std::move(options);
+  s->served_         = host.served();
+  s->engine_version_ = version::to_string(version::current);
+  auto listener      = listen_at(s->socket_);
+  if (!listener) {
+    return std::unexpected(std::move(listener.error()));
+  }
+  s->listener_ = *listener;
+  if (::pipe(s->wake_.data()) != 0 || !set_nonblocking(s->wake_[0]) || !set_nonblocking(s->wake_[1])) {
+    auto failure = system_error("cannot create the wake pipe");
+    ::close(s->listener_);
+    return std::unexpected(std::move(failure));
+  }
+  for (auto const descriptor : s->wake_) {
+    ::fcntl(descriptor, F_SETFD, FD_CLOEXEC);
+  }
+  for (std::size_t thread = 0; thread < s->options_.read_threads_; ++thread) {
+    s->pool_.emplace_back([raw = s.get()] { raw->pool_thread(); });
+  }
+  s->io_ = std::thread([raw = s.get()] { raw->io_thread(); });
+  return server{std::move(s)};
+}
+
+auto server::stop() -> void {
+  if (!_state || _state->listener_ < 0) {
+    return;
+  }
+  auto& s = *_state;
+  s.stopping_.store(true);
+  // Remove the socket first, while the lock is still held, so no client connects to a stopping daemon.
+  auto status = std::error_code{};
+  std::filesystem::remove(s.socket_, status);
+  s.wake();
+  if (s.io_.joinable()) {
+    s.io_.join();
+  }
+  {
+    auto const guard = std::lock_guard{s.jobs_mutex_};
+    s.jobs_closed_   = true;
+    s.jobs_.clear();
+  }
+  s.jobs_ready_.notify_all();
+  for (auto& thread : s.pool_) {
+    if (thread.joinable()) {
+      thread.join();
+    }
+  }
+  ::close(s.listener_);
+  s.listener_ = -1;
+  for (auto& descriptor : s.wake_) {
+    ::close(descriptor);
+    descriptor = -1;
+  }
+}
+
+server::~server() {
+  stop();
+}
+
+server::server(server&& other) noexcept = default;
+
+auto server::operator=(server&& other) noexcept -> server& {
+  if (this != &other) {
+    stop();
+    _state = std::move(other._state);
+  }
+  return *this;
+}
+
+auto server::socket() const -> std::filesystem::path const& {
+  return _state->socket_;
+}
+
+} // namespace centurion::engine::transport

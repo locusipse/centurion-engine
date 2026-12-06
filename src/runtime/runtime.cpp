@@ -785,6 +785,14 @@ auto runtime::pending_activities(std::optional<std::string_view> run_id)
   return std::move(*groups);
 }
 
+auto runtime::served() const -> served_activities {
+  return served_activities{.activities_ = _state->activity_registry.served(), .contracts_ = _state->resolvable_contracts};
+}
+
+auto runtime::notifier() noexcept -> notify::run_notifier& {
+  return _state->notifier;
+}
+
 auto runtime::evaluators() noexcept -> workflow::evaluator_registry& {
   return _state->evaluators;
 }
