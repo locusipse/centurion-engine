@@ -171,6 +171,7 @@ return workflow.complete(result))lua");
   auto const began   = std::chrono::steady_clock::now();
   auto       blocked = invoke(space, {"script", "run", space.path("act.lua"), "--wait", "--timeout", "60"});
   CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds{30});
+  INFO(blocked.out_ << blocked.err_);
   CHECK(blocked.code_ == static_cast<int>(cmdlib::exit_code::run_waiting));
   CHECK(blocked.out_.find("waiting_activity") != std::string::npos);
   CHECK(blocked.err_.find("blocked: it waits on activity type unserved.type (pure)") != std::string::npos);
@@ -321,4 +322,58 @@ TEST_CASE("serve refuses a database another daemon holds (ADR-0014)", "[cli][ser
   auto const refused = invoke(space, {"serve"});
   CHECK(refused.code_ == static_cast<int>(cmdlib::exit_code::failure));
   CHECK(refused.err_ == std::format("error: conflict: database is served by pid {}\n", ::getpid()));
+}
+
+TEST_CASE("while a daemon serves the database, starts go through it, and --local is refused (ADR-0014)", "[cli][client]") {
+  namespace rt        = centurion::engine::runtime;
+  namespace transport = centurion::engine::transport;
+  workspace space;
+  space.write("echo.lua", "return workflow.complete(workflow.input())");
+  space.write("act.lua", R"lua(return workflow.complete(workflow.activity("a", "unserved.type", [[{"v":1}]])))lua");
+  auto lock = transport::daemon_lock::acquire(space.path("engine.db"));
+  REQUIRE(lock.has_value());
+  auto host = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = space.path("engine.db")}});
+  REQUIRE(host.has_value());
+  REQUIRE(host->recover().has_value());
+  REQUIRE(host->start().has_value());
+  auto server = transport::server::start(*host, *lock, {});
+  REQUIRE(server.has_value());
+
+  auto const script = [&](std::vector<std::string> extra) {
+    auto words = std::vector<std::string>{"--principal",      "alice",      "script",  "run",       space.path("echo.lua"),
+                                          "--engine-version", "lua-5.5-v9", "--input", R"({"n":1})"};
+    words.insert(words.end(), extra.begin(), extra.end());
+    return invoke(space, std::move(words));
+  };
+  auto waited = script({"--wait", "--timeout", "20"});
+  INFO(waited.err_);
+  CHECK(waited.code_ == 0);
+  CHECK(waited.out_.find("completed") != std::string::npos);
+  CHECK(waited.out_.find(R"(result: {"n":1})") != std::string::npos);
+
+  // The daemon's principal is the CLI's (ADR-0027): reading the file as alice lists the run.
+  auto const listed = invoke(space, {"--principal", "alice", "run", "list", "--all"});
+  CHECK(listed.out_.find(waited.out_.substr(0, waited.out_.find(' '))) != std::string::npos);
+
+  auto started = script({});
+  CHECK(started.code_ == 0);
+
+  auto local = script({"--local"});
+  CHECK(local.code_ == static_cast<int>(cmdlib::exit_code::failure));
+  CHECK(local.err_.find("--local is refused while a daemon serves it") != std::string::npos);
+
+  auto unnamed = invoke(space, {"--principal", "Alice Smith", "script", "run", space.path("echo.lua")});
+  CHECK(unnamed.code_ == static_cast<int>(cmdlib::exit_code::usage));
+
+  // On the default engine version an activity nothing serves stays pending (ADR-0010), and --wait says so at once.
+  auto const began = std::chrono::steady_clock::now();
+  auto blocked     = invoke(space, {"--principal", "alice", "script", "run", space.path("act.lua"), "--wait", "--timeout", "60"});
+  INFO(blocked.out_ << blocked.err_);
+  CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds{30});
+  CHECK(blocked.code_ == static_cast<int>(cmdlib::exit_code::run_waiting));
+  CHECK(blocked.err_.find("blocked: it waits on activity type unserved.type (pure), which the daemon doesn't serve") !=
+        std::string::npos);
+
+  server->stop();
+  REQUIRE(host->stop().has_value());
 }

@@ -11,8 +11,9 @@ encoding, and a client should check itself against them.
 (`centurion.engine.transport`) serves every operation below: reads, follows,
 and the mutations of rollout phase 2 (starts, run control and answers).
 `centurion.engine.client` is the C++ client, and the shared-daemon example
-follows runs with it. `centurion-workflow` client mode is the rest of phase 2,
-and remote workers are phase 3.
+follows runs with it. `centurion-workflow` starts runs through a daemon when
+one serves the database (client mode, [CLI](cli.md#client-mode)). Remote
+workers are phase 3.
 
 ## Connecting
 

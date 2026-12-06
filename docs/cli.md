@@ -5,9 +5,10 @@ command that needs workflows to make progress (`--wait`) runs the engine's
 scheduler itself, and every other command reads or writes the store and exits.
 `serve` is the engine daemon
 ([ADR-0014](adr/0014-shared-engine-daemon.md)): it owns the database and
-serves the [protocol](protocol.md) on a socket. Commands don't connect to it
-yet; that is client mode, in ADR-0014's rollout phase 2. Read-only commands can run against the same file at any
-time, because the database is in WAL mode.
+serves the [protocol](protocol.md) on a socket. While a daemon serves the
+database, `run start` and `script run` go through it ([client
+mode](#client-mode)). Every other command still reads or writes the file,
+which is safe at any time because the database is in WAL mode.
 
 The binary lives in `src/cmds/centurion-workflow/` ([layout](#layout)). It
 drives `centurion.engine.runtime`
@@ -31,8 +32,8 @@ drives `centurion.engine.runtime`
 | `bundle list` | the bundles the principal may start; the published version is marked |
 | `bundle publish <name@ver>` / `bundle retire <name@ver>` | choose the version a bare-name start selects, or stop admitting new runs of a version |
 | `script check <file> [--input JSON] [--engine-version V]` | evaluate the script once against an empty history and store nothing: what a new run's first step would decide, including syntax and runtime errors |
-| `script run <file> [--input JSON] [--engine-version V] [--wait] [--timeout S]` | install the script as a `generated` definition named `script:<stem>` and start a run of it, owned by the principal |
-| `run start <name[@ver]> [--input JSON] [--key K] [--wait] [--timeout S]` | start a bundle run: the published version, or the version named |
+| `script run <file> [--input JSON] [--engine-version V] [--wait] [--timeout S] [--local]` | install the script as a `generated` definition named `script:<stem>` and start a run of it, owned by the principal; through the daemon when one serves the database ([client mode](#client-mode)) |
+| `run start <name[@ver]> [--input JSON] [--key K] [--wait] [--timeout S] [--local]` | start a bundle run: the published version, or the version named; through the daemon when one serves the database |
 | `run list [--all]` | the runs the principal owns that aren't finished, or all the runs it owns, newest first; other principals' runs never appear ([ADR-0014](adr/0014-shared-engine-daemon.md#principals-and-isolation)). An operator who wants every run reads the file with `run export` or SQL |
 | `run show <id>` | one run: status, result, error, and its pending activities, marked by whether this binary serves them |
 | `run history <id>` | the run's event history |
@@ -154,6 +155,32 @@ activity type <type> (<effect>), which no handler in this process serves`.
 `run show` lists the run's pending activities and whether this binary serves
 them. The binary can share a database with a consumer that serves its own
 activities, and never takes the consumer's work.
+
+## Client mode
+
+When a daemon serves the database (`serve` holds its lock), `run start` and
+`script run` become clients ([ADR-0014](adr/0014-shared-engine-daemon.md)):
+
+- They connect to `<database>.sock` with `--principal` as the scope, so the
+  run's owner is the same principal as in-process
+  ([ADR-0027](adr/0027-own-uid-callers-are-principals-by-scope.md)). A
+  `--principal` that can't be a scope (1 to 64 of `a-z`, `0-9`, `.`, `_`
+  and `-`) is a usage error while a daemon serves the file.
+- The daemon starts the run and evaluates it, with the activities it serves.
+  Without `--wait` the command prints the run and exits. With `--wait` it
+  follows the run over the socket until it settles, then prints it and exits
+  with the run's [exit code](#exit-codes). A run waiting on an activity the
+  daemon doesn't serve exits `4` at once, with `blocked: it waits on
+  activity type <type> (<effect>), which the daemon doesn't serve`.
+- `--local` starts and evaluates in this process instead. It is refused
+  while a daemon serves the database, with `conflict: database is served by
+  pid N; --local is refused while a daemon serves it`. With no daemon,
+  `--local` changes nothing.
+- A daemon started with `--socket` elsewhere isn't found: client mode uses
+  the default socket.
+
+Other commands still read and write the file directly, as the same
+principal.
 
 ## Exit codes
 

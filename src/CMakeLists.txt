@@ -37,7 +37,7 @@ foreach(_ce_domain IN ITEMS store workflow activity extension lua scheduler)
   centurion_engine_allow_domain_dependency(runtime ${_ce_domain})
 endforeach()
 # The command families (ADR-0025) drive the runtime and read what it stores.
-foreach(_ce_domain IN ITEMS store workflow scheduler runtime transport)
+foreach(_ce_domain IN ITEMS store workflow scheduler runtime transport client)
   centurion_engine_allow_domain_dependency(commands ${_ce_domain})
 endforeach()
 foreach(_ce_domain IN ITEMS store runtime)
