@@ -9,8 +9,9 @@ encoding, and a client should check itself against them.
 **Status, 2026-12-05.** The framing, handshake and envelope are built in
 `centurion.engine.wire`. `centurion-workflow serve` serves the read side
 (`centurion.engine.transport`): `run.get`, `run.list`, `run.follow` and
-`activity.pending`. Mutations, client mode and remote workers come in
-ADR-0014's rollout phases 2 and 3.
+`activity.pending`. `centurion.engine.client` is the C++ client, and the
+shared-daemon example follows runs with it. Mutations, client mode and remote
+workers come in ADR-0014's rollout phases 2 and 3.
 
 ## Connecting
 

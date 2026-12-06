@@ -61,21 +61,26 @@ auto open_daemon(std::filesystem::path const& database, std::chrono::millisecond
   return runtime::runtime::open({.database_ = {.path_ = database}, .extensions_ = registry});
 }
 
-auto serve(runtime::runtime& daemon) -> std::expected<void, runtime::error> {
+auto serve(runtime::runtime& daemon, transport::daemon_lock const& lock) -> std::expected<transport::server, std::string> {
   if (auto recovered = daemon.recover(); !recovered) {
-    return std::unexpected(recovered.error());
+    return std::unexpected(std::string{recovered.error().message()});
   }
   if (auto installed = runtime::install_bundles(
           daemon.bundles(), std::filesystem::path{EXAMPLE_DIR} / "bundles", [&daemon] { return daemon.new_identifier(); },
           runtime::utc_now());
       !installed) {
-    return std::unexpected(installed.error());
+    return std::unexpected(std::string{installed.error().message()});
   }
   if (auto started = daemon.start(); !started) {
-    return std::unexpected(started.error());
+    return std::unexpected(std::string{started.error().message()});
+  }
+  auto listening = transport::server::start(daemon, lock, {});
+  if (!listening) {
+    static_cast<void>(daemon.stop());
+    return std::unexpected(std::string{listening.error().message()});
   }
   std::ofstream(ready_file(daemon.database().path())) << ::getpid() << '\n';
-  return {};
+  return std::move(*listening);
 }
 
 auto ready_file(std::filesystem::path const& database) -> std::filesystem::path {

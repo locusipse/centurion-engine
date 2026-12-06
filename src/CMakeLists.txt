@@ -10,6 +10,7 @@ add_subdirectory(lua)
 add_subdirectory(scheduler)
 add_subdirectory(runtime)
 add_subdirectory(transport)
+add_subdirectory(client)
 add_subdirectory(commands)
 add_subdirectory(cmds/centurion-workflow)
 
