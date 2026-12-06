@@ -1,6 +1,6 @@
 # ADR 0032 — The effect log: every capability call, recorded beside the history
 
-**Status** · Proposed (2026-12-06). Needs the owner's approval. Records the
+**Status** · Accepted (2026-12-06), by the owner. Records the
 calls of [ADR-0030](0030-capabilities-and-grants-on-the-run.md)'s
 capabilities, and serves [ADR-0031](0031-lua-activities-over-capabilities.md)'s
 retry rules.

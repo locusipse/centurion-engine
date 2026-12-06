@@ -1,6 +1,6 @@
 # ADR 0030 — Capabilities: a native interface the host implements, and grants on the run
 
-**Status** · Proposed (2026-12-06). Needs the owner's approval. Goes with
+**Status** · Accepted (2026-12-06), by the owner. Goes with
 [ADR-0031](0031-lua-activities-over-capabilities.md) (Lua activities) and
 [ADR-0032](0032-the-effect-log.md) (the effect log).
 
@@ -196,7 +196,7 @@ activity or a native handler (decided by the owner on 2026-12-06).
 - [ADR-0019](0019-intent-gates-dispatch.md) (effect evidence),
   [ADR-0020](0020-call-options-and-failures-as-values.md) (failures as values),
   [ADR-0015](0015-child-workflows-and-fan-out.md) (child runs),
-  [ADR-0029](0029-lua-modules-frozen-with-the-run.md) (Lua modules, proposed),
+  [ADR-0029](0029-lua-modules-frozen-with-the-run.md) (Lua modules),
   [ADR-0031](0031-lua-activities-over-capabilities.md),
   [ADR-0032](0032-the-effect-log.md).
 - `src/extension/` (the registry and contract authorization), `src/runtime/`

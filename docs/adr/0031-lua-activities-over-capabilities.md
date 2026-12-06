@@ -1,6 +1,6 @@
 # ADR 0031 — Lua activities over capabilities, retried call by call
 
-**Status** · Proposed (2026-12-06). Needs the owner's approval. Builds on
+**Status** · Accepted (2026-12-06), by the owner. Builds on
 [ADR-0030](0030-capabilities-and-grants-on-the-run.md) (capabilities) and
 records its calls in [ADR-0032](0032-the-effect-log.md) (the effect log).
 
@@ -174,8 +174,7 @@ decision.
   [ADR-0008](0008-regular-expressions-over-re2.md) (the standard library),
   [ADR-0019](0019-intent-gates-dispatch.md) (intents),
   [ADR-0020](0020-call-options-and-failures-as-values.md) (retry policy and
-  failures), [ADR-0029](0029-lua-modules-frozen-with-the-run.md) (modules,
-  proposed), [ADR-0030](0030-capabilities-and-grants-on-the-run.md),
+  failures), [ADR-0029](0029-lua-modules-frozen-with-the-run.md) (modules), [ADR-0030](0030-capabilities-and-grants-on-the-run.md),
   [ADR-0032](0032-the-effect-log.md).
 - `src/lua/` (the sandbox), `src/activity/` (the worker), `src/extension/`
   (registration).
