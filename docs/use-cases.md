@@ -155,7 +155,7 @@ the boundary test, so an application with no AI in it could use it.
 
 | Candidate | Today | Shapes |
 |---|---|---|
-| Lua modules shared between workflows | A workflow is one file with no `require`, so shared helpers are copied, and a host can't ship a Lua library. Proposed: `require` of bundle and host modules, frozen with the definition, [ADR-0029](adr/0029-lua-modules-frozen-with-the-run.md). Centurion's Lua activities ([ADR-0031](adr/0031-lua-activities-over-capabilities.md), proposed) and `_eval.lua` evals need it | S1–S19 (shared helpers) |
+| Lua modules shared between workflows | A workflow is one file with no `require`, so shared helpers are copied, and a host can't ship a Lua library. Accepted, not built: `require` of bundle and host modules, frozen with the definition, [ADR-0029](adr/0029-lua-modules-frozen-with-the-run.md). Centurion's Lua activities ([ADR-0031](adr/0031-lua-activities-over-capabilities.md), proposed) and `_eval.lua` evals need it | S1–S19 (shared helpers) |
 | Cheaper evaluation of long runs | Every evaluation replays the whole history in a fresh Lua state, within 4 MiB and about 1M instructions (fixed defaults in `src/lua/lua.cppm`, not set through `runtime_options`). Options: history rollover, a snapshot, or a configurable evaluation budget | S4, S5 |
 | Runs longer than 24 hours | The run deadline is capped at 24 hours | S17 |
 | Live activity progress | `evidence_publisher::publish_checkpoint` records progress durably and callers can poll it; there is no push. [ADR-0014](adr/0014-shared-engine-daemon.md) defers progress on the follow stream to a later ADR | S19 |

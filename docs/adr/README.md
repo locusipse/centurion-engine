@@ -46,7 +46,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0024](0024-proven-overruns-settle-in-full.md) | A proven outcome settles its actual size, marked as an overrun | Accepted |
 | [0025](0025-consumer-binaries-share-the-engine-commands.md) | Consumer binaries share the engine's commands | Accepted |
 | [0027](0027-own-uid-callers-are-principals-by-scope.md) | A daemon's own-uid callers are principals by scope | Accepted |
-| [0029](0029-lua-modules-frozen-with-the-run.md) | Workflows load Lua modules, frozen with the definition | Proposed |
+| [0029](0029-lua-modules-frozen-with-the-run.md) | Workflows load Lua modules, frozen with the definition | Accepted |
 
 The first consumer was called herdr-prompter until 2026-12-01 and is now
 [impulsor](https://github.com/locumipsum/impulsor) (binary

@@ -1,6 +1,6 @@
 # ADR 0029 — Workflows load Lua modules, frozen with the definition
 
-**Status** · Proposed (2026-12-06). Needs the owner's approval.
+**Status** · Accepted (2026-12-06), by the owner.
 
 ## Context
 
