@@ -14,9 +14,8 @@ Consumers have outgrown one file:
 - **Shared helpers.** media-vault's workflows (use cases S1–S19) repeat the
   same pieces: building a batch, a retry policy table, validating an input.
   Today each workflow has to copy them.
-- **A host's own library.** Centurion wraps its activities in Lua modules
-  (`model.lua`, `claude.lua`), and its eval framework loads an eval file
-  beside the module it evaluates, `<name>_eval.lua` (Centurion ADR-0061,
+- **A host's own library.** Centurion's eval framework loads an eval file
+  beside the Lua file it evaluates, `<name>_eval.lua` (Centurion ADR-0061,
   proposed). Neither can work without loading a second file.
 
 A consumer could concatenate files into one source before installing. But
@@ -40,7 +39,7 @@ frozen with its definition.** This lands on a new engine version,
    that way is refused at install. `script run` gets the same from
    `--modules DIR`.
 2. **The host.** A consumer registers named modules in `runtime_options`
-   (`lua_modules_`), for example Centurion's `claude`. A bundle module with
+   (`lua_modules_`), for example a consumer's shared `retry_policies`. A bundle module with
    the same name as a host module is refused at install, so a name always
    means one thing.
 
@@ -54,7 +53,7 @@ frozen with its definition.** This lands on a new engine version,
   changed module is a new definition version, as a changed entry is today.
 - **A run loads modules only from its definition's map, from the stored
   sources.** Replay never reads the bundle directory or the host's current
-  modules. A host that changes `claude.lua` affects new definitions only, and
+  modules. A host that changes a module affects new definitions only, and
   an old run replays the code it ran with. This is what lets a consumer pin
   everything but one input (Centurion's evals).
 
@@ -102,8 +101,10 @@ is no definition command today, so this is its first.
 - [ADR-0022](0022-signals.md) (`lua-5.5-v9`, the version this extends),
   [ADR-0015](0015-child-workflows-and-fan-out.md),
   [use cases](../use-cases.md) (media-vault's workflows).
-- Centurion [ADR-0059](https://github.com/locumipsum/centurion/blob/main/docs/adr/0059-model-call-activity-and-content-blocks.md)
-  and [ADR-0061](https://github.com/locumipsum/centurion/blob/main/docs/adr/0061-lua-evals-beside-the-code.md)
-  (both proposed): the Lua modules and evals that need this.
+- Centurion [ADR-0061](https://github.com/locumipsum/centurion/blob/main/docs/adr/0061-lua-evals-beside-the-code.md)
+  (proposed): the evals that need this.
+- [ADR-0031](0031-lua-activities-over-capabilities.md) (proposed): Lua
+  activities `require` modules through the same mechanism, and pin their
+  sources in the same content-addressed store.
 - `src/lua/` (the sandbox), `src/store/` (definitions), `src/runtime/`
   (bundles and `runtime_options`).
