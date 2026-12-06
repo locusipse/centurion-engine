@@ -1,14 +1,14 @@
 /// @file
 /// @brief Implements the `db` command family.
-module centurion.engine.cmd.centurion_workflow.handlers.db;
+module centurion.engine.commands.handlers.db;
 
 import std;
-import centurion.engine.cmd.centurion_workflow.context;
-import centurion.engine.cmd.centurion_workflow.handlers.shared;
+import centurion.engine.commands.context;
+import centurion.engine.commands.handlers.shared;
 import centurion.engine.json;
 import centurion.engine.store;
 
-namespace centurion::engine::cmd::centurion_workflow::handlers {
+namespace centurion::engine::commands::handlers {
 
 namespace {
 
@@ -79,4 +79,4 @@ auto add_db_commands(cli::application& application, runtime::runtime_options con
   return {};
 }
 
-} // namespace centurion::engine::cmd::centurion_workflow::handlers
+} // namespace centurion::engine::commands::handlers

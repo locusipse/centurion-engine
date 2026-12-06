@@ -184,16 +184,20 @@ back once its lease expires, 30 seconds at most by default
 
 ```text
 src/libs/cli/                      centurion.engine.cli: the CLI11 wrapper (no workflow concepts)
-src/cmds/centurion-workflow/
-  main.cpp                         builds the application and runs it
-  application.cppm                 make_application: globals plus every handler family
-  context.cppm                     exit codes, the per-invocation context, bind()
+src/commands/                      centurion.engine.commands: the command families (ADR-0025)
+  commands.cppm                    family, add_commands(application, base, families)
+  context.cppm                     exit codes, the per-invocation context, global_defaults, add_globals, bind()
   handlers/shared/                 rendering, failure reporting, driving a run to settlement
   handlers/db/                     db migrate, db status
   handlers/bundle/                 bundle install, list, publish, retire
   handlers/script/                 script check, script run
   handlers/run/                    run start, list, show, history, pause, resume, cancel, replay, export
+  handlers/interaction/            interaction list, interaction answer
   handlers/serve/                  serve
+  commands.t.cpp                   the families as a consumer binary uses them
+src/cmds/centurion-workflow/
+  main.cpp                         builds the application and runs it
+  application.cppm                 make_application: centurion-workflow's globals plus every family
   centurion_workflow.t.cpp         end-to-end tests through make_application
 ```
 
@@ -201,46 +205,42 @@ Each `handlers/<domain>/` directory owns one command family. It exports
 `add_<domain>_commands(application, base)`, and its handlers take
 `(cli::arguments const&, context&)` and return an `exit_code`. `bind` turns
 a handler into the library's handler and opens a fresh `context` for each
-invocation from the global options. The binary's modules are
-`centurion.engine.cmd.centurion_workflow.*`, and they're private to the
-executable.
+invocation from the global options.
 
-The handlers belong to this binary. If a second binary ever lands under
-`src/cmds/`, `handlers/` moves up to a common level and each binary picks
-the families it wants.
+The families are public API ([ADR-0025](adr/0025-consumer-binaries-share-the-engine-commands.md)):
+any binary built on `centurion.engine.cli` may add them, and this page
+documents them once for all of them. An incompatible change to a command,
+option, exit code or `--json` output raises the engine's major version.
 
 ### Building another binary
 
-A consumer such as impulsor builds its own binary the same way. It
-uses `centurion.engine.cli` for parsing and `centurion.engine.runtime` for
-the engine, writes its own handlers, and supplies its activities through
-`runtime_options::extensions_`, which turns on the contract-resolving host
-surfaces:
+A consumer builds its own binary so that the commands serve its own
+activities. It declares the global options with its own defaults, adds the
+families it wants over a runtime composition that carries its extensions
+(`runtime_options::extensions_`, which turns on the contract-resolving host
+surfaces), and may add its own commands beside them:
 
 ```cpp
 import centurion.engine.cli;
+import centurion.engine.commands;
 import centurion.engine.runtime;
 
 auto main(int argc, char** argv) -> int {
-  namespace cli = centurion::engine::cli;
-  namespace rt  = centurion::engine::runtime;
-  auto options        = rt::runtime_options{.extensions_ = make_extensions()};
-  cli::application app("impulsor", "Scripted live chats with coding agents");
-  app.add_global({.name_ = "database", .help_ = "SQLite database file", .default_ = "impulsor.db"});
-  app.add(cli::command{
-      .path_    = {"prompt", "send"},
-      .help_    = "send a prompt",
-      .options_ = {{.name_ = "to", .help_ = "pane"}},
-      .handler_ = [options](cli::arguments const& args, cli::streams& io) {
-        auto run_options            = options;
-        run_options.database_.path_ = *args.value("database");
-        auto host                   = rt::runtime::open(run_options);
-        // ...
-        return 0;
-      }});
+  namespace cli      = centurion::engine::cli;
+  namespace commands = centurion::engine::commands;
+  namespace rt       = centurion::engine::runtime;
+  auto base = rt::runtime_options{.extensions_ = make_extensions()};
+  cli::application app("centurion", "Agent loops as Lua workflows");
+  commands::add_globals(app, {.database_variable_ = "CENTURION_DATABASE", .database_file_ = "centurion.db"});
+  commands::add_commands(app, base);  // every family; or pass a span of commands::family
+  app.add(cli::command{.path_ = {"version"}, .help_ = "print versions", .handler_ = print_versions});
   return app.run({argv, static_cast<std::size_t>(argc)}, std::cout, std::cerr);
 }
 ```
+
+A consumer with commands of its own entirely, such as impulsor's `run`,
+writes handlers on `centurion.engine.cli` and `centurion.engine.runtime`
+directly, and may still add the families whose paths it doesn't use.
 
 The library refuses a command path or a global option that is already
 registered. A complete consumer, with an activity and a bundle, is the

@@ -12,7 +12,7 @@ host, activities) is in the [host surfaces](cli.md#host-surfaces), the
   `centurion.engine.<name>` and its namespace is `centurion::engine::<name>`.
   The directory names `libs/` and `cmds/` do not appear in module names.
 - A binary's own modules are `centurion.engine.cmd.<binary>.<name>`, with
-  the binary's name in `snake_case`: `centurion.engine.cmd.centurion_workflow.handlers.run`.
+  the binary's name in `snake_case`: `centurion.engine.cmd.centurion_workflow.application`.
   They are private to the executable target.
 - An example's modules are `centurion.engine.example.<example>.<name>`, with
   the example's name in `snake_case`: `centurion.engine.example.hello_activity.greeter`.
@@ -31,8 +31,8 @@ src/cmds/centurion-workflow ──► src/<domain> ──► src/libs/<library> 
 | Layer | Directory | Holds |
 |---|---|---|
 | lib | `src/libs/<library>/` | facilities with no workflow concepts: version, error, JSON, logging, async, notify, crypto, command-line parsing |
-| domain | `src/<domain>/` | the engine itself: store, workflow, lua, activity, extension, the scheduler, and the runtime composition |
-| cmd | `src/cmds/<command>/` | a binary: its entry point, its context, and its command handlers in `handlers/<domain>/` |
+| domain | `src/<domain>/` | the engine itself: store, workflow, lua, activity, extension, the scheduler, the runtime composition, and the command families any binary can add |
+| cmd | `src/cmds/<command>/` | a binary: its entry point and the assembly of its command tree |
 | example | `src/examples/<example>/` | a small consumer of the engine, built and tested but never installed ([examples](../src/examples/README.md)) |
 
 `cmake/architecture.cmake` enforces this at configure time: libraries depend
@@ -67,7 +67,8 @@ repository.
 | `scheduler` | domain | (new, [ADR-0009](adr/0009-runtime-scheduling-policies.md)) the pass and when it runs; replaces the workflow and activity supervisors and takes run-control reconciliation from `runtime` | after P4 | built |
 | `runtime` | domain | minimal composition (plan 3.4): recovery, bundle loading and starts, and starting the scheduler | P4 | built |
 | `cli` | lib | `etc.argpcli` (over CLI11): command trees, global options, help and usage | P4 | built |
-| `centurion-workflow` | cmd | (new) the engine's binary, with a handler family per domain ([CLI](cli.md)) | P4 | built |
+| `commands` | domain | (new, [ADR-0025](adr/0025-consumer-binaries-share-the-engine-commands.md)) the command families, one per domain, for any binary ([CLI](cli.md#layout)) | after P4 | built |
+| `centurion-workflow` | cmd | (new) the engine's binary: every command family with its own defaults ([CLI](cli.md)) | P4 | built |
 
 Not moving:
 

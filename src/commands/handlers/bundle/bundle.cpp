@@ -1,14 +1,14 @@
 /// @file
 /// @brief Implements the `bundle` command family.
-module centurion.engine.cmd.centurion_workflow.handlers.bundle;
+module centurion.engine.commands.handlers.bundle;
 
 import std;
-import centurion.engine.cmd.centurion_workflow.context;
-import centurion.engine.cmd.centurion_workflow.handlers.shared;
+import centurion.engine.commands.context;
+import centurion.engine.commands.handlers.shared;
 import centurion.engine.json;
 import centurion.engine.store;
 
-namespace centurion::engine::cmd::centurion_workflow::handlers {
+namespace centurion::engine::commands::handlers {
 
 namespace {
 
@@ -135,4 +135,4 @@ auto add_bundle_commands(cli::application& application, runtime::runtime_options
   return {};
 }
 
-} // namespace centurion::engine::cmd::centurion_workflow::handlers
+} // namespace centurion::engine::commands::handlers

@@ -1,18 +1,18 @@
 /// @file
-/// @brief Helpers every `centurion-workflow` handler family uses: rendering runs and events,
+/// @brief Helpers every command family uses: rendering runs and events,
 /// reporting failures, reading files, and driving a run to settlement.
-export module centurion.engine.cmd.centurion_workflow.handlers.shared;
+export module centurion.engine.commands.handlers.shared;
 
 import std;
 import centurion.engine.cli;
-import centurion.engine.cmd.centurion_workflow.context;
+import centurion.engine.commands.context;
 import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.scheduler;
 import centurion.engine.store;
 import centurion.engine.workflow;
 
-namespace centurion::engine::cmd::centurion_workflow::handlers {
+namespace centurion::engine::commands::handlers {
 
 /// Returns a run status's name.
 /// @param status The status.
@@ -97,4 +97,4 @@ export auto drive(runtime::runtime& host, context& invocation, std::string_view 
 /// @return The timeout.
 export [[nodiscard]] auto wait_timeout(cli::arguments const& args) -> std::chrono::milliseconds;
 
-} // namespace centurion::engine::cmd::centurion_workflow::handlers
+} // namespace centurion::engine::commands::handlers
