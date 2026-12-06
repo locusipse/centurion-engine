@@ -15,13 +15,13 @@ against a daemon someone started and keeps up.
 
 Centurion wants a third, which its previous daemon had
 (Centurion ADR-0049, ADR-0050, ADR-0051 and ADR-0053, at the tag
-[`legacy/daemon-final`](https://github.com/locumipsum/centurion/tree/legacy/daemon-final/docs/adr)).
+[`legacy/daemon-final`](https://github.com/locusipse/centurion/tree/legacy/daemon-final/docs/adr)).
 A command that needs a daemon **starts one when none is running**, joins
 it, and the daemon **retires after an idle cooldown**. The user never
 manages a process, yet runs still have one owner that pushes events and
 fires timers while work is live. Centurion's owner chose this for the
 rebuilt `centuriond`
-([Centurion ADR-0058](https://github.com/locumipsum/centurion/blob/main/docs/adr/0058-centurion-consumes-centurion-engine.md),
+([Centurion ADR-0058](https://github.com/locusipse/centurion/blob/main/docs/adr/0058-centurion-consumes-centurion-engine.md),
 decision 7).
 
 Nothing about it is specific to AI. media-vault's CLIs (`mediavault run`)
