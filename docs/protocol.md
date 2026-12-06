@@ -12,8 +12,10 @@ encoding, and a client should check itself against them.
 and the mutations of rollout phase 2 (starts, run control and answers).
 `centurion.engine.client` is the C++ client, and the shared-daemon example
 follows runs with it. `centurion-workflow` starts runs through a daemon when
-one serves the database (client mode, [CLI](cli.md#client-mode)). Remote
-workers are phase 3.
+one serves the database (client mode, [CLI](cli.md#client-mode)). With
+`serve --remote-contracts`, the daemon also serves the remote-worker
+operations of phase 3 ([below](#remote-workers)); a C++ worker client is
+still to come.
 
 ## Connecting
 
@@ -139,9 +141,9 @@ and `nondeterministic`. `input`, `result` and `error` are JSON values.
 and `expires_at` (or null).
 
 **An activity group:** `type`, `effect`, `contract_id`, `served` (whether
-this daemon can run them), `served_by` (`in_process`, or null when nothing
-serves them; `worker` comes with remote workers), `activities`, `runs` and
-`oldest_created_at`.
+this daemon can run them now), `served_by` (`in_process`, `worker` for a
+remote contract while a worker asks for work, or null when nothing serves
+them), `activities`, `runs` and `oldest_created_at`.
 
 ### `run.get`
 
@@ -286,8 +288,94 @@ Result: `{"id", "run_id", "outcome", "replayed", "released"}`. `outcome` is
 is true when the answer made the run runnable. An interaction of a run the
 principal doesn't own is refused.
 
-### Later operations
+### Remote workers
 
-| Op | Rollout phase |
-|---|---|
-| `worker.register`, `activity.claim`, `activity.heartbeat`, `activity.evidence`, `activity.complete`, `activity.fail` | 3, remote workers |
+A worker in another process serves activity contracts over the socket
+([ADR-0014](adr/0014-shared-engine-daemon.md#remote-activity-workers),
+[ADR-0028](adr/0028-remote-workers-through-proxy-handlers.md)). The daemon
+accepts the contracts named in its `--remote-contracts` file
+([CLI](cli.md#commands)); without one, these operations are `unsupported` and
+`welcome` doesn't list them. Each contract is a proxy inside the daemon: the
+daemon claims, budgets, retries, times out and settles the attempt as it does
+an in-process one, and the worker only runs it.
+
+A contract is served only while a worker has asked for work. With no worker
+waiting, its activities stay pending and their group says `served: false`.
+
+**A fence** names the attempt a worker holds: `activity_id`, `attempt_id` and
+`lease_generation`, as the claim gave them. A call with a fence the worker
+doesn't hold (settled, stopped, lost, or another worker's) is `fenced`, and
+the worker drops the attempt.
+
+#### `worker.register`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `worker` | yes | a name for logs |
+| `contracts` | yes | the contracts it serves, `namespace.name@version`, each one the daemon accepts |
+
+Once per connection, before the other worker operations. Result:
+`{"contracts", "lease_ms"}`. `lease_ms` is how long the worker may go without
+a heartbeat before it loses an attempt.
+
+#### `activity.claim`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `max` | no | the most attempts to take, 1 to 64, default 1 |
+| `wait_ms` | no | how long to wait for work, at most 30000, default 0 |
+
+A long poll: it answers as soon as it has an attempt, or empty when `wait_ms`
+passes. While it waits, the daemon claims up to `max` activities of the
+worker's contracts for it. Result: `{"attempts": [...]}`, each attempt with
+its fence, `lease_expires_at` (the deadline for the first heartbeat),
+`contract`, `run_id`, `attempt` (1 for the first), `input` (a JSON value) and
+`evidence`: what earlier attempts of the activity published, each
+`{"attempt_id", "kind", "operation_key", "content", "terminal"}`, oldest
+first. A worker resuming an effect reads it to decide what is already done.
+
+#### `activity.heartbeat`
+
+Args: the fence's three members. Result: `{"stop": false}`, or
+`{"stop": true, "reason": "control"}` when a pause or cancel stopped the
+attempt; the worker stops, and anything it sends for the attempt after that
+is `fenced`. A worker heartbeats within every `lease_ms`.
+
+#### `activity.evidence`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `fence` | yes | the attempt |
+| `kind` | yes | `intent`, `checkpoint` or `evidence` |
+| `operation_key` | yes | the record's key, unique within the attempt |
+| `content` | yes | a JSON value, with nothing secret in it |
+| `terminal` | no | for `evidence`: whether it proves the effect's final outcome |
+
+Publishes a durable record for the attempt
+([ADR-0019](adr/0019-intent-gates-dispatch.md)) and answers once it has
+committed, `{"repeated"}`. An intent comes first: it is what lets recovery
+know that an effect never started. An attempt admits one operation, so a
+second intent under another key, or a key republished with other content, is
+`conflict`.
+
+#### `activity.complete` and `activity.fail`
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `fence` | yes | the attempt |
+| `result` | `complete` | the result, a JSON value matching the contract |
+| `error_class` | `fail` | a short class, such as `not_found` |
+| `message` | `fail` | for people |
+| `retryable` | no | `fail`: whether the call's retry policy may retry it, default false |
+| `error` | no | `fail`: the error a workflow sees, an object; default `{"code": error_class, "message", "retryable"}` |
+
+Settles the attempt with the worker's outcome. Result: `{"repeated"}`. The
+same call repeated after a lost response is acknowledged with `repeated:
+true`; a different one is `fenced`.
+
+**Losing an attempt.** A worker whose connection closes, or that misses a
+heartbeat, loses what it holds. The daemon gives the attempt up as it would
+an expired lease: an effect safe to repeat is retried, and an unsafe one
+waits for reconciliation. An attempt the daemon had picked for a claim but
+not yet sent goes to the next claim instead. One race remains: a claim
+answer in flight when the connection closes is lost with it.

@@ -15,13 +15,16 @@ module;
 module centurion.engine.transport;
 
 import std;
+import centurion.engine.activity;
 import centurion.engine.crypto;
+import centurion.engine.extension;
 import centurion.engine.json;
 import centurion.engine.notify;
 import centurion.engine.runtime;
 import centurion.engine.store;
 import centurion.engine.version;
 import centurion.engine.wire;
+import :hub;
 
 namespace centurion::engine::transport {
 
@@ -33,6 +36,16 @@ constexpr std::array operation_names{
     std::string_view{"run.pause"},        std::string_view{"run.resume"},         std::string_view{"run.cancel"},
     std::string_view{"interaction.list"}, std::string_view{"interaction.answer"}, std::string_view{"activity.pending"},
 };
+
+// The worker operations, served when the daemon has remote contracts (ADR-0014 phase 3).
+constexpr std::array worker_operation_names{
+    std::string_view{"worker.register"},   std::string_view{"activity.claim"},    std::string_view{"activity.heartbeat"},
+    std::string_view{"activity.evidence"}, std::string_view{"activity.complete"}, std::string_view{"activity.fail"},
+};
+
+// The longest an `activity.claim` waits, and the most attempts it takes at once.
+constexpr std::uint64_t max_claim_wait_ms  = 30'000;
+constexpr std::uint64_t max_claim_attempts = 64;
 
 // The longest request key a mutation accepts, in bytes (ADR-0014).
 constexpr std::size_t max_request_key_bytes = 128;
@@ -160,7 +173,8 @@ auto write_event(json::writer& out, store::workflow_event const& event) -> void 
   out.end_object();
 }
 
-auto write_groups(json::writer& out, std::vector<store::pending_activity_group> const& groups) -> void {
+auto write_groups(json::writer& out, std::vector<store::pending_activity_group> const& groups, detail::hub const* workers)
+    -> void {
   out.begin_array();
   for (auto const& group : groups) {
     out.begin_object();
@@ -169,10 +183,10 @@ auto write_groups(json::writer& out, std::vector<store::pending_activity_group> 
     out.key("contract_id");
     optional_text(out, group.contract_id_);
     out.key("served").value(group.served_);
-    // Phase 1 serves activities in-process only; remote workers (phase 3) add "worker".
+    // A remote contract is served while a worker has asked for work (ADR-0028).
     out.key("served_by");
     if (group.served_) {
-      out.value("in_process");
+      out.value(workers != nullptr && workers->knows(group.activity_type_) ? "worker" : "in_process");
     } else {
       out.null();
     }
@@ -314,11 +328,12 @@ struct reader {
   store::activity_repository    activities_;
   store::interaction_repository interactions_;
   store::bundle_repository      bundles_;
-  runtime::served_activities*   served_;
+  runtime::runtime*             host_;
+  detail::hub const*            workers_;
 
-  reader(store::database opened, runtime::served_activities* served)
+  reader(store::database opened, runtime::runtime* host, detail::hub const* workers)
       : database_(std::move(opened)), workflows_(database_), activities_(database_), interactions_(database_),
-        bundles_(database_), served_(served) {
+        bundles_(database_), host_(host), workers_(workers) {
   }
   reader(reader const&)                    = delete;
   auto operator=(reader const&) -> reader& = delete;
@@ -410,7 +425,9 @@ auto run_get(reader& from, std::string_view principal, std::string_view args_jso
   if (!run) {
     return std::unexpected(run.error());
   }
-  auto groups = from.activities_.pending_activities(from.served_->activities_, from.served_->contracts_, run->id_);
+  // What is served changes as workers ask for work (ADR-0028), so it is read now.
+  auto const served = from.host_->served();
+  auto       groups = from.activities_.pending_activities(served.activities_, served.contracts_, run->id_);
   if (!groups) {
     return std::unexpected(internal(groups.error().message()));
   }
@@ -422,7 +439,7 @@ auto run_get(reader& from, std::string_view principal, std::string_view args_jso
   out.begin_object().key("run");
   write_run(out, *run);
   out.key("activities");
-  write_groups(out, *groups);
+  write_groups(out, *groups, from.workers_);
   out.key("interactions").begin_array();
   for (auto const& item : *interactions) {
     write_interaction(out, item);
@@ -551,13 +568,14 @@ auto activity_pending(reader& from, std::string_view principal, std::string_view
       return std::unexpected(owned.error());
     }
   }
-  auto groups = from.activities_.pending_activities(from.served_->activities_, from.served_->contracts_, *run_id);
+  auto const served = from.host_->served();
+  auto       groups = from.activities_.pending_activities(served.activities_, served.contracts_, *run_id);
   if (!groups) {
     return std::unexpected(internal(groups.error().message()));
   }
   auto out = json::writer{};
   out.begin_object().key("groups");
-  write_groups(out, *groups);
+  write_groups(out, *groups, from.workers_);
   out.end_object();
   return finished(out);
 }
@@ -853,6 +871,71 @@ auto interaction_answer(runtime::runtime& host, std::string_view principal, std:
   return finished(out);
 }
 
+// ---------------------------------------------------------------------------
+// remote workers (ADR-0014 phase 3, ADR-0028)
+
+// A fence from @p args_json: the members `activity_id`, `attempt_id` and `lease_generation` of the object itself, or of
+// its `fence` member.
+auto parse_fence(json::value const& object) -> std::expected<detail::fence, failure> {
+  auto activity   = object.at_key("activity_id").and_then([](json::value found) { return found.get<std::string>(); });
+  auto attempt    = object.at_key("attempt_id").and_then([](json::value found) { return found.get<std::string>(); });
+  auto generation = object.at_key("lease_generation").and_then([](json::value found) { return found.get<std::uint64_t>(); });
+  if (!activity || !attempt || !generation || activity->empty() || attempt->empty()) {
+    return std::unexpected(invalid("a fence is activity_id, attempt_id and lease_generation"));
+  }
+  return detail::fence{
+      .activity_id_ = std::move(*activity), .attempt_id_ = std::move(*attempt), .lease_generation_ = *generation};
+}
+
+auto fenced(std::string_view what) -> failure {
+  return failure{.code_         = wire::status::fenced,
+                 .message_      = std::format("{}: the attempt isn't this worker's current one; abandon it", what),
+                 .details_json_ = "{}"};
+}
+
+auto effect_kind_name(store::effect_record_kind kind) -> std::string_view {
+  switch (kind) {
+  case store::effect_record_kind::intent:
+    return "intent";
+  case store::effect_record_kind::checkpoint:
+    return "checkpoint";
+  case store::effect_record_kind::evidence:
+    return "evidence";
+  }
+  return "evidence";
+}
+
+// The answer to an `activity.claim`: each attempt with its input and the evidence earlier attempts recorded (S5).
+auto claim_result(reader& from, std::vector<std::shared_ptr<detail::attempt>> const& attempts, std::chrono::milliseconds lease)
+    -> std::expected<std::string, failure> {
+  auto out = json::writer{};
+  out.begin_object().key("attempts").begin_array();
+  for (auto const& given : attempts) {
+    auto const& activity = given->context_.claim_.activity_;
+    out.begin_object();
+    out.key("activity_id").value(given->fence_.activity_id_).key("attempt_id").value(given->fence_.attempt_id_);
+    out.key("lease_generation").value(given->fence_.lease_generation_);
+    out.key("lease_expires_at").value(timestamp_text(runtime::utc_now() + lease));
+    out.key("contract").value(given->contract_).key("run_id").value(activity.run_id_);
+    out.key("attempt").value(activity.attempt_count_).key("input");
+    embed(out, std::optional<std::string>{activity.input_json_});
+    out.key("evidence").begin_array();
+    if (auto evidence = extension::load_evidence(from.activities_, activity.id_)) {
+      for (auto const& record : evidence->records()) {
+        out.begin_object().key("attempt_id").value(record.attempt_id_).key("kind").value(effect_kind_name(record.kind_));
+        out.key("operation_key").value(record.operation_key_).key("content");
+        embed(out, std::optional<std::string>{record.content_json_});
+        out.key("terminal").value(record.terminal_).end_object();
+      }
+    } else {
+      return std::unexpected(internal(evidence.error().message()));
+    }
+    out.end_array().end_object();
+  }
+  out.end_array().end_object();
+  return finished(out);
+}
+
 struct follow_args {
   std::string   run_id_;
   std::uint64_t after_sequence_{};
@@ -1019,17 +1102,17 @@ struct server::state {
     std::uint64_t                       generation_{}; // the follower a step was for
   };
 
-  runtime::runtime*          host_;
-  std::filesystem::path      database_;
-  std::filesystem::path      socket_;
-  serve_options              options_;
-  runtime::served_activities served_;
-  std::string                engine_version_;
-  int                        listener_{-1};
-  std::array<int, 2>         wake_{-1, -1};
-  std::atomic_bool           stopping_{false};
-  std::thread                io_;
-  std::vector<std::thread>   pool_;
+  runtime::runtime*            host_;
+  std::filesystem::path        database_;
+  std::filesystem::path        socket_;
+  serve_options                options_;
+  std::shared_ptr<detail::hub> hub_; // remote workers, or none
+  std::string                  engine_version_;
+  int                          listener_{-1};
+  std::array<int, 2>           wake_{-1, -1};
+  std::atomic_bool             stopping_{false};
+  std::thread                  io_;
+  std::vector<std::thread>     pool_;
 
   std::mutex              jobs_mutex_;
   std::condition_variable jobs_ready_;
@@ -1077,7 +1160,7 @@ struct server::state {
                                                        .busy_timeout_ = std::chrono::seconds{5},
                                                        .durability_   = store::durability::normal,
                                                        .create_       = false});
-    auto from   = opened ? std::optional<reader>{std::in_place, std::move(*opened), &served_} : std::nullopt;
+    auto from   = opened ? std::optional<reader>{std::in_place, std::move(*opened), host_, hub_.get()} : std::nullopt;
     while (true) {
       auto work = job{};
       {
@@ -1136,6 +1219,9 @@ struct server::state {
     to.principal_ = uid == ::geteuid() ? hello->scope_ : std::format("unix:{}:{}", uid, hello->scope_);
     to.greeted_   = true;
     auto ops      = std::vector<std::string>{operation_names.begin(), operation_names.end()};
+    if (hub_) {
+      ops.insert(ops.end(), worker_operation_names.begin(), worker_operation_names.end());
+    }
     send(to,
          wire::welcome{.protocol_  = *chosen,
                        .engine_    = engine_version_,
@@ -1185,6 +1271,10 @@ struct server::state {
             wake();
           });
       dispatch_follow(id, message.id_, follow, to.principal_, true);
+      return;
+    }
+    if (std::ranges::contains(worker_operation_names, op)) {
+      worker_request(id, to, message);
       return;
     }
     using mutation   = std::function<std::expected<std::string, failure>(runtime::runtime&, std::string_view, std::string_view)>;
@@ -1264,6 +1354,274 @@ struct server::state {
                        .first_step_ = false,
                        .generation_ = 0});
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // remote workers, on the I/O thread
+
+  // Answers a claim on the read pool, which reads the earlier attempts' evidence.
+  auto answer_claim(detail::ready_claim ready) -> void {
+    post([this, ready = std::move(ready), lease = hub_->lease()](reader& from) {
+      auto outcome = std::expected<std::string, failure>{};
+      try {
+        outcome = claim_result(from, ready.attempts_, lease);
+      } catch (std::exception const& thrown) {
+        outcome = std::unexpected(internal(thrown.what()));
+      }
+      deliver(delivery{.session_    = ready.session_,
+                       .request_    = ready.request_,
+                       .response_   = wire::response{.id_ = ready.request_, .outcome_ = std::move(outcome)},
+                       .follow_     = false,
+                       .step_       = {},
+                       .first_step_ = false,
+                       .generation_ = 0});
+    });
+  }
+
+  auto worker_request(std::uint64_t id, session& to, wire::request const& message) -> void {
+    auto const answer = [&](std::expected<std::string, failure> outcome) {
+      send(to, wire::response{.id_ = message.id_, .outcome_ = std::move(outcome)});
+    };
+    if (!hub_) {
+      answer(std::unexpected(failure{.code_         = wire::status::unsupported,
+                                     .message_      = "this daemon accepts no remote contracts (serve --remote-contracts)",
+                                     .details_json_ = "{}"}));
+      return;
+    }
+    auto const& op       = message.op_;
+    auto        document = json::document::parse(message.args_json_);
+    if (!document || !document->root().get_object()) {
+      answer(std::unexpected(invalid("args are not an object")));
+      return;
+    }
+    auto const root   = document->root();
+    auto const closed = [&](std::initializer_list<std::string_view> accepted) -> std::optional<failure> {
+      for (auto const& member : *root.get_object()) {
+        if (!std::ranges::contains(accepted, member.key_)) {
+          return invalid(std::format("unknown arg \"{}\"", member.key_));
+        }
+      }
+      return std::nullopt;
+    };
+    if (op == "worker.register") {
+      if (auto refused = closed({"worker", "contracts"})) {
+        answer(std::unexpected(*refused));
+        return;
+      }
+      auto name      = root.at_key("worker").and_then([](json::value found) { return found.get<std::string>(); });
+      auto contracts = std::vector<std::string>{};
+      if (auto list = root.at_key("contracts").and_then([](json::value found) { return found.get_array(); })) {
+        for (auto const item : *list) {
+          if (auto text = item.get<std::string>()) {
+            contracts.push_back(std::move(*text));
+          }
+        }
+      }
+      if (!name || name->empty()) {
+        answer(std::unexpected(invalid("missing arg \"worker\"")));
+        return;
+      }
+      auto const names = contracts;
+      if (auto registered = hub_->register_worker(id, std::move(*name), std::move(contracts)); !registered) {
+        answer(std::unexpected(invalid(registered.error())));
+        return;
+      }
+      auto out = json::writer{};
+      out.begin_object().key("contracts").begin_array();
+      for (auto const& contract : names) {
+        out.value(contract);
+      }
+      out.end_array().key("lease_ms").value(static_cast<std::uint64_t>(hub_->lease().count())).end_object();
+      answer(finished(out));
+      return;
+    }
+    if (!hub_->registered(id)) {
+      answer(std::unexpected(invalid("call worker.register first")));
+      return;
+    }
+    if (op == "activity.claim") {
+      if (auto refused = closed({"max", "wait_ms"})) {
+        answer(std::unexpected(*refused));
+        return;
+      }
+      auto const max  = root.at_key("max").and_then([](json::value found) { return found.get<std::uint64_t>(); }).value_or(1);
+      auto const wait = root.at_key("wait_ms").and_then([](json::value found) { return found.get<std::uint64_t>(); }).value_or(0);
+      if (max == 0 || max > max_claim_attempts || wait > max_claim_wait_ms) {
+        answer(std::unexpected(
+            invalid(std::format("max is 1 to {}, and wait_ms at most {}", max_claim_attempts, max_claim_wait_ms))));
+        return;
+      }
+      to.open_.insert(message.id_);
+      if (auto ready = hub_->claim(id, message.id_, static_cast<std::size_t>(max), std::chrono::milliseconds{wait})) {
+        answer_claim(std::move(*ready));
+      }
+      return;
+    }
+    auto const fence_of = [&]() -> std::expected<detail::fence, failure> {
+      if (op == "activity.heartbeat") {
+        return parse_fence(root);
+      }
+      auto nested = root.at_key("fence");
+      if (!nested) {
+        return std::unexpected(invalid("missing arg \"fence\""));
+      }
+      return parse_fence(*nested);
+    }();
+    if (!fence_of) {
+      answer(std::unexpected(fence_of.error()));
+      return;
+    }
+    if (op == "activity.heartbeat") {
+      if (auto refused = closed({"activity_id", "attempt_id", "lease_generation"})) {
+        answer(std::unexpected(*refused));
+        return;
+      }
+      auto beat = hub_->heartbeat(id, *fence_of);
+      if (!beat) {
+        answer(std::unexpected(fenced("heartbeat")));
+        return;
+      }
+      answer(beat->stop_ ? std::string{R"({"stop":true,"reason":"control"})"} : std::string{R"({"stop":false})"});
+      return;
+    }
+    if (op == "activity.complete") {
+      if (auto refused = closed({"fence", "result"})) {
+        answer(std::unexpected(*refused));
+        return;
+      }
+      auto result = root.at_key("result");
+      auto text   = result ? json::minify(*result) : std::expected<std::string, json::error>{std::unexpected(result.error())};
+      if (!text) {
+        answer(std::unexpected(invalid("missing arg \"result\"")));
+        return;
+      }
+      auto settled = hub_->settle(id, *fence_of,
+                                  activity::execution_result{.status_        = activity::execution_status::succeeded,
+                                                             .result_json_   = *text,
+                                                             .error_class_   = {},
+                                                             .error_message_ = {},
+                                                             .error_json_    = std::nullopt,
+                                                             .retry_after_   = std::nullopt},
+                                  crypto::sha256_hex("complete\n" + *text));
+      answer(settled ? std::expected<std::string, failure>{std::format(R"({{"repeated":{}}})", *settled)}
+                     : std::unexpected(fenced("complete")));
+      return;
+    }
+    if (op == "activity.fail") {
+      if (auto refused = closed({"fence", "error_class", "message", "error", "retryable"})) {
+        answer(std::unexpected(*refused));
+        return;
+      }
+      auto error_class = root.at_key("error_class").and_then([](json::value found) { return found.get<std::string>(); });
+      auto text        = root.at_key("message").and_then([](json::value found) { return found.get<std::string>(); });
+      auto retryable   = root.at_key("retryable").and_then([](json::value found) { return found.get<bool>(); }).value_or(false);
+      if (!error_class || error_class->empty() || !text) {
+        answer(std::unexpected(invalid("error_class and message are strings")));
+        return;
+      }
+      // The error, as a workflow sees it (ADR-0020): the worker's own, or one built from the class and message.
+      auto error_json = std::string{};
+      if (auto given = root.at_key("error")) {
+        auto minified = json::minify(*given);
+        if (!minified || given->type() != json::value_type::object) {
+          answer(std::unexpected(invalid("error is an object")));
+          return;
+        }
+        error_json = std::move(*minified);
+      } else {
+        auto built = json::writer{};
+        built.begin_object().key("code").value(*error_class).key("message").value(*text).key("retryable").value(retryable);
+        error_json = built.end_object().finish().value_or("{}");
+      }
+      auto const digest  = crypto::sha256_hex(std::format("fail\n{}\n{}\n{}", *error_class, *text, error_json));
+      auto       settled = hub_->settle(id, *fence_of,
+                                        activity::execution_result{.status_        = activity::execution_status::failed,
+                                                                   .result_json_   = std::nullopt,
+                                                                   .error_class_   = std::move(*error_class),
+                                                                   .error_message_ = std::move(*text),
+                                                                   .error_json_    = std::move(error_json),
+                                                                   .retry_after_   = std::nullopt},
+                                        digest);
+      answer(settled ? std::expected<std::string, failure>{std::format(R"({{"repeated":{}}})", *settled)}
+                     : std::unexpected(fenced("fail")));
+      return;
+    }
+    // activity.evidence: published through the attempt's own publisher, on the scheduler's thread (ADR-0028).
+    if (auto refused = closed({"fence", "kind", "operation_key", "content", "terminal"})) {
+      answer(std::unexpected(*refused));
+      return;
+    }
+    auto kind     = root.at_key("kind").and_then([](json::value found) { return found.get<std::string>(); });
+    auto key      = root.at_key("operation_key").and_then([](json::value found) { return found.get<std::string>(); });
+    auto terminal = root.at_key("terminal").and_then([](json::value found) { return found.get<bool>(); }).value_or(false);
+    auto content  = root.at_key("content");
+    auto text     = content ? json::minify(*content) : std::expected<std::string, json::error>{std::unexpected(content.error())};
+    if (!kind || (*kind != "intent" && *kind != "checkpoint" && *kind != "evidence") || !key || key->empty() || !text) {
+      answer(std::unexpected(invalid("kind is intent, checkpoint or evidence; operation_key a string; content a JSON value")));
+      return;
+    }
+    auto held = hub_->held(id, *fence_of);
+    if (!held) {
+      answer(std::unexpected(fenced("evidence")));
+      return;
+    }
+    to.open_.insert(message.id_);
+    {
+      auto const guard = std::lock_guard{writes_mutex_};
+      ++writes_;
+    }
+    host_->post([this, id, request = message.id_, attempt = *held, kind = *kind, key = *key, text = *text, terminal] {
+      auto outcome = std::expected<std::string, failure>{};
+      try {
+        auto publisher =
+            extension::evidence_publisher{host_->activities(), attempt->context_, [this] { return host_->new_identifier(); }};
+        auto const now       = runtime::utc_now();
+        auto       published = kind == "intent"       ? publisher.publish_intent(key, text, now)
+                               : kind == "checkpoint" ? publisher.publish_checkpoint(key, text, now)
+                                                      : publisher.publish_evidence(key, text, terminal, std::nullopt, now);
+        if (published) {
+          outcome = std::format(R"({{"repeated":{}}})", published->replayed_);
+        } else if (published.error().code() == store::error_code::conflict ||
+                   published.error().code() == store::error_code::invalid_state) {
+          outcome = std::unexpected(failure{
+              .code_ = wire::status::conflict, .message_ = std::string{published.error().message()}, .details_json_ = "{}"});
+        } else {
+          outcome = std::unexpected(invalid(std::string{published.error().message()}));
+        }
+      } catch (std::exception const& thrown) {
+        outcome = std::unexpected(internal(thrown.what()));
+      }
+      deliver(delivery{.session_    = id,
+                       .request_    = request,
+                       .response_   = wire::response{.id_ = request, .outcome_ = std::move(outcome)},
+                       .follow_     = false,
+                       .step_       = {},
+                       .first_step_ = false,
+                       .generation_ = 0});
+      {
+        auto const guard = std::lock_guard{writes_mutex_};
+        --writes_;
+      }
+      writes_done_.notify_all();
+    });
+  }
+
+  // Answers the claims the hub has made ready, and those whose wait passed (empty). Returns when the next wait passes.
+  auto serve_claims() -> std::optional<std::chrono::steady_clock::time_point> {
+    if (!hub_) {
+      return std::nullopt;
+    }
+    for (auto& ready : hub_->take_ready()) {
+      answer_claim(std::move(ready));
+    }
+    auto [expired, next] = hub_->expire(std::chrono::steady_clock::now());
+    for (auto& empty : expired) {
+      if (auto found = sessions_.find(empty.session_); found != sessions_.end()) {
+        found->second.open_.erase(empty.request_);
+        send(found->second, wire::response{.id_ = empty.request_, .outcome_ = std::string{R"({"attempts":[]})"}});
+      }
+    }
+    return next;
   }
 
   auto dispatch_follow(std::uint64_t id, std::uint64_t request, follower& follow, std::string const& principal, bool first)
@@ -1432,6 +1790,9 @@ struct server::state {
     }
     ::close(found->second.descriptor_);
     sessions_.erase(found); // destroys the followers' notifier subscriptions, here on the I/O thread
+    if (hub_) {
+      hub_->disconnect(id); // what a worker held is lost at once (ADR-0014)
+    }
   }
 
   auto accept() -> void {
@@ -1508,7 +1869,8 @@ struct server::state {
   }
 
   auto io_thread() -> void {
-    auto next_scan = std::chrono::steady_clock::now() + options_.follow_fallback_;
+    auto next_scan  = std::chrono::steady_clock::now() + options_.follow_fallback_;
+    auto next_claim = std::optional<std::chrono::steady_clock::time_point>{};
     while (!stopping_.load()) {
       auto polled = std::vector<::pollfd>{{.fd = wake_[0], .events = POLLIN, .revents = 0},
                                           {.fd = listener_, .events = POLLIN, .revents = 0}};
@@ -1521,8 +1883,8 @@ struct server::state {
         polled.push_back({.fd = to.descriptor_, .events = events, .revents = 0});
         ids.push_back(id);
       }
-      auto const wait =
-          std::chrono::duration_cast<std::chrono::milliseconds>(next_scan - std::chrono::steady_clock::now()).count();
+      auto const until = next_claim ? std::min(next_scan, *next_claim) : next_scan;
+      auto const wait  = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
       if (::poll(polled.data(), static_cast<::nfds_t>(polled.size()), static_cast<int>(std::clamp<long long>(wait, 0, 1000))) <
               0 &&
           errno != EINTR) {
@@ -1552,6 +1914,7 @@ struct server::state {
         next_scan = std::chrono::steady_clock::now() + options_.follow_fallback_;
       }
       dispatch_dirty();
+      next_claim = serve_claims();
       for (auto const id : ids) {
         if (auto found = sessions_.find(id); found != sessions_.end()) {
           flush(id, found->second);
@@ -1593,6 +1956,9 @@ struct server::state {
         }
       }
       ::close(to.descriptor_);
+      if (hub_) {
+        hub_->disconnect(id);
+      }
     }
     sessions_.clear();
   }
@@ -1624,12 +1990,14 @@ auto server::start(runtime::runtime& host, daemon_lock const& lock, serve_option
     return std::unexpected(error{error_code::invalid,
                                  std::format("the daemon lock is for {}, not {}", lock.database().string(), database.string())});
   }
-  auto s             = std::make_unique<state>();
-  s->host_           = &host;
-  s->database_       = database;
-  s->socket_         = options.socket_.empty() ? socket_path(database) : options.socket_;
-  s->options_        = std::move(options);
-  s->served_         = host.served();
+  auto s       = std::make_unique<state>();
+  s->host_     = &host;
+  s->database_ = database;
+  s->socket_   = options.socket_.empty() ? socket_path(database) : options.socket_;
+  s->options_  = std::move(options);
+  if (s->options_.workers_) {
+    s->hub_ = s->options_.workers_->_hub;
+  }
   s->engine_version_ = version::to_string(version::current);
   auto listener      = listen_at(s->socket_);
   if (!listener) {
@@ -1647,6 +2015,11 @@ auto server::start(runtime::runtime& host, daemon_lock const& lock, serve_option
   for (std::size_t thread = 0; thread < s->options_.read_threads_; ++thread) {
     s->pool_.emplace_back([raw = s.get()] { raw->pool_thread(); });
   }
+  if (s->hub_) {
+    // An offer that answers a claim wakes the I/O thread; a claim that waits wakes the scheduler, which may now claim
+    // an activity for it (ADR-0028).
+    s->hub_->connect([raw = s.get()] { raw->wake(); }, [&host] { host.post([] {}); });
+  }
   s->io_ = std::thread([raw = s.get()] { raw->io_thread(); });
   return server{std::move(s)};
 }
@@ -1663,6 +2036,9 @@ auto server::stop() -> void {
   s.wake();
   if (s.io_.joinable()) {
     s.io_.join();
+  }
+  if (s.hub_) {
+    s.hub_->connect({}, {}); // the I/O thread disconnected every worker; nothing wakes this server again
   }
   // Mutations already posted run at the scheduler's next pass (or as it stops) and deliver here: wait for them.
   {

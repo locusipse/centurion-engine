@@ -96,7 +96,9 @@ daemon lock, the socket, principals, following (push) and the mutations
 (starts, control, answers) are built, `centurion-workflow` starts runs
 through a daemon when one serves the file (client mode), and the
 shared-daemon example starts and follows runs over the socket. Remote
-activity workers (phase 3) are next. The needs were:
+activity workers (phase 3) are served by `serve --remote-contracts`
+([protocol](protocol.md#remote-workers)); a worker client and an example
+worker process are next. The needs were:
 
 - a **transport** for callers that shouldn't open the database (other
   languages, other users, other machines): start, get, list, follow
@@ -139,7 +141,7 @@ daemon Centurion needs, so both consumers drive one design.
 |---|---|---|---|
 | Configurable child ceiling | S6 | media-vault | `child_ceiling` in the run budget and its profile, with ADR-0012's provenance; the default of 64 is fixed until then. Child workflows themselves (G3) are built: [ADR-0015](adr/0015-child-workflows-and-fan-out.md) |
 | Daemon transport, principals and push | H3, H5, S19 | both | A transport module and a `serve` that speaks it; [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |
-| Remote activity workers | H5 | media-vault | Claim, heartbeat and complete over the transport; [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |
+| Remote activity workers | H5 | media-vault | Claim, heartbeat and complete over the transport; [ADR-0014](adr/0014-shared-engine-daemon.md), [ADR-0028](adr/0028-remote-workers-through-proxy-handlers.md) (accepted). The daemon side is built (2026-12-05); a worker client is next |
 | Dedup and per-resource exclusion | S13 | media-vault | A start that joins the active run for its dedup key, and an exclusive key that holds a run in `pending` until the run holding it ends; [ADR-0023](adr/0023-deduplicated-starts-and-exclusive-keys.md) (accepted, not built) |
 | History rollover (`continue_as_new`) and a longer run deadline | S5, S17 | media-vault, Centurion | ADR |
 | Schedules and triggers | S11 | Centurion, media-vault | In the daemon; ADR |
