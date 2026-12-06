@@ -1,6 +1,6 @@
 # Documentation lint for first-party C++ modules. Run from the project root.
-# Integration and provenance are in docs/conventions/tooling.md and
-# docs/conventions/sources.md.
+# Integration and provenance are in project-standards' cpp/docs/tooling.md and
+# cpp/docs/sources.md (https://github.com/locusipse/project-standards).
 PROJECT_NAME           = "centurion-engine (doc-lint)"
 OUTPUT_DIRECTORY       = doxygen-lint-output
 QUIET                  = YES

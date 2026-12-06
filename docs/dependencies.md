@@ -5,7 +5,7 @@ They are declared in [cmake/dependencies.cmake](../cmake/dependencies.cmake)
 and committed under [vendor/](../vendor/README.md), so a fresh clone configures
 and builds without network access once the [toolchain](toolchain.md) is
 installed. The policy is in the
-[conventions: package management](conventions/cmake.md#package-management-with-cpm).
+[conventions: package management](https://github.com/locusipse/project-standards/blob/main/cpp/docs/cmake.md#package-management-with-cpm).
 
 ## Current packages
 
