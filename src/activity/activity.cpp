@@ -387,6 +387,32 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
                                     policy->max_attempts_, refusal_message);
     }
   }
+  // ADR-0030 §5: a contract's required capabilities are grants the run must hold. One it doesn't hold fails the attempt,
+  // not retryable, and the handler never runs, whether it is native or a proxy for a remote worker.
+  if (registration && refusal_json.empty()) {
+    auto missing = _repository->missing_grants((**claimed).activity_.id_);
+    if (!missing) {
+      return std::unexpected(error(error_code::store, std::string(missing.error().message())));
+    }
+    if (!missing->empty()) {
+      registration.reset();
+      auto names = std::string{};
+      for (auto const& name : *missing) {
+        names += names.empty() ? name : std::format(", {}", name);
+      }
+      refusal_class   = "capability_not_granted";
+      refusal_message = std::format("the run holds no grant for {}", names);
+      json::writer out;
+      out.begin_object().key("capabilities").begin_array();
+      for (auto const& name : *missing) {
+        out.value(name);
+      }
+      out.end_array();
+      out.key("code").value("capability_not_granted").key("message").value(refusal_message).key("retryable").value(false);
+      out.end_object();
+      refusal_json = out.finish().value_or(R"json({"code":"capability_not_granted","retryable":false})json");
+    }
+  }
   // ADR-0020: the attempt's deadline, the earlier of its call's attempt timeout and the activity's own.
   std::optional<store::timestamp> deadline;
   bool                            ends_activity = false;

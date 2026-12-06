@@ -244,7 +244,7 @@ waiting for the fallback scan.
 | `budget` | no | the run's budget: any of `input_bytes`, `result_bytes`, `evidence_bytes`, `activity_concurrency`, `attempt_ceiling` and `run_deadline_ms` |
 | `auto_resume` | no, default true | resume the run after a restart |
 
-Result: `{"run": <run>}`. A bundle that doesn't exist, that the principal
+Result: `{"run": <run>}`. The run holds the bundle's grants. A bundle that doesn't exist, that the principal
 isn't authorized for, or that is retired is `not_found`. An input the
 contract refuses is `invalid`, and one over the input byte ceiling is
 `resource_exhausted`.
@@ -256,10 +256,12 @@ contract refuses is `invalid`, and one over the input byte ceiling is
 | `name` | yes | the definition's name: the run's definition is `script:<name>` |
 | `source` | yes | the Lua source |
 | `engine_version` | no | the host surface, such as `lua-5.5-v9`; without it, the daemon's default |
+| `grants` | no | the run's [capability grants](cli.md#capabilities-and-grants): an array of `{"capability": NAME, "limits": {…}}` ([ADR-0030](adr/0030-capabilities-and-grants-on-the-run.md)) |
 | `input`, `request_key`, `budget`, `auto_resume` | | as for `run.start_bundle` |
 
 Result: `{"run": <run>}`. The principal owns the run. A script with the same
-name, source and engine version reuses its definition.
+name, source and engine version reuses its definition. Grants the daemon's
+grant policy refuses are `invalid`, with the policy's reason.
 
 ### `run.pause`, `run.resume`, `run.cancel`
 
