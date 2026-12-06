@@ -13,11 +13,11 @@ Surveyed on 2026-12-03 against engine master `d6565ae`; updated on
 
 | Consumer | Language | What it runs today | What moving to the engine means |
 |---|---|---|---|
-| [impulsor](https://github.com/locumipsum/impulsor) | C++ | Lua scenarios on the engine: live chats with coding agents, long waits, an at-most-once `send` | Already a consumer |
+| [impulsor](https://github.com/locusipse/impulsor) | C++ | Lua scenarios on the engine: live chats with coding agents, long waits, an at-most-once `send` | Already a consumer |
 | Centurion | C++ | Harness substrate: agent loops as Lua workflows, with model calls and tools as native activities. Today it still runs the original engine in its own tree | Consumes the engine; agent loops press on replay cost, run length, progress, fork, rate limits and attachments ([candidates](#candidates-from-agent-loops)) |
 | media-vault | Swift (macOS app + CLIs) | Its own durable workflow engine over GRDB/SQLite: `LibraryScan`, `SourceScan`, `GalleryIngestion`, `ThumbnailWarmup`, `FaceScan`, `MetadataImport`, `MetadataExport`, `HistoryRetention`, with leases, checkpoints, dedup keys, capacity lanes, and several equal executor processes per workspace | Replace that engine with Lua workflows whose activities call its existing capability clients (scanning, ingestion, thumbnail rendering, face analysis, metadata transfer). It has no AI in it, so it tests the engine boundary |
 
-Centurion's direction is in its [direction notes](https://github.com/locumipsum/centurion/blob/main/docs/direction.md); rows
+Centurion's direction is in its [direction notes](https://github.com/locusipse/centurion/blob/main/docs/direction.md); rows
 below that name Centurion's older pipeline (`tech-spec.md`, `roadmap.md` at
 `b98cb4aa`) predate it.
 media-vault's come from `src/MediaVaultWorkflows/` and its
@@ -58,7 +58,7 @@ pattern or a limit (stated); **no**, needs an engine change.
 |---|---|---|---|---|
 | H1 | **Embedded, run to completion** (`run_until_settled`) | impulsor, the CLI's `--wait` | yes | [hello-activity](../src/examples/hello-activity/README.md) |
 | H2 | **Embedded, long-lived** (`start()` until `stop()`) | an app process | partial | While the scheduler's thread runs, no other thread may use the runtime: a `start_bundle_run` from another thread collides with the scheduler's transaction (`cannot start a transaction within a transaction`) and stops the scheduler, which the runtime logs at `error`. Start runs before `start()`, through another connection, or with `runtime::post`, which runs the start on the scheduler's thread between passes (ADR-0014); followers subscribe to the run notifier. And a run-to-completion wait (`run_until_settled` on a stopped runtime) stops the scheduler when its run settles, interrupting other runs' in-flight activities; their leases are released, so the next scheduler retries them at once. An evaluation the stop interrupts is handed back too: its run is suspended, and resumed if `auto_resume` is set ([ADR-0016](adr/0016-stop-returns-interrupted-evaluations.md)), so a later wait or `start()` re-evaluates it. See [start-and-forget](../src/examples/start-and-forget/README.md) |
-| H3 | **Shared daemon, several callers** | Centurion's `centuriond` (being rebuilt on the engine's daemon, Centurion [ADR-0058](https://github.com/locumipsum/centurion/blob/main/docs/adr/0058-centurion-consumes-centurion-engine.md)); proposed for media-vault | partial | See below |
+| H3 | **Shared daemon, several callers** | Centurion's `centuriond` (being rebuilt on the engine's daemon, Centurion [ADR-0058](https://github.com/locusipse/centurion/blob/main/docs/adr/0058-centurion-consumes-centurion-engine.md)); proposed for media-vault | partial | See below |
 | H4 | **Several equal executors over one database** | media-vault today (app, `mediavault run`, `mediavault worker`) | no | Run evaluation has one owner, in-process. Under the engine, media-vault would move to H3: one engine process per workspace, with the app and CLIs as callers |
 | H5 | **A caller in another language** | media-vault (Swift) | supported | The daemon serves callers and remote activity workers over its socket. [swift-caller](../src/examples/swift-caller/README.md) is a Swift caller and worker with no engine code linked; [remote-worker](../src/examples/remote-worker/README.md) is the C++ worker. media-vault itself hasn't adopted it. See below |
 
@@ -156,7 +156,7 @@ Swift caller and a Swift activity worker over the socket.
 
 ## Candidates from agent loops
 
-What Centurion's agent loops will press on ([direction](https://github.com/locumipsum/centurion/blob/main/docs/direction.md)).
+What Centurion's agent loops will press on ([direction](https://github.com/locusipse/centurion/blob/main/docs/direction.md)).
 These are candidates, not decisions: each needs an ADR, and each must pass
 the boundary test, so an application with no AI in it could use it.
 

@@ -53,7 +53,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0032](0032-the-effect-log.md) | The effect log: every capability call, recorded beside the history | Accepted |
 
 The first consumer was called herdr-prompter until 2026-12-01 and is now
-[impulsor](https://github.com/locumipsum/impulsor) (binary
+[impulsor](https://github.com/locusipse/impulsor) (binary
 `impulsor`, activities `impulsor.<name>@1`). Accepted ADRs keep the old name
 as written.
 
