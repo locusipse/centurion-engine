@@ -959,6 +959,64 @@ LIMIT ?2
   }
 }
 
+auto workflow_repository::owned_runs_page(std::string_view principal, bool live_only, std::optional<std::string_view> before_id,
+                                          std::size_t limit) const -> std::expected<std::vector<workflow_run>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot page workflow runs in a closed database"));
+  }
+  if (limit == 0U || limit > 1000U) {
+    return std::unexpected(error(error_code::invalid_data, "workflow run page limit must be from 1 through 1000"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT id, definition_id, parent_run_id, root_run_id, continued_from_run_id,
+       history_generation, parent_command_key, status, input_json, result_json,
+       error_json, policy_snapshot_json, budget_snapshot_json, auto_resume,
+       control_intent, control_generation, control_origin_run_id,
+       control_requested_at, cancellation_generation, replay_count, resume_count,
+       last_event_sequence, started_at, suspended_at,
+       completed_at, created_at, updated_at, evaluation_owner, evaluation_lease_expires_at
+FROM workflow_runs
+WHERE EXISTS (SELECT 1 FROM run_owners WHERE run_owners.run_id = workflow_runs.id AND run_owners.principal = ?3)
+  AND (?4 = 0 OR status NOT IN ('completed', 'failed', 'cancelled', 'nondeterministic'))
+  AND (?1 IS NULL
+   OR (created_at, id) < ((SELECT created_at FROM workflow_runs WHERE id = ?1), ?1))
+ORDER BY created_at DESC, id DESC
+LIMIT ?2
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  auto const cursor = before_id ? std::optional<std::string>{std::string{*before_id}} : std::nullopt;
+  if (auto bound = bind_optional_text(connection, query.get(), 1, cursor, "bind run page cursor"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(query.get(), 2, static_cast<std::int64_t>(limit)) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind run page limit"));
+  }
+  if (auto bound = bind_text(connection, query.get(), 3, principal, "bind run page principal"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int(query.get(), 4, live_only ? 1 : 0) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind run page filter"));
+  }
+  std::vector<workflow_run> result;
+  while (true) {
+    auto const step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      return result;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "page owned workflow runs"));
+    }
+    auto record = read_run_row(query.get());
+    if (!record) {
+      return std::unexpected(std::move(record.error()));
+    }
+    result.push_back(std::move(*record));
+  }
+}
 auto workflow_repository::renew_evaluation_lease(std::string_view run_id, std::string_view owner, timestamp now,
                                                  timestamp expires_at) -> std::expected<bool, error> {
   if (!_database->is_open()) {

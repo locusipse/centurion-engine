@@ -566,6 +566,21 @@ public:
       -> std::expected<std::vector<workflow_run>, error>;
 
   /**
+   * @brief Read a bounded stable page of the runs one principal owns, newest first (ADR-0003, ADR-0014).
+   *
+   * A run is the principal's when `run_owners` names it as an owner, through any lineage. Runs it doesn't own are
+   * absent, as if they didn't exist.
+   * @param principal The owning principal.
+   * @param live_only Only runs that haven't ended (`completed`, `failed`, `cancelled` and `nondeterministic` are
+   *                  left out).
+   * @param before_id Optional exclusive cursor: the last run of the previous page.
+   * @param limit Maximum rows, from one through 1000.
+   * @return Runs ordered by creation time and identifier, descending, or a store error.
+   */
+  [[nodiscard]] auto owned_runs_page(std::string_view principal, bool live_only, std::optional<std::string_view> before_id,
+                                     std::size_t limit) const -> std::expected<std::vector<workflow_run>, error>;
+
+  /**
    * @brief List runnable workflow projections for deterministic worker admission.
    * @return Runnable runs ordered by creation time and identifier, or a store error.
    */

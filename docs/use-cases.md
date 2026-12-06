@@ -77,8 +77,10 @@ all: the database is the queue. Two findings:
   processes both checked first. A script start now finds or adds its
   definition inside the run's write transaction, and the same trial
   completes all fifteen.
-- **Callers aren't isolated by principal**: each principal's `run list
-  --all` showed every caller's runs.
+- **Callers weren't isolated by principal**: each principal's `run list
+  --all` showed every caller's runs. Since 2026-12-05, `run list` shows
+  only the runs the principal owns
+  ([ADR-0014](adr/0014-shared-engine-daemon.md#principals-and-isolation)).
 
 [shared-daemon](../src/examples/shared-daemon/README.md) turns the trial
 into tests: a consumer's daemon serves its own activity, and callers start,
