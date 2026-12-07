@@ -1,26 +1,28 @@
-# Use cases: workflow shapes, hosting, and what the engine still needs
+# Use cases: workflow shapes, hosting, and what the engine supports
 
 What the engine's consumers ask of it, classified into workflow **shapes**
 and **hosting topologies**. Each shape and topology is marked supported,
 partial or missing, and gets an example under [src/examples/](../src/examples/README.md).
-This page decides which ADR to write next. It is a plan, not a contract:
-each gap still needs its own ADR before it lands (see [CLAUDE.md](../CLAUDE.md)).
+This is a specialized part of the engine's [spec](spec.md). Each shape the
+engine doesn't support yet still needs its own ADR before it lands (see
+[CLAUDE.md](../CLAUDE.md)).
 
 Surveyed on 2026-12-03 against engine master `d6565ae`; updated on
-2026-12-05 against `a2639bc`.
+2026-12-05 against `a2639bc`. On 2026-12-07 the gaps became an unordered
+list, [Not supported yet](#not-supported-yet); which consumer needs what
+first is kept in the products repository (`products/centurion/`).
 
 ## The consumers
 
-| Consumer | Language | What it runs today | What moving to the engine means |
-|---|---|---|---|
-| [impulsor](https://github.com/locusipse/impulsor) | C++ | Lua scenarios on the engine: live chats with coding agents, long waits, an at-most-once `send` | Already a consumer |
-| Centurion | C++ | Harness substrate: agent loops as Lua workflows, with model calls and tools as native activities. Today it still runs the original engine in its own tree | Consumes the engine; agent loops press on replay cost, run length, progress, fork, rate limits and attachments ([candidates](#candidates-from-agent-loops)) |
-| media-vault | Swift (macOS app + CLIs) | Its own durable workflow engine over GRDB/SQLite: `LibraryScan`, `SourceScan`, `GalleryIngestion`, `ThumbnailWarmup`, `FaceScan`, `MetadataImport`, `MetadataExport`, `HistoryRetention`, with leases, checkpoints, dedup keys, capacity lanes, and several equal executor processes per workspace | Replace that engine with Lua workflows whose activities call its existing capability clients (scanning, ingestion, thumbnail rendering, face analysis, metadata transfer). It has no AI in it, so it tests the engine boundary |
+| Consumer | Language | What it runs today |
+|---|---|---|
+| [impulsor](https://github.com/locusipse/impulsor) | C++ | Lua scenarios on the engine: live chats with coding agents, long waits, an at-most-once `send` |
+| [Centurion](https://github.com/locusipse/centurion) | C++ | Lua workflows on the engine, which it builds as a submodule (Centurion [ADR-0058](https://github.com/locusipse/centurion/blob/main/docs/adr/0058-centurion-consumes-centurion-engine.md)) |
+| media-vault | Swift (macOS app + CLIs) | Its own durable workflow engine over GRDB/SQLite: `LibraryScan`, `SourceScan`, `GalleryIngestion`, `ThumbnailWarmup`, `FaceScan`, `MetadataImport`, `MetadataExport`, `HistoryRetention`, with leases, checkpoints, dedup keys, capacity lanes, and several equal executor processes per workspace. It has no AI in it, so it tests the [engine boundary](adr/0033-the-engine-boundary.md) |
 
-Centurion's direction is in its [direction notes](https://github.com/locusipse/centurion/blob/main/docs/direction.md); rows
-below that name Centurion's older pipeline (`tech-spec.md`, `roadmap.md` at
-`b98cb4aa`) predate it.
-media-vault's come from `src/MediaVaultWorkflows/` and its
+Rows below that name Centurion's older pipeline (`tech-spec.md`,
+`roadmap.md` at `b98cb4aa`) come from before Centurion was rebuilt on the
+engine. media-vault's come from `src/MediaVaultWorkflows/` and its
 `docs/tech_spec.md` "Durable Workflows".
 
 ## Workflow shapes
@@ -35,7 +37,7 @@ pattern or a limit (stated); **no**, needs an engine change.
 | S3 | **Branching** on a step's result | media-vault `SourceScan` (reachable? authoritative? any galleries?); Centurion reviewer verdict routing | yes | Plain Lua over decoded results. [branch-and-loop](../src/examples/branch-and-loop/README.md) |
 | S4 | **Bounded loop**: repeat until a condition or a cap | Centurion request-changes loop (capped); media-vault `HistoryRetention` (delete pages until none left) | yes | Within the run's attempt budget. [branch-and-loop](../src/examples/branch-and-loop/README.md) |
 | S5 | **Long per-item loop** over thousands of items, resumable from where it stopped | media-vault `FaceScan`, `ThumbnailWarmup`; planned `ai_transcription` (hours to days) | partial | One activity per item doesn't scale: a run tree admits at most 1,048,576 attempts (16 by default), and every evaluation replays the whole history, so cost grows with the square of the items. Pattern: one long activity per phase, or per chunk, that checkpoints through `evidence_publisher::publish_checkpoint` and resumes from its last checkpoint. Proven by [chunked-checkpoint](../src/examples/chunked-checkpoint/README.md): with an `idempotent` (or `pure`) effect, a process killed mid-phase leaves the attempt to expire, recovery returns the activity to pending, and the next attempt resumes after the last checkpoint. A `reconcilable` or `at_most_once` phase would park instead (see S16). Missing for unbounded work: history rollover (`continue_as_new`) |
-| S6 | **Fan-out / fan-in** to child workflows: wait for all, bounded concurrency, `fail_fast` or `collect_all` | media-vault `LibraryScan` (one child per source), `SourceScan` (one per gallery, thousands); Centurion coder waves | yes | `workflow.children` and `workflow.child` on `lua-5.5-v6` ([ADR-0015](adr/0015-child-workflows-and-fan-out.md)): a group of owned child runs, bounded concurrency, `collect_all` failures as values, `fail_fast` cancelling the rest. At most 10,000 children a group and a child ceiling of 64 a tree (not yet configurable). [fan-out](../src/examples/fan-out/README.md). Fan-out in agent loops (parallel tool calls, subagents) maps to child runs; the open item is the fixed tree child ceiling of 64 (see the gaps) |
+| S6 | **Fan-out / fan-in** to child workflows: wait for all, bounded concurrency, `fail_fast` or `collect_all` | media-vault `LibraryScan` (one child per source), `SourceScan` (one per gallery, thousands); Centurion coder waves | yes | `workflow.children` and `workflow.child` on `lua-5.5-v6` ([ADR-0015](adr/0015-child-workflows-and-fan-out.md)): a group of owned child runs, bounded concurrency, `collect_all` failures as values, `fail_fast` cancelling the rest. At most 10,000 children a group and a child ceiling of 64 a tree (not yet configurable). [fan-out](../src/examples/fan-out/README.md). Fan-out in agent loops (parallel tool calls, subagents) maps to child runs; the open item is the fixed tree child ceiling of 64 ([not supported yet](#not-supported-yet)) |
 | S7 | **Start and forget**: a workflow starts another and doesn't wait | media-vault `GalleryIngestion` → `ThumbnailWarmup`; source added → first scan → `FaceScan` | yes | `workflow.start` on `lua-5.5-v6` starts a detached root, recorded in the parent's history ([fan-out](../src/examples/fan-out/README.md)). Before v6, the pattern is a consumer activity that calls `start_bundle_run` with a request key derived from the run and step ([start-and-forget](../src/examples/start-and-forget/README.md)) |
 | S8 | **Compensation**: clean up when a step fails | media-vault `GalleryIngestion` (`recordRefreshFailure`, then rethrow); Centurion abort keeps evidence | yes | `workflow.try_activity` returns a failed step as `nil, error`, and `workflow.fail` ends the run with a structured reason, on `lua-5.5-v7` ([ADR-0020](adr/0020-call-options-and-failures-as-values.md)). Before v7, the pattern is an activity that reports an expected failure as a result. [compensation](../src/examples/compensation/README.md) |
 | S9 | **Human in the loop**: ask, wait, continue with the answer | Centurion open-question escalation | yes | `workflow.interact` (question, approval, choice, expiry) is built. Answering is through `interaction_repository`, from any connection to the database, or `centurion-workflow interaction list` and `interaction answer` ([CLI](cli.md)); [human-approval](../src/examples/human-approval/README.md) answers from a second runtime while the host's scheduler runs, and only the run's owner can list or answer its questions. The daemon answers over its socket too (`interaction.answer`, [protocol](protocol.md)) |
@@ -90,7 +92,7 @@ anyone else is refused, and runs started while the daemon is down run when
 it comes back.
 
 So a shared database already gives H3 for callers that can open it. What a
-real daemon still needs, in Centurion's terms, is what
+real daemon needs beyond that is what
 [ADR-0014](adr/0014-shared-engine-daemon.md) builds. As of 2026-12-05 the
 daemon lock, the socket, principals, following (push) and the mutations
 (starts, control, answers) are built, `centurion-workflow` starts runs
@@ -135,41 +137,43 @@ interop can't import. Three ways in:
 3. **Activities in C++, workflows in Lua, Swift only as a caller.** Not an
    option for media-vault, whose effects live in Swift.
 
-Recommendation: option 1, with remote activity workers. It is the same
-daemon Centurion needs, so both consumers drive one design. As of 2026-12-05
-option 1 is built: [swift-caller](../src/examples/swift-caller/README.md) is a
+As of 2026-12-05 option 1, with remote activity workers, is built: [swift-caller](../src/examples/swift-caller/README.md) is a
 Swift caller and a Swift activity worker over the socket.
 
-## Gaps, in the order the consumers need them
+## Not supported yet
 
-| Gap | Shapes | Consumers | Change |
-|---|---|---|---|
-| Configurable child ceiling | S6 | media-vault | `child_ceiling` in the run budget and its profile, with ADR-0012's provenance; the default of 64 is fixed until then. Child workflows themselves (G3) are built: [ADR-0015](adr/0015-child-workflows-and-fan-out.md) |
-| Daemon transport, principals and push | H3, H5, S19 | both | A transport module and a `serve` that speaks it; [ADR-0014](adr/0014-shared-engine-daemon.md) (accepted) |
-| Remote activity workers | H5 | media-vault | Claim, heartbeat and complete over the transport; [ADR-0014](adr/0014-shared-engine-daemon.md), [ADR-0028](adr/0028-remote-workers-through-proxy-handlers.md) (accepted). Built (2026-12-05): the daemon side, and the C++ worker API in `centurion.engine.client` |
-| Dedup and per-resource exclusion | S13 | media-vault | A start that joins the active run for its dedup key, and an exclusive key that holds a run in `pending` until the run holding it ends; [ADR-0023](adr/0023-deduplicated-starts-and-exclusive-keys.md) (accepted, not built) |
-| History rollover (`continue_as_new`) and a longer run deadline | S5, S17 | media-vault, Centurion | ADR |
-| Schedules and triggers | S11 | Centurion, media-vault | In the daemon; ADR |
-| Activity progress and priorities | S14, S18, S19 | media-vault | ADR |
-| Answering interactions over the transport | S9 | Centurion | Built: `interaction.list` and `interaction.answer` ([protocol](protocol.md)) |
-| Settling ambiguous effects from outside evidence (G9) | S16 | impulsor | ADR (already recorded in the [extraction plan](extraction-plan.md)) |
+Unordered. Each needs an ADR before it lands, except where one is named.
 
-## Candidates from agent loops
+- **A configurable child ceiling** (S6). A run tree admits at most 64
+  children, fixed. A `child_ceiling` in the run budget would follow
+  [ADR-0012](adr/0012-consumer-run-budgets.md)'s provenance rules. Child
+  workflows themselves are built ([ADR-0015](adr/0015-child-workflows-and-fan-out.md)).
+- **Deduplicated starts and per-resource exclusion** (S13): a start that
+  joins the active run for its dedup key, and an exclusive key that holds a
+  run in `pending` until the run holding it ends.
+  [ADR-0023](adr/0023-deduplicated-starts-and-exclusive-keys.md) is
+  accepted and not built.
+- **History rollover (`continue_as_new`) and runs longer than 24 hours**
+  (S5, S17).
+- **Schedules and triggers** (S11), in the daemon.
+- **Activity progress, pushed to callers, and priorities** (S14, S18, S19).
+- **Settling an ambiguous effect from outside evidence** (S16), gap G9 in
+  the [extraction plan](extraction-plan.md#5-gaps-found-for-the-first-consumer-herdr-prompter).
+- **Cheaper evaluation of long runs** (S4, S5). Every evaluation replays
+  the whole history in a fresh Lua state, within 4 MiB and about 1M
+  instructions (fixed defaults in `src/lua/lua.cppm`, not set through
+  `runtime_options`). Options: history rollover, a snapshot, or a
+  configurable evaluation budget.
+- **Forking a run from history** (S21): a new run that replays another
+  run's history up to sequence N, then diverges. Replay fails closed on
+  divergence today.
+- **A keyed rate limiter** (S14). Capacity lanes limit concurrency, not
+  rate ([ADR-0017](adr/0017-claim-only-what-a-lane-can-take.md)).
+- **A content-addressed blob store** (S20). Large data travels by
+  reference only.
 
-What Centurion's agent loops will press on ([direction](https://github.com/locusipse/centurion/blob/main/docs/direction.md)).
-These are candidates, not decisions: each needs an ADR, and each must pass
-the boundary test, so an application with no AI in it could use it.
-
-| Candidate | Today | Shapes |
-|---|---|---|
-| Lua modules shared between workflows | Built (2026-12-06): `require` of bundle and host modules on `lua-5.5-v10`, frozen with the definition, [ADR-0029](adr/0029-lua-modules-frozen-with-the-run.md); see [Lua modules](cli.md#lua-modules). Centurion's Lua activities ([ADR-0031](adr/0031-lua-activities-over-capabilities.md)) and `_eval.lua` evals need it | S1–S19 (shared helpers) |
-| Activities written in Lua | Every activity is a native handler, so a new step means C++ and a rebuild, and the engine sees nothing inside an activity. Built (2026-12-06): capabilities the host implements, with grants on the run ([ADR-0030](adr/0030-capabilities-and-grants-on-the-run.md); [capabilities and grants](cli.md#capabilities-and-grants)). Built (2026-12-06): the effect log of every capability call ([ADR-0032](adr/0032-the-effect-log.md); [the effect log](cli.md#the-effect-log)). Built (2026-12-06): Lua activities over them, retried call by call ([ADR-0031](adr/0031-lua-activities-over-capabilities.md); [Lua activities](cli.md#lua-activities); the [lua-activity example](../src/examples/lua-activity/README.md)). Built (2026-12-06): a child run names the grants it keeps on `lua-5.5-v11` ([ADR-0030 §2](adr/0030-capabilities-and-grants-on-the-run.md)). Not built: a remote worker serving Lua activities. Centurion's Claude and Codex calls need them | S1–S19 (steps over file, hash and process capabilities) |
-| Cheaper evaluation of long runs | Every evaluation replays the whole history in a fresh Lua state, within 4 MiB and about 1M instructions (fixed defaults in `src/lua/lua.cppm`, not set through `runtime_options`). Options: history rollover, a snapshot, or a configurable evaluation budget | S4, S5 |
-| Runs longer than 24 hours | The run deadline is capped at 24 hours | S17 |
-| Live activity progress | `evidence_publisher::publish_checkpoint` records progress durably and callers can poll it; there is no push. [ADR-0014](adr/0014-shared-engine-daemon.md) defers progress on the follow stream to a later ADR | S19 |
-| Fork a run from history | A new run that replays another run's history up to sequence N, then diverges. Replay fails closed on divergence today | S21 |
-| A generic keyed rate limiter | Capacity lanes limit concurrency, not rate ([ADR-0017](adr/0017-claim-only-what-a-lane-can-take.md)) | S14 |
-| A content-addressed blob store for attachments (proposed) | Large data travels by reference only | S20 |
+What else is not built, outside these shapes, is in the spec's
+[Not built yet](spec.md#not-built-yet).
 
 ## Addendum: examples for every use case
 

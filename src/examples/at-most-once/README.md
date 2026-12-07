@@ -41,7 +41,7 @@ The last row relies on a promise the registration makes:
 sends nothing if it can't. The worker then leaves the attempt
 `not_dispatched` until the intent commits, so after a crash before the
 intent, recovery knows nothing was sent and retries it
-([ADR-0019](../../docs/adr/0019-intent-gates-dispatch.md)). Without the
+([ADR-0019](../../../docs/adr/0019-intent-gates-dispatch.md)). Without the
 declaration, the worker records `dispatched` before calling the handler, and
 that crash parks the send like an ambiguous one.
 
