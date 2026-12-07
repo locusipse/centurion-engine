@@ -41,22 +41,19 @@ would help reviewers follow the change. Show before and after where useful,
 label steps in plain language, and explain the key difference in prose.
 -->
 
-## Screenshots
+## Verification
 
 <!--
-Upload all screenshots that help reviewers see the change or verify its
-behavior as GitHub attachments and embed them here. For CLI edits, use
-gh pr edit --attach. Caption each image with the view, state, or scenario
-it shows.
-Include before and after views when they clarify the change.
-Remove this section when there is nothing relevant to show.
--->
+How did you verify this change? Describe the scenario, the commands or manual
+steps you ran, and the result you observed. Include the environment when it
+affects the result.
 
-## How have these changes been tested?
-
-<!--
-List the automated checks and manual steps you actually ran. Include the
-commands, results, and platforms or configurations that matter for this change.
+Attach relevant evidence directly to the PR description. For a visual change,
+include a screenshot or a short video from the running application. For a CLI,
+workflow, or service change, useful evidence can include a terminal recording,
+a run receipt, a test report, or a log excerpt. Caption each attachment with
+the behavior it verifies. Use before and after views when they clarify a change.
+Remove credentials and private data before uploading.
 -->
 
 ### What new tests did we add?
