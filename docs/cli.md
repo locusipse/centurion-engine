@@ -12,7 +12,8 @@ which is safe at any time because the database is in WAL mode.
 
 The binary lives in `src/cmds/centurion-workflow/` ([layout](#layout)). It
 drives `centurion.engine.runtime`
-([architecture](architecture.md#module-map)).
+([architecture](architecture.md#module-map)). This page is a specialized part
+of the engine's [spec](spec.md).
 
 ## Global options
 
@@ -473,7 +474,7 @@ registered. A complete consumer, with an activity and a bundle, is the
 
 ## Not yet
 
-- `run history --follow`, listed in the [extraction plan](extraction-plan.md#4-the-engine-cli),
-  isn't built yet. Re-run `run history`, or use `--wait` on the start.
-- Embedding bundles in a consumer's binary (plan section 4) isn't built:
-  point `bundle install` at a directory instead.
+What the CLI doesn't do yet (`run history --follow`, bundles embedded in a
+consumer's binary, both from the [extraction plan](extraction-plan.md#4-the-engine-cli))
+is listed with the rest of the engine's unbuilt work in the spec's
+[Not built yet](spec.md#not-built-yet).

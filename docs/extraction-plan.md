@@ -1,5 +1,10 @@
 # Extraction plan: centurion-engine
 
+**History.** The extraction is complete. What the engine does now is in the
+[spec](spec.md), and how it is built is in the
+[architecture](architecture.md). This page is kept as the record of what
+moved from Centurion and why; its anchors are linked from accepted ADRs.
+
 Status: P0 to P6 done. P5 (Centurion consumes the engine) was re-scoped by
 Centurion
 [ADR-0058](https://github.com/locusipse/centurion/blob/main/docs/adr/0058-centurion-consumes-centurion-engine.md)
@@ -28,10 +33,6 @@ read from that checkout. Where this plan goes beyond the code, it says so.
   and their own CLI commands, ship their own Lua bundles, and build their own
   binary. impulsor is the first consumer.
 - **Centurion becomes a consumer** of the engine, so nothing lives in two places.
-  Centurion is being re-scoped as a harness substrate
-  ([direction](https://github.com/locusipse/centurion/blob/main/docs/direction.md)); its needs from agent loops are
-  [candidates in use cases](use-cases.md#candidates-from-agent-loops).
-- **Later, not now:** Python bindings (nanobind) over the same public API.
 - **Licence:** MIT with DCO sign-off, matching the decision made for Centurion.
 
 ## 2. What Centurion has today (verified)
@@ -109,7 +110,7 @@ blocker for a public release.
 `async`, `notify`, `crypto`, `identity`, `workflow`, `lua`, `activity`,
 `extension`, plus the core part of `store`. Module names change from
 `centurion.*` to `centurion.engine.*` (decided, ADR-0001). Where each one
-lands is in the [module map](architecture.md#module-map).
+lands is in the [module map](#9-where-each-module-landed).
 
 ### 3.2 Splitting `store` (the largest piece of work)
 
@@ -244,13 +245,13 @@ Each phase ends with a green build and green tests on the `debug` and
 | Phase | Work | Exit criteria |
 |---|---|---|
 | P0 Bootstrap | `CLAUDE.md`, `docs/` (imported conventions, architecture, ADR index and ADR-0001, dependencies, toolchain), `CMakeLists.txt`, `CMakePresets.json` (LLVM toolchain file, `import std`, Ninja, CMake 4.5), `cmake/` helpers (targets, architecture check, lint), `Makefile` gates, Catch2 vendored under `vendor/` (each later phase vendors what it uses), CI | an empty library and a test target build on macOS and Linux |
-| P1 Move the leaf modules | `async` (without `io_executor` and libuv), `notify`, `crypto` and their tests; `identity` is deferred to P2 (see [architecture](architecture.md#module-map)) | their tests pass in the engine |
+| P1 Move the leaf modules | `async` (without `io_executor` and libuv), `notify`, `crypto` and their tests; `identity` is deferred to P2 (see [where each module landed](#9-where-each-module-landed)) | their tests pass in the engine |
 | P2 Split `store` (per ADR-0002 to ADR-0006) | in three stages: P2a the SQLite layer, migrator and engine schema; P2b workflow and activity; P2c run control, interactions and bundles. The engine repositories and their tests (`workflow_repository_tests`, `activity_repository_tests`, `run_control_repository_tests`, `interaction_repository_tests`, `workflow_bundle_tests`, `activity_contract_tests`, `activity_effect_record_tests`, `store_tests` where they apply); the engine migration series (3.3) | store tests pass against the engine schema |
 | P3 Move the engine modules | `workflow`, `lua`, `activity`, `extension` and their tests (`tests/workflow`, `tests/lua`, `tests/activity`, `tests/extension`) | the replay, nondeterminism, recovery and extension tests pass |
 | P4 Runtime and CLI | the minimal composition (3.4), `centurion_engine::cli`, the `centurion-workflow` binary, an end-to-end test: install a bundle, run it, replay it, export it | `script run` completes a sample workflow; `run replay` reports no divergence; a forced edit reports `nondeterministic` |
 | P5 Centurion consumes the engine | Per Centurion [ADR-0058](https://github.com/locusipse/centurion/blob/main/docs/adr/0058-centurion-consumes-centurion-engine.md) (accepted 2026-12-05), which replaces the earlier plan for this phase. The old daemon's code, console, gRPC and embedded engine retire (tagged `legacy/daemon-final`), and Centurion is rebuilt on the engine as a submodule with the engine's toolchain and libraries. `centuriond` comes back later on the engine's daemon ([ADR-0014](adr/0014-shared-engine-daemon.md)) and an on-demand lifecycle, not as part of P5. No schema baseline, backfill or store split: no Centurion database is migrated. | `make test-all` and `make test PRESET=asan` pass in Centurion against a pinned engine commit; its `centurion` binary runs a bundle and a script; a Centurion-registered activity runs from a Lua workflow |
 | P6 Gaps for impulsor | engine ADRs and implementations for G1 and G8 (and G2/G6 as decided) | impulsor's T-071 scenario runs against fake activities |
-| P7 Public release | resolve the `etc` blocker, add the licence and DCO, documentation | the repository can be made public |
+| P7 Public release | resolve the `etc` blocker, add the licence and DCO, documentation | the repository can be made public. When is a product decision, kept in the products repository (`products/company/roadmap.md`) |
 
 P5 can run in parallel with P6. Nothing in impulsor waits on P5.
 
@@ -278,9 +279,58 @@ Decided on 2026-11-29 and recorded in
 `etc` with public libraries; module names `centurion.engine.*`; CLI binary
 `centurion-workflow`; conventions from `conventions-cpp` with C++26.
 
-Still open:
+Open when the plan was written, answered since:
 
 4. Consumer schema (G6): a migration series in the same file, or a sidecar
-   file?
+   file? Answered by [ADR-0005](adr/0005-engine-schema-ownership-and-sqlite-layer.md):
+   the engine keeps its own version table and a documented schema subset,
+   and a consumer may keep its own migrations in the same file
+   ([schema](schema.md)).
 5. Multi-file bundles (G2): concatenate at build time (no engine change), or
-   frozen multi-file bundles with a sandboxed `require`?
+   frozen multi-file bundles with a sandboxed `require`? Answered by
+   [ADR-0029](adr/0029-lua-modules-frozen-with-the-run.md): bundles carry
+   Lua modules, frozen with the definition, loaded with `require` on
+   `lua-5.5-v10`.
+
+G9 (settling an ambiguous effect from outside evidence) is still open; see
+the spec's [Not built yet](spec.md#not-built-yet).
+
+## 9. Where each module landed
+
+Moved here from the [architecture](architecture.md#module-map) on
+2026-12-07, which now keeps only each module's current role. "Status" was
+the state of the repository at that date.
+
+| Engine module | Layer | From Centurion | Phase | Status |
+|---|---|---|---|---|
+| `version` | lib | (new) | P0 | built |
+| `async` | lib | `centurion.async`, without `io_executor` | P1 | built |
+| `notify` | lib | `centurion.notify` | P1 | built |
+| `wire` | lib | (new, [ADR-0014](adr/0014-shared-engine-daemon.md)) the daemon protocol's framing, handshake and envelope ([protocol](protocol.md)) | after P4 | built |
+| `crypto` | lib | `centurion.crypto` | P1 | built |
+| `error` | lib | `etc.error` | before P2 | built |
+| `json` | lib | `etc.json` (over Glaze) | before P2 | built |
+| `log` | lib | `etc.log` (over Quill) | before P2 | built |
+| `store.sqlite` | domain | the SQLite layer of `centurion.store` (connection, transactions, helpers, migrator) | P2a | built |
+| `store` | domain | engine part of `centurion.store`: the schema (P2a), the workflow and activity repositories (P2b), run control, interactions and bundles (P2c) | P2 | built |
+| `workflow` | domain | `centurion.workflow` | P3 | built |
+| `activity` | domain | `centurion.activity` | P3 | built |
+| `extension` | domain | `centurion.extension` | P3 | built |
+| `capability` | domain | (new, [ADR-0030](adr/0030-capabilities-and-grants-on-the-run.md)) the capability interface a host implements, the registry of what a runtime serves, the grant check every call passes, and an attempt's calls recorded in the effect log ([ADR-0032](adr/0032-the-effect-log.md)) under ADR-0031's retry rules. The engine ships no capability | after P4 | built |
+| `lua` | domain | `centurion.lua`; also runs Lua activities on `lua-5.5-activity-v1` ([ADR-0031](adr/0031-lua-activities-over-capabilities.md)) | P3 | built |
+| `scheduler` | domain | (new, [ADR-0009](adr/0009-runtime-scheduling-policies.md)) the pass and when it runs; replaces the workflow and activity supervisors and takes run-control reconciliation from `runtime` | after P4 | built |
+| `runtime` | domain | minimal composition (plan 3.4): recovery, bundle loading and starts, and starting the scheduler | P4 | built |
+| `client` | domain | (new, [ADR-0014](adr/0014-shared-engine-daemon.md)) the daemon's C++ client: connect, handshake, call an operation, follow a run, and serve activities as a remote worker ([protocol](protocol.md)) | after P4 | built |
+| `transport` | domain | (new, [ADR-0014](adr/0014-shared-engine-daemon.md)) the daemon lock and the Unix-socket server: handshake, principals, reads, following, mutations posted to the scheduler's thread, and remote workers through proxy extensions ([protocol](protocol.md), [ADR-0028](adr/0028-remote-workers-through-proxy-handlers.md)) | after P4 | phase 3 worker operations built |
+| `cli` | lib | `etc.argpcli` (over CLI11): command trees, global options, help and usage | P4 | built |
+| `commands` | domain | (new, [ADR-0025](adr/0025-consumer-binaries-share-the-engine-commands.md)) the command families, one per domain, for any binary ([CLI](cli.md#layout)) | after P4 | built |
+| `centurion-workflow` | cmd | (new) the engine's binary: every command family with its own defaults ([CLI](cli.md)) | P4 | built |
+
+Not moving:
+
+- `io_executor` (the libuv-backed executor in `centurion.async`) stays in
+  Centurion, which uses it for its HTTP client and gRPC listeners. It
+  implements the engine's `executor` interface.
+- `centurion.identity` holds the fixed IDs of Centurion's own built-in
+  workflows. The engine's store should not know a consumer's workflows; how
+  built-ins are registered is settled with the P2 store split.

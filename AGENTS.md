@@ -12,9 +12,8 @@ Find the area you're touching and read that source of truth first.
 
 | If the work is about… | Read first |
 |---|---|
-| What moves from Centurion, in what order, gaps for consumers | [docs/extraction-plan.md](docs/extraction-plan.md) |
-| Splitting Centurion's `store`: function map, cross-boundary items, decisions D1–D6 | [docs/store-split-map.md](docs/store-split-map.md) |
-| Layers, module names, where code goes, the module map | [docs/architecture.md](docs/architecture.md) |
+| What the engine does: behaviour, host surfaces in short, limits, what is not built yet | [docs/spec.md](docs/spec.md) |
+| How it is built: layers, module names, where code goes, the module map, the main flows | [docs/architecture.md](docs/architecture.md) |
 | Recorded architecture decisions | [docs/adr/README.md](docs/adr/README.md) |
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
@@ -25,9 +24,10 @@ Find the area you're touching and read that source of truth first.
 | The `centurion-workflow` commands, exit codes, handler layout, and building another binary | [docs/cli.md](docs/cli.md) |
 | The daemon protocol: frames, handshake, messages, errors, operations | [docs/protocol.md](docs/protocol.md) |
 | Example consumers, and how to add one | [src/examples/README.md](src/examples/README.md) |
-| Consumers' workflow shapes and hosting, what's supported, the gaps, and the examples planned | [docs/use-cases.md](docs/use-cases.md) |
+| Workflow shapes and hosting topologies the engine supports, and what it does not yet | [docs/use-cases.md](docs/use-cases.md) |
 | Toolchain, presets, sanitizers, editor setup | [docs/toolchain.md](docs/toolchain.md) |
-| Engine semantics: replay, the Lua host surfaces, activities | [docs/cli.md#host-surfaces](docs/cli.md#host-surfaces), [docs/data-model.md](docs/data-model.md) and the [ADRs](docs/adr/README.md) |
+| Engine semantics: replay, the Lua host surfaces, activities | [docs/spec.md](docs/spec.md), then [docs/cli.md#host-surfaces](docs/cli.md#host-surfaces), [docs/data-model.md](docs/data-model.md) and the [ADRs](docs/adr/README.md) |
+| History: what moved from Centurion, the phases (complete), and the store split (decisions D1–D6) | [docs/extraction-plan.md](docs/extraction-plan.md), [docs/store-split-map.md](docs/store-split-map.md) |
 | Raising a need, handing off work, or items addressed to this repository | [Centurion's inbox](https://github.com/locusipse/products/tree/main/centurion/inbox), per [the inbox pattern](https://github.com/locusipse/project-standards/blob/main/general/inbox.md) |
 
 Register every new README or guide in this table or from a linked document.
@@ -36,8 +36,12 @@ change as the code they describe.
 
 ## Owning product and inbox
 
-Centurion owns this repository ([product map](https://github.com/locusipse/products/blob/main/AGENTS.md#product-map)). To raise a need or hand
+Centurion owns this repository ([product map](https://github.com/locusipse/products/blob/main/AGENTS.md#product-map)). Why the engine
+exists, for whom and in what order is in the products repository,
+`centurion/prd.md`; nothing from it is copied here. To raise a need or hand
 off work, add a file to [Centurion's inbox](https://github.com/locusipse/products/tree/main/centurion/inbox) in the products repository.
+Priorities and consumer needs go to that inbox, not into this repository's
+docs.
 Before starting work, check that inbox for items addressed to this
 repository. How it works: [the inbox pattern](https://github.com/locusipse/project-standards/blob/main/general/inbox.md).
 
@@ -46,7 +50,8 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
 - **Engine boundary.** The engine never learns the words model, prompt,
   token or tool. media-vault, a Swift macOS app with no AI in it, is the
   consumer that tests the boundary: if an application like it could not use
-  a feature, the feature belongs in Centurion, not here.
+  a feature, the feature belongs in Centurion, not here
+  ([ADR-0033](docs/adr/0033-the-engine-boundary.md)).
 - Named modules and `import std;` for first-party code. Modules are
   `centurion.engine.<name>`, namespaces `centurion::engine::<name>`
   ([ADR-0001](docs/adr/0001-conventions-naming-and-public-dependencies.md)).

@@ -18,9 +18,10 @@ history in one SQLite file. So:
   after a crash the engine can tell whether the effect happened instead of
   guessing.
 
-It runs in-process. `centurion-workflow serve` runs a long-lived scheduler
-over the same file, but there is no network transport yet
-([ADR-0014](docs/adr/0014-shared-engine-daemon.md)). The engine's own CLI,
+It runs in-process. `centurion-workflow serve` runs it as a daemon that
+serves other processes over a Unix socket
+([ADR-0014](docs/adr/0014-shared-engine-daemon.md)); there is no network
+transport. The engine's own CLI,
 `centurion-workflow`, is one such program, and so is any consumer you build.
 
 ## A first look
@@ -130,34 +131,29 @@ The engine is built and in use. Its consumers:
 
 - [impulsor](https://github.com/locusipse/impulsor), the first,
   in use: it drives live chats with coding agents from Lua scenarios.
-- Centurion, from which the engine was extracted, planned: a harness
-  substrate whose loops are Lua workflows over native activities
-  ([direction](https://github.com/locusipse/centurion/blob/main/docs/direction.md)).
+- [Centurion](https://github.com/locusipse/centurion), from which the
+  engine was extracted, planned.
 - media-vault, planned: a Swift macOS app with no AI in it.
 
-Not built yet: the daemon transport
-([ADR-0014](docs/adr/0014-shared-engine-daemon.md)), deduplicated starts and
-exclusive keys ([ADR-0023](docs/adr/0023-deduplicated-starts-and-exclusive-keys.md),
-accepted), history rollover, activity progress, schedules, multi-file
-bundles, settling an ambiguous effect from outside evidence, and installable
-packages. The open gaps are listed in
-[use cases](docs/use-cases.md#gaps-in-the-order-the-consumers-need-them).
+What the engine does, and what it doesn't do yet, is in the
+[spec](docs/spec.md) ([not built yet](docs/spec.md#not-built-yet)).
 
 ## Documents
 
 | Topic | Document |
 |---|---|
+| What the engine does, its limits, and what is not built yet | [docs/spec.md](docs/spec.md) |
 | Examples, and how to add one | [src/examples/](src/examples/README.md) |
-| Workflow shapes and hosting the consumers need, what's supported, and the gaps | [docs/use-cases.md](docs/use-cases.md) |
+| Workflow shapes and hosting topologies, and which the engine supports | [docs/use-cases.md](docs/use-cases.md) |
 | The CLI, its exit codes, and building another binary | [docs/cli.md](docs/cli.md) |
-| Layers, module names and the module map | [docs/architecture.md](docs/architecture.md) |
+| How it is built: layers, module names, the module map, the main flows | [docs/architecture.md](docs/architecture.md) |
 | Decisions | [docs/adr/](docs/adr/README.md) |
 | Data model: tables, relationships, state machines | [docs/data-model.md](docs/data-model.md) |
 | The schema's migrations, and what consumers may do with it | [docs/schema.md](docs/schema.md) |
 | Reusable libraries | [docs/libs/](docs/libs/README.md) |
 | Building: toolchain, presets, gates | [docs/toolchain.md](docs/toolchain.md) |
 | Third-party packages | [docs/dependencies.md](docs/dependencies.md) |
-| What moved from Centurion, and the open gaps | [docs/extraction-plan.md](docs/extraction-plan.md) |
+| History: what moved from Centurion, and the store split | [docs/extraction-plan.md](docs/extraction-plan.md), [docs/store-split-map.md](docs/store-split-map.md) |
 | Contributor and agent rules | [CLAUDE.md](CLAUDE.md) |
 
 ## License
