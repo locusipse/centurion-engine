@@ -63,6 +63,11 @@ Or, when no version is shared, it sends this and closes:
 
 Any other first frame closes the connection.
 
+Embedded runtimes can start an owner-only socket in read-only mode. Its
+`ops` list contains the queries and `run.follow`. Requests outside that
+list return `unsupported` before dispatch. Run access still uses the
+principal from the handshake.
+
 **The principal** is the scope in `hello`, for a peer with the daemon's own
 uid, the only uid it admits
 ([ADR-0027](adr/0027-own-uid-callers-are-principals-by-scope.md)). So scope

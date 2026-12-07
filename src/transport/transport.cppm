@@ -137,6 +137,7 @@ export struct serve_options {
   std::size_t               follow_queue_{1024};                            ///< Unsent events before a follower lags.
   std::chrono::milliseconds follow_fallback_{std::chrono::seconds{1}};      ///< How often followers rescan anyway.
   std::optional<worker_hub> workers_{}; ///< Remote workers to serve (`worker.register` and the `activity.*` calls), or none.
+  bool                      read_only_{false}; ///< Serve queries and run following only. Incompatible with a worker hub.
 };
 
 /// The protocol 1 operations this server serves.

@@ -38,6 +38,12 @@ constexpr std::array operation_names{
     std::string_view{"run.effects"},
 };
 
+constexpr std::array read_operation_names{
+    std::string_view{"bundle.list"}, std::string_view{"run.get"},          std::string_view{"run.list"},
+    std::string_view{"run.follow"},  std::string_view{"interaction.list"}, std::string_view{"activity.pending"},
+    std::string_view{"run.effects"},
+};
+
 // The worker operations, served when the daemon has remote contracts (ADR-0014 phase 3).
 constexpr std::array worker_operation_names{
     std::string_view{"worker.register"},   std::string_view{"activity.claim"},    std::string_view{"activity.heartbeat"},
@@ -1304,7 +1310,8 @@ struct server::state {
     // the same owner. Another uid would be `unix:<uid>:<scope>`.
     to.principal_ = uid == ::geteuid() ? hello->scope_ : std::format("unix:{}:{}", uid, hello->scope_);
     to.greeted_   = true;
-    auto ops      = std::vector<std::string>{operation_names.begin(), operation_names.end()};
+    auto names    = options_.read_only_ ? std::span<std::string_view const>{read_operation_names} : served_operations();
+    auto ops      = std::vector<std::string>{names.begin(), names.end()};
     if (hub_) {
       ops.insert(ops.end(), worker_operation_names.begin(), worker_operation_names.end());
     }
@@ -1335,6 +1342,11 @@ struct server::state {
       return;
     }
     auto const& op = message.op_;
+    if (options_.read_only_ && !std::ranges::contains(read_operation_names, op)) {
+      answer(failure{
+          .code_ = wire::status::unsupported, .message_ = "the socket serves read operations only", .details_json_ = "{}"});
+      return;
+    }
     if (op == "run.follow") {
       auto args = parse_follow(message.args_json_);
       if (!args) {
@@ -2069,6 +2081,9 @@ auto server::start(runtime::runtime& host, daemon_lock const& lock, serve_option
       options.follow_fallback_ <= std::chrono::milliseconds::zero()) {
     return std::unexpected(
         error{error_code::invalid, "in-flight requests, read threads, the follow queue and the fallback must be positive"});
+  }
+  if (options.read_only_ && options.workers_) {
+    return std::unexpected(error{error_code::invalid, "a read-only server cannot serve remote workers"});
   }
   auto const database = host.database().path();
   if (database.empty() || database == ":memory:") {
