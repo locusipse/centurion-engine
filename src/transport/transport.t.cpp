@@ -255,7 +255,7 @@ TEST_CASE("a read-only socket serves scoped queries and refuses writes", "[trans
   served.wait_until(id, store::run_status::waiting_signal);
   auto const args  = std::format(R"({{"run_id":"{}"}})", id);
   auto       owner = client{served.server_->socket()};
-  CHECK(owner.hello("owner").ops_ == std::vector<std::string>{"bundle.list", "run.get", "run.list", "run.follow",
+  CHECK(owner.hello("owner").ops_ == std::vector<std::string>{"bundle.list", "bundle.get", "run.get", "run.list", "run.follow",
                                                               "interaction.list", "activity.pending", "run.effects"});
   CHECK(owner.call(1, "run.get", args).outcome_.has_value());
   auto request = std::uint64_t{2};
@@ -271,6 +271,37 @@ TEST_CASE("a read-only socket serves scoped queries and refuses writes", "[trans
   REQUIRE_FALSE(hidden.outcome_.has_value());
   CHECK(hidden.outcome_.error().code_ == wire::status::not_found);
   CHECK(field(owner.call(request, "run.get", args).outcome_.value(), "/run/status") == R"("waiting_signal")");
+}
+
+TEST_CASE("bundle inspection reads frozen source only while the version is visible", "[transport][socket]") {
+  auto served = served_daemon{transport::serve_options{.read_only_ = true}};
+  auto dir    = served.space_.path_ / "bundle";
+  std::filesystem::create_directory(dir);
+  std::ofstream(dir / "bundle.json")
+      << R"({"schema_version":1,"name":"inspect","version":1,"lua_version":"5.5","engine_version":"lua-5.5-v10","entry":"entry.lua","authorized_principals":["owner"],"input_contract":{"schema_version":1,"additional_properties":true,"required":{}}})";
+  std::ofstream(dir / "entry.lua") << "return workflow.complete('{}')";
+  std::ofstream(dir / "helper.lua") << "return 42";
+  auto& host = *served.caller_;
+  REQUIRE(rt::install_bundles(host.bundles(), dir, [&host] { return host.new_identifier(); }, rt::utc_now()).has_value());
+  std::filesystem::remove_all(dir);
+  auto owner = client{served.server_->socket()};
+  owner.hello("owner");
+  constexpr auto selector = R"({"name":"inspect","version":1})";
+  auto           entry    = owner.call(1, "bundle.get", selector);
+  REQUIRE(entry.outcome_.has_value());
+  CHECK(field(*entry.outcome_, "/source") == R"lua("return workflow.complete('{}')")lua");
+  auto module = owner.call(2, "bundle.get", R"({"name":"inspect","version":1,"module":"helper"})");
+  REQUIRE(module.outcome_.has_value());
+  CHECK(field(*module.outcome_, "/source") == R"("return 42")");
+  auto other = client{served.server_->socket()};
+  other.hello("other");
+  auto hidden = other.call(1, "bundle.get", selector);
+  REQUIRE_FALSE(hidden.outcome_.has_value());
+  CHECK(hidden.outcome_.error().code_ == wire::status::not_found);
+  REQUIRE(host.bundles().retire("inspect", 1, rt::utc_now()).has_value());
+  auto retired = owner.call(3, "bundle.get", selector);
+  REQUIRE_FALSE(retired.outcome_.has_value());
+  CHECK(retired.outcome_.error().code_ == wire::status::not_found);
 }
 
 TEST_CASE("a socket path that is too long is refused, naming --socket", "[transport][socket]") {
@@ -291,9 +322,9 @@ TEST_CASE("the handshake answers welcome, or an error and a close", "[transport]
   auto const welcome = greeted.hello("app");
   CHECK(welcome.protocol_ == 1);
   CHECK(welcome.principal_ == principal("app"));
-  CHECK(welcome.ops_ == std::vector<std::string>{"bundle.list", "run.start_bundle", "run.start_script", "run.get", "run.list",
-                                                 "run.follow", "run.pause", "run.resume", "run.cancel", "interaction.list",
-                                                 "interaction.answer", "activity.pending", "run.effects"});
+  CHECK(welcome.ops_ == std::vector<std::string>{"bundle.list", "bundle.get", "run.start_bundle", "run.start_script", "run.get",
+                                                 "run.list", "run.follow", "run.pause", "run.resume", "run.cancel",
+                                                 "interaction.list", "interaction.answer", "activity.pending", "run.effects"});
   CHECK(welcome.limits_.max_frame_bytes_ == wire::default_max_frame_bytes);
 
   auto future = client{socket};

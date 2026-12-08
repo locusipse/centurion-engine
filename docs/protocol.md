@@ -228,9 +228,13 @@ doesn't own is `not_found`, as for `run.get`. A call has `id`,
 ### `bundle.list`
 
 No args. Result: `{"bundles": [{"name", "version", "published",
-"input_contract"}…]}`, the bundles the principal may start, by name and
+"definition_id", "input_contract"}…]}`, the bundles the principal may start, by name and
 version. `published` marks the version a start without `version` selects.
-Retired versions aren't listed.
+Retired versions aren't listed. Older daemons omit `definition_id`.
+
+### `bundle.get`
+
+Read an authorized catalog version by `name` and positive integer `version`. Omit `module` to read the installed entry, or pass a frozen module name. The response contains `name`, `version`, `published`, `definition_id`, `engine_version`, `lua_version`, `input_contract`, the list of module names in `modules`, and the selected `source` and `sha256`. Absent, unauthorized and retired bundles return `not_found`. Clients discover this optional operation in the handshake.
 
 ### `interaction.list`
 

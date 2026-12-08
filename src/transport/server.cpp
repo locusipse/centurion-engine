@@ -31,17 +31,17 @@ namespace centurion::engine::transport {
 namespace {
 
 constexpr std::array operation_names{
-    std::string_view{"bundle.list"},      std::string_view{"run.start_bundle"},   std::string_view{"run.start_script"},
-    std::string_view{"run.get"},          std::string_view{"run.list"},           std::string_view{"run.follow"},
-    std::string_view{"run.pause"},        std::string_view{"run.resume"},         std::string_view{"run.cancel"},
-    std::string_view{"interaction.list"}, std::string_view{"interaction.answer"}, std::string_view{"activity.pending"},
-    std::string_view{"run.effects"},
+    std::string_view{"bundle.list"},      std::string_view{"bundle.get"},       std::string_view{"run.start_bundle"},
+    std::string_view{"run.start_script"}, std::string_view{"run.get"},          std::string_view{"run.list"},
+    std::string_view{"run.follow"},       std::string_view{"run.pause"},        std::string_view{"run.resume"},
+    std::string_view{"run.cancel"},       std::string_view{"interaction.list"}, std::string_view{"interaction.answer"},
+    std::string_view{"activity.pending"}, std::string_view{"run.effects"},
 };
 
 constexpr std::array read_operation_names{
-    std::string_view{"bundle.list"}, std::string_view{"run.get"},          std::string_view{"run.list"},
-    std::string_view{"run.follow"},  std::string_view{"interaction.list"}, std::string_view{"activity.pending"},
-    std::string_view{"run.effects"},
+    std::string_view{"bundle.list"},      std::string_view{"bundle.get"},  std::string_view{"run.get"},
+    std::string_view{"run.list"},         std::string_view{"run.follow"},  std::string_view{"interaction.list"},
+    std::string_view{"activity.pending"}, std::string_view{"run.effects"},
 };
 
 // The worker operations, served when the daemon has remote contracts (ADR-0014 phase 3).
@@ -524,6 +524,7 @@ auto bundle_list(reader& from, std::string_view principal, std::string_view args
     }
     for (auto const& entry : *page) {
       out.begin_object().key("name").value(entry.bundle_.identity_.name_).key("version").value(entry.bundle_.identity_.version_);
+      out.key("definition_id").value(entry.bundle_.definition_id_);
       out.key("published").value(entry.state_ == store::bundle_admission_state::published).key("input_contract");
       embed(out, entry.bundle_.identity_.input_contract_json_);
       out.end_object();
@@ -533,6 +534,60 @@ auto bundle_list(reader& from, std::string_view principal, std::string_view args
     }
     cursor = page->back().bundle_.id_;
   }
+  out.end_array().end_object();
+  return finished(out);
+}
+
+auto bundle_get(reader& from, std::string_view principal, std::string_view args_json) -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"name", "version", "module"});
+  if (!args)
+    return std::unexpected(args.error());
+  auto name    = args->text("name", true);
+  auto version = args->number("version", 0);
+  auto module  = args->text("module", false);
+  if (!name || !version || !module)
+    return std::unexpected(!name ? name.error() : !version ? version.error() : module.error());
+  if (*version == 0)
+    return std::unexpected(invalid("version must be positive"));
+  auto bundle = from.bundles_.find(**name, *version);
+  if (!bundle)
+    return std::unexpected(internal(bundle.error().message()));
+  if (!*bundle || !std::ranges::contains((**bundle).identity_.authorized_principals_, principal))
+    return std::unexpected(not_found("bundle"));
+  auto state = from.bundles_.admission_state((**bundle).id_);
+  if (!state)
+    return std::unexpected(internal(state.error().message()));
+  if (!*state || **state == store::bundle_admission_state::retired)
+    return std::unexpected(not_found("bundle"));
+  auto result = from.workflows_.definition((**bundle).definition_id_);
+  if (!result)
+    return std::unexpected(internal(result.error().message()));
+  if (!*result)
+    return std::unexpected(internal("missing bundle definition"));
+  auto const& def    = **result;
+  auto        source = std::string_view{def.source_};
+  auto        digest = std::string_view{def.source_sha256_};
+  if (*module) {
+    auto it = std::ranges::find(def.modules_, **module, &store::definition_module::name_);
+    if (it == def.modules_.end())
+      return std::unexpected(not_found("module"));
+    source = it->source_;
+    digest = it->source_sha256_;
+  }
+  auto out = json::writer{};
+  out.begin_object().key("name").value(**name).key("version").value(*version);
+  out.key("published").value(**state == store::bundle_admission_state::published);
+  out.key("definition_id")
+      .value(def.id_)
+      .key("engine_version")
+      .value(def.engine_version_)
+      .key("lua_version")
+      .value(def.lua_version_);
+  out.key("input_contract");
+  embed(out, (**bundle).identity_.input_contract_json_);
+  out.key("source").value(source).key("sha256").value(digest).key("modules").begin_array();
+  for (auto const& item : def.modules_)
+    out.value(item.name_);
   out.end_array().end_object();
   return finished(out);
 }
@@ -1424,6 +1479,8 @@ struct server::state {
     auto handler    = operation{};
     if (op == "bundle.list") {
       handler = bundle_list;
+    } else if (op == "bundle.get") {
+      handler = bundle_get;
     } else if (op == "interaction.list") {
       handler = interaction_list;
     } else if (op == "run.get") {
