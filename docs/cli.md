@@ -246,7 +246,8 @@ A call reaches the capability with its **context**
 ([ADR-0036](adr/0036-calling-run-provenance-in-capability-context.md)): the
 run, activity, attempt and position, a cancellation token and deadline, and
 who is calling. `root_run_id_` is the root of the run's tree (a root run's own
-id; a child run and a started run carry their root's), so a capability can
+id; a child run and a continued run carry their root's; a run started with
+`workflow.start` is a root of its own), so a capability can
 keep one resource for a whole tree. `caller_` is the frozen definition the run
 executes: `definition_id_`, `name_`, `version_`, `source_sha256_` and `origin_`
 (`builtin`, `file`, `generated` or `imported`; a bundle's is `file` and a

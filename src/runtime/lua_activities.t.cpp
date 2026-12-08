@@ -294,6 +294,17 @@ struct provenance_harness {
     return *settled->run_;
   }
 
+  auto started_run_id(std::string_view command_key) -> std::string {
+    sqlite3_stmt* query = nullptr;
+    REQUIRE(sqlite3_prepare_v2(host->database().native_handle(), "SELECT id FROM workflow_runs WHERE started_by_command_key = ?1",
+                               -1, &query, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_bind_text(query, 1, std::string{command_key}.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK);
+    REQUIRE(sqlite3_step(query) == SQLITE_ROW);
+    auto id = std::string{reinterpret_cast<char const*>(sqlite3_column_text(query, 0))};
+    sqlite3_finalize(query);
+    return id;
+  }
+
   auto definition_of(st::workflow_run const& run) -> st::workflow_definition {
     auto found = host->workflows().definition(run.definition_id_);
     REQUIRE(found.has_value());
@@ -357,6 +368,25 @@ TEST_CASE("a capability learns the run's root and the definition it executes (AD
   CHECK(after[2].caller_.name_ == "script:probe");
   CHECK(after[2].caller_.origin_ == st::workflow_origin::generated);
   CHECK(after[2].caller_.source_sha256_ == test.definition_of(script).source_sha256_);
+
+  // A run that a workflow starts with `workflow.start` is detached: it is a root of its own, not its starter's.
+  test.bundle("launcher", R"lua(workflow.start("later", "leaf", "{}", { grants = { "witness" } }) workflow.complete("{}"))lua",
+              true);
+  REQUIRE(rt::install_bundles(
+              test.host->bundles(), test.directory, [&test] { return test.host->new_identifier(); }, rt::utc_now())
+              .has_value());
+  auto launched =
+      rt::start_bundle_run(*test.host, rt::bundle_start{.name_ = "launcher", .principal_ = "local", .request_key_ = "two"});
+  REQUIRE(launched.has_value());
+  auto const launcher = test.settle(launched->id_);
+  auto const later    = test.settle(test.started_run_id("later"));
+  auto const detached = test.witnessed->contexts();
+  REQUIRE(detached.size() == 4);
+  CHECK(later.id_ != launcher.id_);
+  CHECK(detached[3].run_id_ == later.id_);
+  CHECK(detached[3].root_run_id_ == later.id_);
+  CHECK(detached[3].root_run_id_ != launcher.id_);
+  CHECK(detached[3].caller_.name_ == "leaf");
 }
 
 TEST_CASE("a Lua activity calls its run's capabilities and returns a value (ADR-0031 §1, §2)", "[runtime][lua_activity]") {

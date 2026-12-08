@@ -40,7 +40,9 @@ already reads the run's grants from the same store.
 from which `attempt_calls` fills them:
 
 - `root_run_id_`: the id of the root of the run's tree. A root run's own id.
-  A child run, and a run started with `workflow.start`, carry their root's id.
+  A child run, and a run continued as new, carry their root's id. A run started
+  with `workflow.start` is detached ([ADR-0015](0015-child-workflows-and-fan-out.md)) and is a
+  root of its own: its `root_run_id_` is its own id.
 - `caller_`, a `caller_definition`: `definition_id_`, `name_`, `version_`,
   `source_sha256_` and `origin_` (a `store::workflow_origin`) of the definition
   the run executes.
