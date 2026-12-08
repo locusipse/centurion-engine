@@ -249,6 +249,30 @@ TEST_CASE("the socket is owner-only, replaces a stale one, and goes away on stop
   CHECK(connected.hello().principal_ == principal("test"));
 }
 
+TEST_CASE("a read-only socket serves scoped queries and refuses writes", "[transport][socket]") {
+  auto       served = served_daemon{transport::serve_options{.read_only_ = true}};
+  auto const id     = served.start(waits_for_signal, "owner");
+  served.wait_until(id, store::run_status::waiting_signal);
+  auto const args  = std::format(R"({{"run_id":"{}"}})", id);
+  auto       owner = client{served.server_->socket()};
+  CHECK(owner.hello("owner").ops_ == std::vector<std::string>{"bundle.list", "run.get", "run.list", "run.follow",
+                                                              "interaction.list", "activity.pending", "run.effects"});
+  CHECK(owner.call(1, "run.get", args).outcome_.has_value());
+  auto request = std::uint64_t{2};
+  for (auto const* op : {"run.start_bundle", "run.start_script", "run.pause", "run.resume", "run.cancel", "interaction.answer",
+                         "worker.register", "activity.complete"}) {
+    auto response = owner.call(request++, op, args);
+    REQUIRE_FALSE(response.outcome_.has_value());
+    CHECK(response.outcome_.error().code_ == wire::status::unsupported);
+  }
+  auto other = client{served.server_->socket()};
+  other.hello("other");
+  auto hidden = other.call(1, "run.get", args);
+  REQUIRE_FALSE(hidden.outcome_.has_value());
+  CHECK(hidden.outcome_.error().code_ == wire::status::not_found);
+  CHECK(field(owner.call(request, "run.get", args).outcome_.value(), "/run/status") == R"("waiting_signal")");
+}
+
 TEST_CASE("a socket path that is too long is refused, naming --socket", "[transport][socket]") {
   auto served     = served_daemon{};
   auto options    = transport::serve_options{};
