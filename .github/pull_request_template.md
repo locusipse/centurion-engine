@@ -48,7 +48,9 @@ How did you verify this change? Describe the scenario, the commands or manual
 steps you ran, and the result you observed. Include the environment when it
 affects the result.
 
-Attach relevant evidence directly to the PR description. For a visual change,
+Upload verification screenshots and recordings to the PR description. Keep PR-only
+media outside Git. Check the saved Verification section: images must display inline
+and videos must play there. For a visual change,
 include a screenshot or a short video from the running application. For a CLI,
 workflow, or service change, useful evidence can include a terminal recording,
 a run receipt, a test report, or a log excerpt. Caption each attachment with
