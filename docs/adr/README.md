@@ -55,6 +55,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0033](0033-the-engine-boundary.md) | The engine boundary: nothing specific to AI | Accepted (2026-12-07; records a decision of 2026-12-05) |
 | [0034](0034-read-only-embedded-transport.md) | Read-only embedded transport | Accepted (2026-12-07) |
 | [0035](0035-inspect-installed-bundle-source.md) | Inspect installed bundle source | Proposed |
+| [0036](0036-calling-run-provenance-in-capability-context.md) | Calling run provenance in the capability context | Proposed |
 
 
 The first consumer was called herdr-prompter until 2026-12-01 and is now

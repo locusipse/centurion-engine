@@ -320,6 +320,8 @@ auto attempt_calls::call(std::string name, json::value input, call_options optio
   }
   ++_next_position;
   auto outcome = co_await admitted->implementation_->call(capability_context{.run_id_       = _scope.run_id_,
+                                                                             .root_run_id_  = _scope.root_run_id_,
+                                                                             .caller_       = _scope.caller_,
                                                                              .activity_id_  = _scope.activity_id_,
                                                                              .attempt_id_   = _scope.attempt_id_,
                                                                              .position_     = position,

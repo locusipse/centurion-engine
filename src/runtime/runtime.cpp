@@ -213,14 +213,29 @@ struct internals {
       return std::unexpected(
           error(error_code::store, std::format("the run's grants can't be read: {}", grants.error().message())));
     }
+    // Who calls: the run's root and its frozen definition (ADR-0036), read from what the run already holds.
+    auto run = s.workflows->run(claim.activity_.run_id_);
+    if (!run || !*run) {
+      return std::unexpected(error(error_code::store, "the run's projection can't be read"));
+    }
+    auto definition = s.workflows->definition((*run)->definition_id_);
+    if (!definition || !*definition) {
+      return std::unexpected(error(error_code::store, "the run's definition can't be read"));
+    }
     return capability::attempt_calls(
         s.capabilities, *s.effects,
-        capability::attempt_scope{.run_id_         = claim.activity_.run_id_,
-                                  .activity_id_    = claim.activity_.id_,
-                                  .attempt_id_     = claim.attempt_.id_,
-                                  .grants_         = std::move(*grants),
-                                  .cancellation_   = std::move(cancellation),
-                                  .deadline_       = std::nullopt,
+        capability::attempt_scope{.run_id_       = claim.activity_.run_id_,
+                                  .root_run_id_  = (*run)->root_run_id_,
+                                  .caller_       = capability::caller_definition{.definition_id_ = (*definition)->id_,
+                                                                                 .name_          = (*definition)->name_,
+                                                                                 .version_       = (*definition)->version_,
+                                                                                 .source_sha256_ = (*definition)->source_sha256_,
+                                                                                 .origin_        = (*definition)->origin_},
+                                  .activity_id_  = claim.activity_.id_,
+                                  .attempt_id_   = claim.attempt_.id_,
+                                  .grants_       = std::move(*grants),
+                                  .cancellation_ = std::move(cancellation),
+                                  .deadline_     = std::nullopt,
                                   .store_executor_ = store_executor},
         [] { return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()); },
         std::addressof(s.values));

@@ -242,6 +242,19 @@ capability enforces, as `[{"capability": "kv.lookup", "limits": {"keys":
   fails with `grant_refused` and the policy's reason. The engine has no
   policy of its own.
 
+A call reaches the capability with its **context**
+([ADR-0036](adr/0036-calling-run-provenance-in-capability-context.md)): the
+run, activity, attempt and position, a cancellation token and deadline, and
+who is calling. `root_run_id_` is the root of the run's tree (a root run's own
+id; a child run and a started run carry their root's), so a capability can
+keep one resource for a whole tree. `caller_` is the frozen definition the run
+executes: `definition_id_`, `name_`, `version_`, `source_sha256_` and `origin_`
+(`builtin`, `file`, `generated` or `imported`; a bundle's is `file` and a
+script's is `generated`), so a capability can admit a call by provenance. The
+origin says how the definition entered the engine, not that anyone reviewed
+it. A context a host builds without a run reads `generated`. The fields are not
+recorded in the effect log and change no grant rule.
+
 A native contract's required capabilities are capability names. Before an
 attempt starts, the worker checks that the run holds a grant for each one;
 if not, the attempt fails with `capability_not_granted`, naming the missing
