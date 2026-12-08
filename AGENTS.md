@@ -20,7 +20,7 @@ Find the area you're touching and read that source of truth first.
 | The `src/libs/` modules, and how `error`, `json` and `log` differ from `etc` | [docs/libs/README.md](docs/libs/README.md) |
 | Third-party packages and how to add one | [docs/dependencies.md](docs/dependencies.md) + [vendor/README.md](vendor/README.md) |
 | Tables, relationships and state machines (with diagrams) | [docs/data-model.md](docs/data-model.md) |
-| The engine schema's migrations, and what consumers may do with it | [docs/schema.md](docs/schema.md) |
+| The engine schema's migrations, and what consumers may do with it | [docs/schema.md](docs/schema.md), [shared SQL migration rules](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |
 | The `centurion-workflow` commands, exit codes, handler layout, and building another binary | [docs/cli.md](docs/cli.md) |
 | The daemon protocol: frames, handshake, messages, errors, operations | [docs/protocol.md](docs/protocol.md) |
 | Example consumers, and how to add one | [src/examples/README.md](src/examples/README.md) |
