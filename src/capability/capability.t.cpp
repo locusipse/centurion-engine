@@ -93,6 +93,7 @@ auto run(cap::registry const& capabilities, std::vector<store::capability_grant>
                                  cap::capability_context{.run_id_       = "run",
                                                          .root_run_id_  = "run",
                                                          .caller_       = {},
+                                                         .granted_by_   = {},
                                                          .activity_id_  = "activity",
                                                          .attempt_id_   = "attempt",
                                                          .position_     = 2,
@@ -198,6 +199,11 @@ TEST_CASE("a call carries its run's root and its definition to the capability (A
                                                       .version_       = 3,
                                                       .source_sha256_ = std::string(64, 'a'),
                                                       .origin_        = store::workflow_origin::file},
+                                    .granted_by_   = {.definition_id_ = "granting",
+                                                      .name_          = "script:grants",
+                                                      .version_       = 1,
+                                                      .source_sha256_ = std::string(64, 'b'),
+                                                      .origin_        = store::workflow_origin::generated},
                                     .activity_id_  = "activity",
                                     .attempt_id_   = "attempt",
                                     .position_     = 0,
@@ -210,16 +216,21 @@ TEST_CASE("a call carries its run's root and its definition to the capability (A
   CHECK(implementation->seen_->caller_.version_ == 3);
   CHECK(implementation->seen_->caller_.source_sha256_ == std::string(64, 'a'));
   CHECK(implementation->seen_->caller_.origin_ == store::workflow_origin::file);
+  // Who fixed the grants is kept apart from who executes: a script's grants can reach an installed definition.
+  CHECK(implementation->seen_->granted_by_.definition_id_ == "granting");
+  CHECK(implementation->seen_->granted_by_.origin_ == store::workflow_origin::generated);
 
   // A context nobody filled reads as the least trusted origin: it never passes for an installed bundle.
   call_with(cap::capability_context{.run_id_       = "run",
                                     .root_run_id_  = {},
                                     .caller_       = {},
+                                    .granted_by_   = {},
                                     .activity_id_  = "activity",
                                     .attempt_id_   = "attempt",
                                     .position_     = 0,
                                     .cancellation_ = {},
                                     .deadline_     = std::nullopt});
   CHECK(implementation->seen_->caller_.origin_ == store::workflow_origin::generated);
+  CHECK(implementation->seen_->granted_by_.origin_ == store::workflow_origin::generated);
   CHECK(implementation->seen_->root_run_id_.empty());
 }

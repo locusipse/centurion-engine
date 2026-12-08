@@ -895,6 +895,28 @@ auto workflow_repository::grants(std::string_view run_id) const -> std::expected
   return read_grants(_database->native_handle(), "run_capability_grants", "run_id", run_id);
 }
 
+auto workflow_repository::started_by(std::string_view run_id) const -> std::expected<std::optional<std::string>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a run's starter from a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, "SELECT started_by_run_id FROM workflow_runs WHERE id = ?1"); !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, run_id, "bind run id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  auto const step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<std::string>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read a run's starter"));
+  }
+  return optional_text(query.get(), 0);
+}
+
 auto workflow_repository::run(std::string_view id) const -> std::expected<std::optional<workflow_run>, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot read a workflow run from a closed database"));
