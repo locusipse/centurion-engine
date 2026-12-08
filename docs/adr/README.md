@@ -53,7 +53,7 @@ carries over a Centurion decision, it links the original as `Centurion ADR-NNNN`
 | [0031](0031-lua-activities-over-capabilities.md) | Lua activities over capabilities, retried call by call | Accepted; built |
 | [0032](0032-the-effect-log.md) | The effect log: every capability call, recorded beside the history | Accepted |
 | [0033](0033-the-engine-boundary.md) | The engine boundary: nothing specific to AI | Accepted (2026-12-07; records a decision of 2026-12-05) |
-| [0034](0034-read-only-embedded-transport.md) | Read-only embedded transport | Proposed |
+| [0034](0034-read-only-embedded-transport.md) | Read-only embedded transport | Accepted (2026-12-07) |
 
 
 The first consumer was called herdr-prompter until 2026-12-01 and is now

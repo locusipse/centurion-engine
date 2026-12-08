@@ -1,6 +1,6 @@
 # ADR 0034 — Read-only embedded transport
 
-**Status** · Proposed
+**Status** · Accepted (2026-12-07)
 
 ## Context
 
