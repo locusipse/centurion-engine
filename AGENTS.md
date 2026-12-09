@@ -82,7 +82,7 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
 
 ## Workflow
 
-- Branch by intent (`feat/`, `fix/`, `docs/`, `chore/`). Never commit to
+- Name branches as [git.md](https://github.com/locusipse/project-standards/blob/main/general/git.md#branches) says. Never commit to
   `master`. Open a draft PR using [the template](.github/pull_request_template.md);
   the owner reviews and merges.
 - Conventional commit subjects (`feat(store): …`). Every commit carries a
