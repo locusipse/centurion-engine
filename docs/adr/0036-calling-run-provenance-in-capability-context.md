@@ -1,6 +1,6 @@
 # ADR 0036 — Calling run provenance in the capability context
 
-**Status** · Proposed
+**Status** · Accepted (2026-12-08)
 
 ## Context
 
