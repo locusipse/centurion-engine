@@ -29,9 +29,24 @@ export struct capability_descriptor {
   std::string implementation_{"real"};
 };
 
+/// The frozen definition of the run that makes a call, as stored (ADR-0036). A capability may admit a call by it, such as
+/// by whether the run's code was installed by an operator or proposed in a script.
+export struct caller_definition {
+  std::string   definition_id_; ///< The definition-version identifier.
+  std::string   name_;          ///< The workflow name.
+  std::uint64_t version_{};     ///< The version within the name.
+  std::string   source_sha256_; ///< Lowercase hexadecimal digest of the frozen source.
+  /// How the definition entered the engine. A context nobody filled reads `generated`, the least trusted origin, so it
+  /// never passes for an installed one.
+  store::workflow_origin origin_{store::workflow_origin::generated};
+};
+
 /// Where a call comes from. It carries no store handle: a capability doesn't write to the engine.
 export struct capability_context {
   std::string                                          run_id_;       ///< The run whose grant allows the call.
+  std::string                                          root_run_id_;  ///< The root of the run's tree (ADR-0036); a root's own id.
+  caller_definition                                    caller_;       ///< The definition the run executes (ADR-0036).
+  caller_definition                                    granted_by_;   ///< The definition that fixed the run's grants (ADR-0036).
   std::string                                          activity_id_;  ///< The activity making it.
   std::string                                          attempt_id_;   ///< The attempt making it.
   std::uint64_t                                        position_{};   ///< The call's place within the attempt, from 0.
@@ -121,6 +136,9 @@ export using clock_source = std::function<store::timestamp()>;
 /// Where one attempt's calls come from, and what the run may use: everything `attempt_calls` needs but the stores.
 export struct attempt_scope {
   std::string                                          run_id_;       ///< The run.
+  std::string                                          root_run_id_;  ///< The root of the run's tree (ADR-0036).
+  caller_definition                                    caller_;       ///< The definition the run executes (ADR-0036).
+  caller_definition                                    granted_by_;   ///< The definition that fixed the run's grants (ADR-0036).
   std::string                                          activity_id_;  ///< The activity.
   std::string                                          attempt_id_;   ///< The attempt.
   std::vector<store::capability_grant>                 grants_;       ///< The run's grants.

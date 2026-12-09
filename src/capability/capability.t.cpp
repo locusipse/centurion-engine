@@ -56,6 +56,31 @@ public:
   }
 };
 
+// Keeps the last context it was called with, and answers `{}`.
+class witness final : public cap::capability {
+  cap::capability_descriptor _descriptor{.name_                 = "witness",
+                                         .version_              = 1,
+                                         .input_schema_digest_  = "in",
+                                         .output_schema_digest_ = "out",
+                                         .limits_schema_digest_ = "limits",
+                                         .default_              = cap::call_default::run_again,
+                                         .implementation_       = "real"};
+
+public:
+  std::optional<cap::capability_context> seen_;
+
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+
+  auto call(cap::capability_context context, json::value, json::value)
+      -> centurion::engine::async::task<cap::call_outcome> override {
+    seen_ = std::move(context);
+    co_return cap::capability_result{.value_    = json::document::parse("{}").value(),
+                                     .recorded_ = json::document::parse("{}").value()};
+  }
+};
+
 auto run(cap::registry const& capabilities, std::vector<store::capability_grant> const& grants, std::string name,
          std::string_view input_json) -> std::pair<cap::call_outcome, std::string> {
   auto input = json::document::parse(input_json);
@@ -66,6 +91,9 @@ auto run(cap::registry const& capabilities, std::vector<store::capability_grant>
   auto                                      consume = [&]() -> centurion::engine::async::task<void> {
     outcome = co_await cap::call(capabilities, grants, std::move(name),
                                  cap::capability_context{.run_id_       = "run",
+                                                         .root_run_id_  = "run",
+                                                         .caller_       = {},
+                                                         .granted_by_   = {},
                                                          .activity_id_  = "activity",
                                                          .attempt_id_   = "attempt",
                                                          .position_     = 2,
@@ -143,4 +171,66 @@ TEST_CASE("a substitute answers under the same name and says so (ADR-0030 §3)",
   auto [answered, recorded] =
       run(capabilities, {{.capability_ = "kv.lookup", .limits_json_ = R"({"keys":["a"]})"}}, "kv.lookup", R"({"key":"a"})");
   CHECK(value_of(answered) == R"({"value":"replay:a","position":2})");
+}
+
+TEST_CASE("a call carries its run's root and its definition to the capability (ADR-0036)", "[capability][provenance]") {
+  cap::registry capabilities;
+  auto          implementation = std::make_shared<witness>();
+  REQUIRE(capabilities.add(implementation).has_value());
+  auto const grants = std::vector<store::capability_grant>{{.capability_ = "witness"}};
+  auto const input  = json::document::parse("{}").value();
+
+  auto call_with = [&](cap::capability_context context) {
+    centurion::engine::async::manual_executor executor;
+    centurion::engine::async::task_scope      scope(executor);
+    auto                                      consume = [&]() -> centurion::engine::async::task<void> {
+      auto outcome = co_await cap::call(capabilities, grants, "witness", std::move(context), input.root());
+      CHECK(outcome.has_value());
+    };
+    REQUIRE(scope.spawn(consume()));
+    CHECK(scope.join().failures_.empty());
+    REQUIRE(implementation->seen_.has_value());
+  };
+
+  call_with(cap::capability_context{.run_id_       = "child",
+                                    .root_run_id_  = "root",
+                                    .caller_       = {.definition_id_ = "definition",
+                                                      .name_          = "tree",
+                                                      .version_       = 3,
+                                                      .source_sha256_ = std::string(64, 'a'),
+                                                      .origin_        = store::workflow_origin::file},
+                                    .granted_by_   = {.definition_id_ = "granting",
+                                                      .name_          = "script:grants",
+                                                      .version_       = 1,
+                                                      .source_sha256_ = std::string(64, 'b'),
+                                                      .origin_        = store::workflow_origin::generated},
+                                    .activity_id_  = "activity",
+                                    .attempt_id_   = "attempt",
+                                    .position_     = 0,
+                                    .cancellation_ = {},
+                                    .deadline_     = std::nullopt});
+  CHECK(implementation->seen_->run_id_ == "child");
+  CHECK(implementation->seen_->root_run_id_ == "root");
+  CHECK(implementation->seen_->caller_.definition_id_ == "definition");
+  CHECK(implementation->seen_->caller_.name_ == "tree");
+  CHECK(implementation->seen_->caller_.version_ == 3);
+  CHECK(implementation->seen_->caller_.source_sha256_ == std::string(64, 'a'));
+  CHECK(implementation->seen_->caller_.origin_ == store::workflow_origin::file);
+  // Who fixed the grants is kept apart from who executes: a script's grants can reach an installed definition.
+  CHECK(implementation->seen_->granted_by_.definition_id_ == "granting");
+  CHECK(implementation->seen_->granted_by_.origin_ == store::workflow_origin::generated);
+
+  // A context nobody filled reads as the least trusted origin: it never passes for an installed bundle.
+  call_with(cap::capability_context{.run_id_       = "run",
+                                    .root_run_id_  = {},
+                                    .caller_       = {},
+                                    .granted_by_   = {},
+                                    .activity_id_  = "activity",
+                                    .attempt_id_   = "attempt",
+                                    .position_     = 0,
+                                    .cancellation_ = {},
+                                    .deadline_     = std::nullopt});
+  CHECK(implementation->seen_->caller_.origin_ == store::workflow_origin::generated);
+  CHECK(implementation->seen_->granted_by_.origin_ == store::workflow_origin::generated);
+  CHECK(implementation->seen_->root_run_id_.empty());
 }

@@ -113,7 +113,9 @@ do) is in project-standards'
   no capability. A run holds **grants** fixed at its start, and every call
   is checked against them
   ([ADR-0030](adr/0030-capabilities-and-grants-on-the-run.md);
-  [capabilities and grants](cli.md#capabilities-and-grants)).
+  [capabilities and grants](cli.md#capabilities-and-grants)). A call carries
+  its run's root and its definition's identity and origin
+  ([ADR-0036](adr/0036-calling-run-provenance-in-capability-context.md)).
 - A **Lua activity** is an activity contract implemented in Lua over the
   run's capabilities, retried call by call
   ([ADR-0031](adr/0031-lua-activities-over-capabilities.md);

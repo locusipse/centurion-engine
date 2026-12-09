@@ -204,6 +204,20 @@ auto settle_recovered_activities(store::activity_repository& activities, const s
 
 /// @cond internal
 struct internals {
+  // A run's frozen definition, as a capability sees it (ADR-0036).
+  static auto definition_of(runtime::state& s, std::string const& definition_id)
+      -> std::expected<capability::caller_definition, error> {
+    auto definition = s.workflows->definition(definition_id);
+    if (!definition || !*definition) {
+      return std::unexpected(error(error_code::store, "the run's definition can't be read"));
+    }
+    return capability::caller_definition{.definition_id_ = (*definition)->id_,
+                                         .name_          = (*definition)->name_,
+                                         .version_       = (*definition)->version_,
+                                         .source_sha256_ = (*definition)->source_sha256_,
+                                         .origin_        = (*definition)->origin_};
+  }
+
   // An attempt's capability calls, over the run's grants (ADR-0030, ADR-0032). Reads the store: call it where the store
   // is used.
   static auto calls_for(runtime::state& s, store::activity_claim const& claim, std::stop_token cancellation,
@@ -213,9 +227,48 @@ struct internals {
       return std::unexpected(
           error(error_code::store, std::format("the run's grants can't be read: {}", grants.error().message())));
     }
+    // Who calls: the run's root and its frozen definition (ADR-0036), read from what the run already holds.
+    auto run = s.workflows->run(claim.activity_.run_id_);
+    if (!run || !*run) {
+      return std::unexpected(error(error_code::store, "the run's projection can't be read"));
+    }
+    auto caller = definition_of(s, (*run)->definition_id_);
+    if (!caller) {
+      return std::unexpected(std::move(caller.error()));
+    }
+    // Who fixed the grants (ADR-0036): the root of the lineage whose start chose them. A child and a continued run hold
+    // their root's grants; a run started with `workflow.start` is a root of its own but holds a subset of its starter's,
+    // so follow the starter's lineage until a run that nobody started.
+    auto source = **run;
+    for (;;) {
+      auto root = s.workflows->run(source.root_run_id_);
+      if (!root || !*root) {
+        return std::unexpected(error(error_code::store, "the run's root can't be read"));
+      }
+      source       = std::move(**root);
+      auto starter = s.workflows->started_by(source.id_);
+      if (!starter) {
+        return std::unexpected(error(error_code::store, "the run's starter can't be read"));
+      }
+      if (!*starter) {
+        break;
+      }
+      auto starting = s.workflows->run(**starter);
+      if (!starting || !*starting) {
+        return std::unexpected(error(error_code::store, "the run's starter can't be read"));
+      }
+      source = std::move(**starting);
+    }
+    auto granted_by = definition_of(s, source.definition_id_);
+    if (!granted_by) {
+      return std::unexpected(std::move(granted_by.error()));
+    }
     return capability::attempt_calls(
         s.capabilities, *s.effects,
         capability::attempt_scope{.run_id_         = claim.activity_.run_id_,
+                                  .root_run_id_    = (*run)->root_run_id_,
+                                  .caller_         = std::move(*caller),
+                                  .granted_by_     = std::move(*granted_by),
                                   .activity_id_    = claim.activity_.id_,
                                   .attempt_id_     = claim.attempt_.id_,
                                   .grants_         = std::move(*grants),

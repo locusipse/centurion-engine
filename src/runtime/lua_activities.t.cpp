@@ -131,6 +131,30 @@ public:
   }
 };
 
+// `witness` (run again): answers `{}` and keeps every context it was called with, in call order.
+class witness final : public cap::capability {
+  cap::capability_descriptor           _descriptor = descriptor_of("witness", cap::call_default::run_again);
+  std::mutex                           _mutex;
+  std::vector<cap::capability_context> _contexts;
+
+public:
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+  auto call(cap::capability_context context, json::value, json::value)
+      -> centurion::engine::async::task<cap::call_outcome> override {
+    {
+      std::scoped_lock lock(_mutex);
+      _contexts.push_back(std::move(context));
+    }
+    co_return cap::capability_result{.value_ = document("{}"), .recorded_ = document("{}")};
+  }
+  auto contexts() -> std::vector<cap::capability_context> {
+    std::scoped_lock lock(_mutex);
+    return _contexts;
+  }
+};
+
 auto grant(std::string name, std::string limits = "{}") -> st::capability_grant {
   return {.capability_ = std::move(name), .limits_json_ = std::move(limits)};
 }
@@ -216,6 +240,240 @@ ORDER BY c.id)sql");
 };
 
 } // namespace
+
+namespace {
+
+// A runtime serving `test.job@1`, a Lua activity that calls `witness` once, and a directory of bundles to install.
+struct provenance_harness {
+  std::shared_ptr<witness> witnessed = std::make_shared<witness>();
+  std::filesystem::path    directory =
+      std::filesystem::temp_directory_path() /
+      std::format("centurion-provenance-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+  std::optional<rt::runtime> host;
+
+  provenance_harness() {
+    auto registry = std::make_shared<ext::registry>();
+    REQUIRE(registry->register_lua_activity(job_descriptor(), job(R"lua(capability.call("witness", {}) return { ok = true })lua"))
+                .has_value());
+    REQUIRE(registry->authorize("test.job@1", {}).has_value());
+    auto opened = rt::runtime::open(
+        rt::runtime_options{.database_ = {.path_ = ":memory:"}, .extensions_ = registry, .capabilities_ = {witnessed}});
+    REQUIRE(opened.has_value());
+    host.emplace(std::move(*opened));
+    std::filesystem::create_directories(directory);
+  }
+
+  provenance_harness(provenance_harness const&)                    = delete;
+  auto operator=(provenance_harness const&) -> provenance_harness& = delete;
+
+  ~provenance_harness() {
+    std::error_code ignored;
+    std::filesystem::remove_all(directory, ignored);
+  }
+
+  auto write(std::string const& relative, std::string_view text) const -> void {
+    std::filesystem::create_directories((directory / relative).parent_path());
+    std::ofstream(directory / relative, std::ios::binary) << text;
+  }
+
+  auto bundle(std::string_view name, std::string_view main, bool granted) const -> void {
+    write(std::format("{}/bundle.json", name),
+          std::format(R"({{"schema_version":1,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5",)"
+                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,)"
+                      R"("additional_properties":true,"required":{{}}}},"authorized_principals":["local"]{}}})",
+                      name, granted ? R"(,"grants":[{"capability":"witness"}])" : ""));
+    write(std::format("{}/main.lua", name), main);
+  }
+
+  auto settle(std::string const& run_id) -> st::workflow_run {
+    auto settled = host->run_until_settled(run_id, std::chrono::seconds{20});
+    REQUIRE(settled.has_value());
+    REQUIRE(settled->run_.has_value());
+    INFO(settled->run_->error_json_.value_or(""));
+    REQUIRE(settled->run_->status_ == st::run_status::completed);
+    return *settled->run_;
+  }
+
+  auto started_run_id(std::string_view command_key) -> std::string {
+    sqlite3_stmt* query = nullptr;
+    REQUIRE(sqlite3_prepare_v2(host->database().native_handle(), "SELECT id FROM workflow_runs WHERE started_by_command_key = ?1",
+                               -1, &query, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_bind_text(query, 1, std::string{command_key}.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK);
+    REQUIRE(sqlite3_step(query) == SQLITE_ROW);
+    auto id = std::string{reinterpret_cast<char const*>(sqlite3_column_text(query, 0))};
+    sqlite3_finalize(query);
+    return id;
+  }
+
+  auto definition_of(st::workflow_run const& run) -> st::workflow_definition {
+    auto found = host->workflows().definition(run.definition_id_);
+    REQUIRE(found.has_value());
+    REQUIRE(found->has_value());
+    return **found;
+  }
+};
+
+constexpr std::string_view call_job = R"lua(workflow.activity("go", "test.job@1", "{}") workflow.complete("{}"))lua";
+
+} // namespace
+
+TEST_CASE("a capability learns the run's root and the definition it executes (ADR-0036)", "[runtime][lua_activity][provenance]") {
+  provenance_harness test;
+  // `leaf` calls the activity; `tree` calls it, then runs `leaf` as a child, which holds the tree's grant.
+  test.bundle("leaf", call_job, false);
+  test.bundle("tree",
+              R"lua(workflow.activity("go", "test.job@1", "{}") workflow.child("one", "leaf", "{}") workflow.complete("{}"))lua",
+              true);
+  REQUIRE(rt::install_bundles(
+              test.host->bundles(), test.directory, [&test] { return test.host->new_identifier(); }, rt::utc_now())
+              .has_value());
+
+  auto bundled =
+      rt::start_bundle_run(*test.host, rt::bundle_start{.name_ = "tree", .principal_ = "local", .request_key_ = "one"});
+  REQUIRE(bundled.has_value());
+  auto const tree = test.settle(bundled->id_);
+  auto const seen = test.witnessed->contexts();
+  REQUIRE(seen.size() == 2);
+
+  // The bundle's own call: its run is the root, and its definition came from an installed file.
+  auto const tree_definition = test.definition_of(tree);
+  CHECK(seen[0].run_id_ == tree.id_);
+  CHECK(seen[0].root_run_id_ == tree.id_);
+  CHECK(seen[0].caller_.definition_id_ == tree.definition_id_);
+  CHECK(seen[0].caller_.name_ == "tree");
+  CHECK(seen[0].caller_.version_ == 1);
+  CHECK(seen[0].caller_.source_sha256_ == tree_definition.source_sha256_);
+  CHECK(seen[0].caller_.source_sha256_.size() == 64);
+  CHECK(seen[0].caller_.origin_ == st::workflow_origin::file);
+  // The bundle's manifest fixed its grants, so it is also who granted them.
+  CHECK(seen[0].granted_by_.definition_id_ == tree.definition_id_);
+  CHECK(seen[0].granted_by_.origin_ == st::workflow_origin::file);
+
+  // The child's call: its own run and definition, the tree's root.
+  CHECK(seen[1].run_id_ != tree.id_);
+  CHECK(seen[1].root_run_id_ == tree.id_);
+  CHECK(seen[1].caller_.name_ == "leaf");
+  CHECK(seen[1].caller_.origin_ == st::workflow_origin::file);
+  CHECK(seen[1].caller_.definition_id_ != tree.definition_id_);
+  // It holds the tree's grant: the tree's definition granted it.
+  CHECK(seen[1].granted_by_.definition_id_ == tree.definition_id_);
+  CHECK(seen[1].granted_by_.name_ == "tree");
+
+  // A script is a generated definition, and a root of its own.
+  auto scripted = rt::start_script_run(*test.host, rt::script_start{.source_         = std::string{call_job},
+                                                                    .name_           = "probe",
+                                                                    .engine_version_ = "lua-5.5-v11",
+                                                                    .principal_      = "local",
+                                                                    .grants_         = {grant("witness")}});
+  REQUIRE(scripted.has_value());
+  auto const script = test.settle(scripted->id_);
+  auto const after  = test.witnessed->contexts();
+  REQUIRE(after.size() == 3);
+  CHECK(after[2].run_id_ == script.id_);
+  CHECK(after[2].root_run_id_ == script.id_);
+  CHECK(after[2].caller_.name_ == "script:probe");
+  CHECK(after[2].caller_.origin_ == st::workflow_origin::generated);
+  CHECK(after[2].caller_.source_sha256_ == test.definition_of(script).source_sha256_);
+  CHECK(after[2].granted_by_.definition_id_ == script.definition_id_);
+  CHECK(after[2].granted_by_.origin_ == st::workflow_origin::generated);
+
+  // A run that a workflow starts with `workflow.start` is detached: it is a root of its own, not its starter's.
+  test.bundle("launcher", R"lua(workflow.start("later", "leaf", "{}", { grants = { "witness" } }) workflow.complete("{}"))lua",
+              true);
+  REQUIRE(rt::install_bundles(
+              test.host->bundles(), test.directory, [&test] { return test.host->new_identifier(); }, rt::utc_now())
+              .has_value());
+  auto launched =
+      rt::start_bundle_run(*test.host, rt::bundle_start{.name_ = "launcher", .principal_ = "local", .request_key_ = "two"});
+  REQUIRE(launched.has_value());
+  auto const launcher = test.settle(launched->id_);
+  auto const later    = test.settle(test.started_run_id("later"));
+  auto const detached = test.witnessed->contexts();
+  REQUIRE(detached.size() == 4);
+  CHECK(later.id_ != launcher.id_);
+  CHECK(detached[3].run_id_ == later.id_);
+  CHECK(detached[3].root_run_id_ == later.id_);
+  CHECK(detached[3].root_run_id_ != launcher.id_);
+  CHECK(detached[3].caller_.name_ == "leaf");
+  // Its grants were fixed by the launcher's manifest, through the start.
+  CHECK(detached[3].granted_by_.definition_id_ == launcher.definition_id_);
+  CHECK(detached[3].granted_by_.origin_ == st::workflow_origin::file);
+}
+
+TEST_CASE("an installed definition reached from a script still reports the script as who granted (ADR-0036)",
+          "[runtime][lua_activity][provenance]") {
+  provenance_harness test;
+  // `leaf` and `relay` are installed bundles with no grants of their own. A script that holds the grant runs `leaf` as a
+  // child, starts it detached, and starts `relay` detached, which starts `leaf` again: every one of those calls is made
+  // by an installed definition, with grants a script chose.
+  test.bundle("leaf", call_job, false);
+  test.bundle("relay", R"lua(workflow.start("hop", "leaf", "{}", { grants = { "witness" } }) workflow.complete("{}"))lua", false);
+  REQUIRE(rt::install_bundles(
+              test.host->bundles(), test.directory, [&test] { return test.host->new_identifier(); }, rt::utc_now())
+              .has_value());
+
+  auto const source = std::string{
+      R"lua(
+workflow.child("kid", "leaf", "{}")
+workflow.start("detached", "leaf", "{}", { grants = { "witness" } })
+workflow.start("relayed", "relay", "{}", { grants = { "witness" } })
+workflow.complete("{}"))lua"};
+  auto scripted = rt::start_script_run(*test.host, rt::script_start{.source_         = source,
+                                                                    .name_           = "chooser",
+                                                                    .engine_version_ = "lua-5.5-v11",
+                                                                    .principal_      = "local",
+                                                                    .grants_         = {grant("witness")}});
+  REQUIRE(scripted.has_value());
+  auto const script = test.settle(scripted->id_);
+  test.settle(test.started_run_id("detached"));
+  auto const relayed = test.settle(test.started_run_id("relayed"));
+  auto const hop     = test.settle(test.started_run_id("hop"));
+
+  auto const seen = test.witnessed->contexts();
+  REQUIRE(seen.size() == 3);
+  auto const script_id = test.definition_of(script).id_;
+  for (auto const& call : seen) {
+    // The executing definition is the installed bundle ...
+    CHECK(call.caller_.name_ == "leaf");
+    CHECK(call.caller_.origin_ == st::workflow_origin::file);
+    // ... but the script chose the grants, however many starts away.
+    CHECK(call.granted_by_.definition_id_ == script_id);
+    CHECK(call.granted_by_.name_ == "script:chooser");
+    CHECK(call.granted_by_.origin_ == st::workflow_origin::generated);
+  }
+  CHECK(hop.root_run_id_ == hop.id_);
+  CHECK(hop.id_ != relayed.id_);
+
+  // A run continued as new carries its root's id and grants, and its own definition's identity.
+  auto const leaf_definition = seen[0].caller_.definition_id_;
+  auto       continuation =
+      test.host->workflows().create_run(st::new_workflow_run{.id_                    = test.host->new_identifier(),
+                                                             .definition_id_         = leaf_definition,
+                                                             .parent_run_id_         = std::nullopt,
+                                                             .root_run_id_           = std::nullopt,
+                                                             .continued_from_run_id_ = script.id_,
+                                                             .history_generation_    = script.history_generation_ + 1,
+                                                             .parent_command_key_    = std::nullopt,
+                                                             .input_json_            = "{}",
+                                                             .policy_snapshot_json_  = script.policy_snapshot_json_,
+                                                             .budget_snapshot_json_  = script.budget_snapshot_json_,
+                                                             .auto_resume_           = true,
+                                                             .event_id_              = test.host->new_identifier(),
+                                                             .correlation_id_        = script.id_,
+                                                             .started_payload_json_  = R"({"schema_version":1})",
+                                                             .created_at_            = rt::utc_now()});
+  REQUIRE(continuation.has_value());
+  CHECK(continuation->root_run_id_ == script.id_);
+  test.settle(continuation->id_);
+  auto const after = test.witnessed->contexts();
+  REQUIRE(after.size() == 4);
+  CHECK(after[3].run_id_ == continuation->id_);
+  CHECK(after[3].root_run_id_ == script.id_);
+  CHECK(after[3].caller_.name_ == "leaf");
+  CHECK(after[3].caller_.origin_ == st::workflow_origin::file);
+  CHECK(after[3].granted_by_.definition_id_ == script_id);
+  CHECK(after[3].granted_by_.origin_ == st::workflow_origin::generated);
+}
 
 TEST_CASE("a Lua activity calls its run's capabilities and returns a value (ADR-0031 §1, §2)", "[runtime][lua_activity]") {
   harness    test(R"lua(

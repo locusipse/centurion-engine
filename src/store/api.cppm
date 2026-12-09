@@ -666,6 +666,12 @@ public:
    * @return Its grants sorted by capability, empty when it holds none or doesn't exist, or a store error.
    */
   [[nodiscard]] auto grants(std::string_view run_id) const -> std::expected<std::vector<capability_grant>, error>;
+  /**
+   * @brief Read which run started a detached run with `workflow.start` (ADR-0015).
+   * @param run_id Run identifier.
+   * @return The starting run's id, empty when the run was not started that way or doesn't exist, or a store error.
+   */
+  [[nodiscard]] auto started_by(std::string_view run_id) const -> std::expected<std::optional<std::string>, error>;
 
   /**
    * @brief List every non-terminal workflow projection for startup recovery.
