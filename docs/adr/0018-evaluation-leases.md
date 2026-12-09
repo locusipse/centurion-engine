@@ -127,7 +127,7 @@ back.
 - [`src/runtime/runtime.cpp`](../../src/runtime/runtime.cpp) (`recover_workflows`, `blocked_reason`),
   [`src/workflow/workflow.cpp`](../../src/workflow/workflow.cpp) (`dispatch_one`, `execute`, `expected_control_race`),
   [`src/scheduler/scheduler.cpp`](../../src/scheduler/scheduler.cpp) (`child_failed`),
-  [`src/cmds/centurion-workflow/handlers/shared/shared.cpp`](../../src/cmds/centurion-workflow/handlers/shared/shared.cpp) (`drive`).
+  [`src/commands/handlers/shared/shared.cpp`](../../src/commands/handlers/shared/shared.cpp) (`drive`).
 - [ADR-0006](0006-consumer-registered-builtin-workflows.md): built-in evaluators.
 - [ADR-0009](0009-runtime-scheduling-policies.md): several processes on one database, fenced.
 - [ADR-0014](0014-shared-engine-daemon.md): the daemon lock.

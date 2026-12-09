@@ -148,8 +148,8 @@ do) is in project-standards'
   calls `recover`, and drives runs with `run_until_settled` (one run, then
   stop), `start` until `stop` (a long-lived scheduler on its own thread), or
   `drain` (by hand, for tests). Other threads reach the scheduler through
-  `post`. The README's
-  [Using it from your project](../README.md#using-it-from-your-project)
+  `post`. The guide
+  [Embedding the engine](guides/embedding.md#using-it-from-your-project)
   shows the steps.
 - **A shared daemon.** `centurion-workflow serve` owns the database and
   serves callers on a Unix socket, each as its own principal
@@ -217,7 +217,7 @@ one is named.
 - Bundles embedded in a consumer's binary. Point `bundle install` at a
   directory instead.
 - Installable packages and releases. Build the engine as a CMake
-  subproject ([README](../README.md#using-it-from-your-project)).
+  subproject ([embedding](guides/embedding.md#using-it-from-your-project)).
 
 ## Specialized documents
 

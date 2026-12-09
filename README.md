@@ -1,52 +1,32 @@
 # centurion-engine
 
-A durable, deterministic workflow engine for C++26 that you embed in your own
-program.
-
-Workflows are sandboxed Lua scripts. Anything that touches the outside world
-leaves the script as a typed **activity** that your program implements in
+A durable, deterministic workflow engine for C++26 that a program embeds.
+Workflows are sandboxed Lua scripts; anything that touches the outside world
+leaves the script as a typed **activity** that the program implements in
 C++. Every decision and every activity result is recorded in an append-only
-history in one SQLite file. So:
+history in one SQLite file, so a run survives a crash, can be replayed, and
+accounts for its outside effects ([spec](docs/spec.md#what-the-engine-is)).
+The engine runs in-process; `centurion-workflow serve` runs it as a daemon
+that serves other processes over a Unix socket
+([ADR-0014](docs/adr/0014-shared-engine-daemon.md)). There is no network
+transport. The engine's own CLI, `centurion-workflow`, is one such program,
+and so is any consumer built on it.
 
-- **A run survives a crash.** A restarted process recovers the run and
-  continues from its history. Completed activities don't run again.
-- **A run can be replayed.** Evaluating the script again against its history
-  must reproduce the same decisions. A replay that diverges fails closed as
-  `nondeterministic`.
-- **Effects are accounted for.** Each activity declares how safe it is to
-  repeat. One with an outside effect records evidence of what it did, so
-  after a crash the engine can tell whether the effect happened instead of
-  guessing.
+## Status
 
-It runs in-process. `centurion-workflow serve` runs it as a daemon that
-serves other processes over a Unix socket
-([ADR-0014](docs/adr/0014-shared-engine-daemon.md)); there is no network
-transport. The engine's own CLI,
-`centurion-workflow`, is one such program, and so is any consumer you build.
+Status (2026-12-09): the engine is built and in use; everything in the
+[spec](docs/spec.md) is built unless it says otherwise, and what is not is
+listed under [not built yet](docs/spec.md#not-built-yet). There are no
+packages or releases yet: a consumer builds it as a CMake subproject
+([embedding](docs/guides/embedding.md)). Its consumers:
 
-## A first look
+- [impulsor](https://github.com/locusipse/impulsor), the first, in use: it
+  drives live chats with coding agents from Lua scenarios.
+- [Centurion](https://github.com/locusipse/centurion), from which the engine
+  was extracted, planned.
+- media-vault, planned: a Swift macOS app with no AI in it.
 
-```lua
--- A workflow: deterministic Lua, no I/O.
-local input = json.decode(workflow.input())
-local reply = json.decode(workflow.activity("greeting", "example.greet@1", json.encode({ name = input.name })))
-workflow.complete(json.encode({ greeting = reply.text }))
-```
-
-```cpp
-// Your program: serve the activity, open the runtime, run the workflow.
-auto executor   = async::thread_executor{};
-auto extensions = make_extensions(executor); // registers example.greet@1
-auto host       = runtime::runtime::open({.database_ = {.path_ = "app.db"}, .extensions_ = *extensions});
-host->recover();
-runtime::install_bundles(host->bundles(), "bundles", [&] { return host->new_identifier(); }, runtime::utc_now());
-auto run = runtime::start_bundle_run(*host, {.name_ = "greet", .input_json_ = R"({"name":"Ada"})", .principal_ = "local"});
-host->run_until_settled(run->id_, std::chrono::seconds{30});
-```
-
-The full, tested version is the [hello-activity example](src/examples/hello-activity/README.md).
-
-## Quick start
+## Getting started
 
 You need CMake 4.5+, LLVM clang 23+ with its libc++, Ninja and Doxygen. On
 macOS: `brew install llvm cmake ninja doxygen`. Details are in
@@ -64,16 +44,19 @@ build/debug/bin/centurion-workflow --database demo.db script run --engine-versio
 #   result: {"sum":3}
 ```
 
-## What's in it
+To build the engine into your own program, see
+[embedding the engine](docs/guides/embedding.md).
+
+## What is in it
 
 - **The engine.** The run state machine, command-history replay and
   nondeterminism detection, the sandboxed Lua host, and an activity
   scheduler with leases, retries and effect-evidence reconciliation. Also
   workflow bundles with input contracts, run control (pause, resume,
   cancel), per-run resource budgets, and recovery after a crash.
-- **An extension registry** for your activities. Each one has a frozen
-  contract: name and version, schema digests, effect class and required
-  capabilities.
+- **An extension registry** for a program's activities. Each one has a
+  frozen contract: name and version, schema digests, effect class and
+  required capabilities.
 - **`centurion-workflow`**, a CLI over one SQLite file. It migrates the
   database, installs bundles, starts and follows runs, controls them, and
   replays and exports their history ([CLI](docs/cli.md)). It reads any
@@ -84,77 +67,25 @@ build/debug/bin/centurion-workflow --database demo.db script run --engine-versio
 - **[Examples](src/examples/README.md)**, built and tested with everything
   else.
 
-## Using it from your project
+## Documentation
 
-There are no packages or releases yet. Build the engine as a CMake
-subproject, for example from a git submodule:
-
-```cmake
-cmake_minimum_required(VERSION 4.5)
-project(my_app LANGUAGES C CXX)
-
-add_subdirectory(extern/centurion-engine EXCLUDE_FROM_ALL SYSTEM)
-
-add_executable(my_app main.cpp)
-target_sources(my_app PRIVATE FILE_SET CXX_MODULES FILES activities.cppm)
-target_compile_features(my_app PRIVATE cxx_std_26)
-set_target_properties(my_app PROPERTIES CXX_MODULE_STD ON)
-target_link_libraries(my_app PRIVATE centurion_engine::runtime centurion_engine::extension
-                                     centurion_engine::activity centurion_engine::async)
-```
-
-Your build must use the same toolchain: clang 23+ with libc++ and
-`import std`. The simplest way is the engine's own toolchain file:
-
-```sh
-cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=extern/centurion-engine/cmake/llvm-toolchain.cmake
-```
-
-Link the `centurion_engine::<module>` target for each module you import.
-The examples aren't built in a subproject. Then:
-
-1. Write your activities as `extension::activity_handler`s and register them
-   in an `extension::registry` ([the example](src/examples/hello-activity/README.md)).
-2. Open a `runtime::runtime` with the registry in `runtime_options::extensions_`.
-3. Install your Lua bundles and start runs. Drive them with
-   `run_until_settled` (run one, then stop), `start()` (keep scheduling until
-   `stop()`), or `drain()` (step by hand, for tests).
-4. For a command line, build your own binary on `centurion.engine.cli`
-   ([building another binary](docs/cli.md#building-another-binary)).
-
-What a consumer may and may not do with the engine's tables is in
-[schema](docs/schema.md).
-
-## Status
-
-The engine is built and in use. Its consumers:
-
-- [impulsor](https://github.com/locusipse/impulsor), the first,
-  in use: it drives live chats with coding agents from Lua scenarios.
-- [Centurion](https://github.com/locusipse/centurion), from which the
-  engine was extracted, planned.
-- media-vault, planned: a Swift macOS app with no AI in it.
-
-What the engine does, and what it doesn't do yet, is in the
-[spec](docs/spec.md) ([not built yet](docs/spec.md#not-built-yet)).
-
-## Documents
-
-| Topic | Document |
+| Document | What it covers |
 |---|---|
-| What the engine does, its limits, and what is not built yet | [docs/spec.md](docs/spec.md) |
-| Examples, and how to add one | [src/examples/](src/examples/README.md) |
-| Workflow shapes and hosting topologies, and which the engine supports | [docs/use-cases.md](docs/use-cases.md) |
-| The CLI, its exit codes, and building another binary | [docs/cli.md](docs/cli.md) |
-| How it is built: layers, module names, the module map, the main flows | [docs/architecture.md](docs/architecture.md) |
-| Decisions | [docs/adr/](docs/adr/README.md) |
-| Data model: tables, relationships, state machines | [docs/data-model.md](docs/data-model.md) |
-| The schema's migrations, and what consumers may do with it | [docs/schema.md](docs/schema.md) |
-| Reusable libraries | [docs/libs/](docs/libs/README.md) |
-| Building: toolchain, presets, gates | [docs/toolchain.md](docs/toolchain.md) |
-| Third-party packages | [docs/dependencies.md](docs/dependencies.md) |
-| History: what moved from Centurion, and the store split | [docs/extraction-plan.md](docs/extraction-plan.md), [docs/store-split-map.md](docs/store-split-map.md) |
-| Contributor and agent rules | [CLAUDE.md](CLAUDE.md) |
+| [Spec](docs/spec.md) | What the engine does, its limits, and what is not built yet |
+| [Architecture](docs/architecture.md) | How it is built: layers, module names, the module map, the main flows |
+| [Decisions](docs/adr/README.md) | Why choices were made |
+| [Embedding the engine](docs/guides/embedding.md) | A first look, and building the engine into your own CMake project |
+| [Examples](src/examples/README.md) | The examples, and how to add one |
+| [Use cases](docs/use-cases.md) | Workflow shapes and hosting topologies, and which the engine supports |
+| [CLI](docs/cli.md) | The CLI, its exit codes, and building another binary |
+| [Protocol](docs/protocol.md) | The daemon protocol: frames, handshake, messages, errors |
+| [Data model](docs/data-model.md) | Tables, relationships, state machines |
+| [Schema](docs/schema.md) | The schema's migrations, and what consumers may do with it |
+| [Libraries](docs/libs/README.md) | The reusable libraries |
+| [Toolchain](docs/toolchain.md) | Building: toolchain, presets, gates |
+| [Dependencies](docs/dependencies.md) | Third-party packages |
+| [Extraction plan](docs/extraction-plan.md), [store split](docs/store-split-map.md) | History: what moved from Centurion, and the store split |
+| [Agent guide](AGENTS.md) | Contributor and agent rules |
 
 ## License
 
