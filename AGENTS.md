@@ -83,7 +83,7 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
 ## Workflow
 
 - Name branches as [git.md](https://github.com/locusipse/project-standards/blob/main/general/git.md#branches) says. Never commit to
-  `master`. Open a draft PR using [the template](.github/pull_request_template.md);
+  `main`. Open a draft PR using [the template](.github/pull_request_template.md);
   the owner reviews and merges.
 - Conventional commit subjects (`feat(store): …`). Every commit carries a
   DCO `Signed-off-by:` line (`git commit -s`).
