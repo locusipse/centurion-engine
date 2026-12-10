@@ -32,7 +32,7 @@ build/debug/bin/compensation broken     # run: {"code":"payment_unavailable",...
   with `workflow.try_activity`, which returns `nil` and the error when the
   charge fails. The script releases the hold and ends the run with
   `workflow.fail` and its own reason, which names the cause
-  ([ADR-0020](../../../docs/adr/0020-call-options-and-failures-as-values.md)).
+  ([ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0020-call-options-and-failures-as-values.md)).
   The engine's limits, such as an exhausted budget, still end the run.
 - **Effect classes say what a repeat would do.** Holding and releasing are
   `idempotent`; charging is `at_most_once`, so the engine won't repeat a

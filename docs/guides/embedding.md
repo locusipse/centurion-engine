@@ -2,7 +2,7 @@
 
 How a C++ program uses the engine: a first look at a workflow and its host,
 then how to build the engine into your own CMake project. What the engine
-does is in the [spec](../spec.md); the full, tested version of the code
+does is in the [spec](https://github.com/locusipse/products/blob/main/centurion/specs/engine-spec.md); the full, tested version of the code
 below is the [hello-activity example](../../src/examples/hello-activity/README.md).
 
 ## A first look

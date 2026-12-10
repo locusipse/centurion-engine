@@ -4,7 +4,7 @@
 command that needs workflows to make progress (`--wait`) runs the engine's
 scheduler itself, and every other command reads or writes the store and exits.
 `serve` is the engine daemon
-([ADR-0014](adr/0014-shared-engine-daemon.md)): it owns the database and
+([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md)): it owns the database and
 serves the [protocol](protocol.md) on a socket. While a daemon serves the
 database, `run start` and `script run` go through it ([client
 mode](#client-mode)). Every other command still reads or writes the file,
@@ -12,8 +12,8 @@ which is safe at any time because the database is in WAL mode.
 
 The binary lives in `src/cmds/centurion-workflow/` ([layout](#layout)). It
 drives `centurion.engine.runtime`
-([architecture](architecture.md#module-map)). This page is a specialized part
-of the engine's [spec](spec.md).
+([architecture](https://github.com/locusipse/products/blob/main/centurion/architecture/engine-architecture.md#module-map)). This page is a specialized part
+of the engine's [spec](https://github.com/locusipse/products/blob/main/centurion/specs/engine-spec.md).
 
 ## Global options
 
@@ -36,13 +36,13 @@ of the engine's [spec](spec.md).
 | `script run <file> [--input JSON] [--engine-version V] [--modules DIR] [--grants JSON] [--effects JSON] [--wait] [--timeout S] [--local]` | install the script as a `generated` definition named `script:<stem>` and start a run of it, owned by the principal; through the daemon when one serves the database ([client mode](#client-mode)). `--modules` freezes every other `.lua` file under `DIR` as one of its [modules](#lua-modules), on `lua-5.5-v10` and later. `--grants` gives the run its [capability grants](#capabilities-and-grants) |
 | `definition modules <id> [--source NAME]` | the [modules](#lua-modules) a definition froze, each with its digest, or with `--source` one module's stored source |
 | `run start <name[@ver]> [--input JSON] [--key K] [--effects JSON] [--wait] [--timeout S] [--local]` | start a bundle run: the published version, or the version named; through the daemon when one serves the database. `--effects` sets what its [effect log](#the-effect-log) records |
-| `run list [--all]` | the runs the principal owns that aren't finished, or all the runs it owns, newest first; other principals' runs never appear ([ADR-0014](adr/0014-shared-engine-daemon.md#principals-and-isolation)). An operator who wants every run reads the file with `run export` or SQL |
+| `run list [--all]` | the runs the principal owns that aren't finished, or all the runs it owns, newest first; other principals' runs never appear ([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md#principals-and-isolation)). An operator who wants every run reads the file with `run export` or SQL |
 | `run show <id>` | one run: status, result, error, its [grants](#capabilities-and-grants), and its pending activities, marked by whether this binary serves them |
 | `run history <id>` | the run's event history |
 | `run effects <id> [--activity ID]` | the run's capability calls from its [effect log](#the-effect-log), oldest first: each with its activity and position, capability, version and implementation, state, rule and timing, and its recorded input, output or failure; `--json` gives them as the protocol's `run.effects` does |
 | `run prune-effects` | drop the payloads each run's retention allows, and say how many calls lost them |
 | `run pause` / `run resume` / `run cancel <id> [--lineage REF] [--key K]` | durable run control, authorized against the run's owners |
-| `run signal <id> <name> [--payload JSON] [--lineage REF] [--key K]` | send a signal to the run's inbox, authorized against the run's owners and idempotent by key; prints the signal, its ordinal, and whether it was `delivered` to a waiting receive or `queued` ([ADR-0022](adr/0022-signals.md)) |
+| `run signal <id> <name> [--payload JSON] [--lineage REF] [--key K]` | send a signal to the run's inbox, authorized against the run's owners and idempotent by key; prints the signal, its ordinal, and whether it was `delivered` to a waiting receive or `queued` ([ADR-0022](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0022-signals.md)) |
 | `interaction list [--status S] [--lineage REF]` | the interactions (`workflow.interact`) of runs the principal owns, oldest first: `pending` by default, or `answered`, `expired` or `cancelled`; each with its prompt and what it takes |
 | `interaction answer <id> <answer> [--lineage REF] [--key K]` | answer one: `approve` or `reject`, one of a choice's options, or any text for a question. An answer it doesn't take exits with the usage code. A run waiting on it becomes runnable, and continues at the next scheduler pass |
 | `run replay <id> [--source FILE]` | re-evaluate the run against its frozen source, or against `FILE`, and report any divergence; read-only |
@@ -109,8 +109,8 @@ retries under a new one.
 resolve extension activity contracts, so they are served only when a
 consumer supplies an `extension::registry`. `lua-5.5-v5` adds a
 standard-library subset, `json`
-([ADR-0007](adr/0007-lua-v5-standard-library-and-json.md)) and `regex`
-([ADR-0008](adr/0008-regular-expressions-over-re2.md)), and is always
+([ADR-0007](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0007-lua-v5-standard-library-and-json.md)) and `regex`
+([ADR-0008](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0008-regular-expressions-over-re2.md)), and is always
 served. Without extensions it resolves no contracts, so a v5 script can
 complete, interact and hold, but scheduling an activity fails it with
 `unknown_contract`. `script` commands default to `lua-5.5-v4` when the
@@ -119,7 +119,7 @@ runtime has extensions and to `lua-5.5-v2` otherwise; pass
 
 `lua-5.5-v6` is v5 plus `workflow.child`, `workflow.children`,
 `workflow.child_result` and `workflow.start`
-([ADR-0015](adr/0015-child-workflows-and-fan-out.md)), and is always
+([ADR-0015](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0015-child-workflows-and-fan-out.md)), and is always
 served. A child names an installed bundle (`name` for the published
 version, `name@N` for one), and the run's owner must be authorized for it.
 Each scheduler pass starts children, resolves groups, cancels the children
@@ -130,12 +130,12 @@ that waits on its children as `waiting_children`.
 `lua-5.5-v7` is v6 plus an options table on `workflow.activity` (`retry`,
 `attempt_timeout_ms`, `timeout_ms`), `workflow.try_activity`, which returns
 a failed step as `nil, error`, and `workflow.fail(error_json)`
-([ADR-0020](adr/0020-call-options-and-failures-as-values.md)). It is always
+([ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0020-call-options-and-failures-as-values.md)). It is always
 served. A call's options are frozen with its command; a call without them
 keeps v6's behaviour, where the handler alone decides whether to retry.
 
 `lua-5.5-v8` is v7 plus `workflow.sleep(key, ms)` and
-`workflow.sleep_until(key, epoch_ms)` ([ADR-0021](adr/0021-durable-timers.md)),
+`workflow.sleep_until(key, epoch_ms)` ([ADR-0021](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0021-durable-timers.md)),
 and is always served. A sleep records a durable timer and the run waits as
 `waiting_timer`, holding no worker or lease; a scheduler pass fires it when
 due, and the call returns the recorded fire time in epoch milliseconds.
@@ -143,7 +143,7 @@ due, and the call returns the recorded fire time in epoch milliseconds.
 `waiting_timer`, and `--wait` keeps passing until its timer fires.
 
 `lua-5.5-v9` is v8 plus `workflow.receive(key, name [, {timeout_ms}])`
-([ADR-0022](adr/0022-signals.md)), and is always served. A receive takes the
+([ADR-0022](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0022-signals.md)), and is always served. A receive takes the
 oldest signal of its name from the run's inbox and returns its payload JSON,
 or `nil` when its timeout ran out; `timeout_ms = 0` polls, and without a
 timeout it waits as long as it takes. A run with nothing to take waits as
@@ -155,11 +155,11 @@ otherwise it stays in the inbox (at most 1,000 unread per run) for the next
 receive. A send to an ended run is refused.
 
 `lua-5.5-v10` is v9 plus `require(name)`
-([ADR-0029](adr/0029-lua-modules-frozen-with-the-run.md)), and is always
+([ADR-0029](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0029-lua-modules-frozen-with-the-run.md)), and is always
 served; see [Lua modules](#lua-modules).
 
 `lua-5.5-v11` is v10 plus narrowed child grants
-([ADR-0030 §2](adr/0030-capabilities-and-grants-on-the-run.md)), and is always
+([ADR-0030 §2](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0030-capabilities-and-grants-on-the-run.md)), and is always
 served: `workflow.children` takes `grants` on its spec and its items, and
 `workflow.child` and `workflow.start` take `{grants = {...}}` as a fourth
 argument; see [capabilities and grants](#capabilities-and-grants). The names
@@ -170,7 +170,7 @@ The engine's own binary registers no activities, so its runs can complete,
 interact, hold and release. A run that schedules an activity waits in
 `waiting_activity` until a process that serves that activity's type and
 effect class picks it up: a worker claims only what it serves
-([ADR-0010](adr/0010-claim-only-served-activities.md)). With `--wait`, such
+([ADR-0010](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0010-claim-only-served-activities.md)). With `--wait`, such
 a run returns at once as blocked (exit 4), with `blocked: it waits on
 activity type <type> (<effect>), which no handler in this process serves`.
 `run show` lists the run's pending activities and whether this binary serves
@@ -180,7 +180,7 @@ activities, and never takes the consumer's work.
 ### Lua modules
 
 On `lua-5.5-v10` and later a workflow can `require` Lua modules
-([ADR-0029](adr/0029-lua-modules-frozen-with-the-run.md)). They come from:
+([ADR-0029](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0029-lua-modules-frozen-with-the-run.md)). They come from:
 
 - **The bundle:** every `.lua` file in the bundle directory, at any depth,
   other than the entry. A module is named by its path with `/` as `.` and
@@ -215,7 +215,7 @@ are not modules, and they have no `require`.
 
 A capability is the only code that touches the world, such as running a
 process or reading a file
-([ADR-0030](adr/0030-capabilities-and-grants-on-the-run.md)). A host
+([ADR-0030](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0030-capabilities-and-grants-on-the-run.md)). A host
 implements it in C++ and registers it in `runtime_options::capabilities_`,
 one per name. The engine ships the interface (`centurion.engine.capability`)
 and no capability.
@@ -243,7 +243,7 @@ capability enforces, as `[{"capability": "kv.lookup", "limits": {"keys":
   policy of its own.
 
 A call reaches the capability with its **context**
-([ADR-0036](adr/0036-calling-run-provenance-in-capability-context.md)): the
+([ADR-0036](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0036-calling-run-provenance-in-capability-context.md)): the
 run, activity, attempt and position, a cancellation token and deadline, and
 who is calling. `root_run_id_` is the root of the run's tree (a root run's own
 id; a child run and a continued run carry their root's; a run started with
@@ -275,7 +275,7 @@ lists a run's grants.
 ### The effect log
 
 Every capability call a run makes is recorded in its **effect log**
-([ADR-0032](adr/0032-the-effect-log.md)), a stream beside the history that
+([ADR-0032](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0032-the-effect-log.md)), a stream beside the history that
 replay never reads. A native handler gets an attempt's calls from
 `runtime::attempt_calls_for(claim, cancellation)`; each `call(name, input)`
 checks the run's grant, writes the call `started`, calls the capability, and
@@ -301,7 +301,7 @@ start's `effects`):
   passed since the call settled, `run prune-effects` drops its payloads and
   keeps the row. Without it, payloads are kept.
 - `unclear` and `park_timeout_ms`: what an unclear once call does
-  ([ADR-0031](adr/0031-lua-activities-over-capabilities.md)); `park` by
+  ([ADR-0031](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0031-lua-activities-over-capabilities.md)); `park` by
   default.
 
 The budget's `effect_log_bytes` (default 64 MiB) caps the payload bytes a run
@@ -313,7 +313,7 @@ run's calls.
 
 A Lua activity is an activity contract whose implementation is Lua code over
 the run's capabilities
-([ADR-0031](adr/0031-lua-activities-over-capabilities.md)). The host
+([ADR-0031](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0031-lua-activities-over-capabilities.md)). The host
 registers it with `registry::register_lua_activity(descriptor, source)`: the
 source, the modules it may `require`, the surface it was written for
 (`lua-5.5-activity-v1`) and, optionally, its own memory and instruction
@@ -375,11 +375,11 @@ so a call made after a drain returns waits for the next one.
 ## Client mode
 
 When a daemon serves the database (`serve` holds its lock), `run start` and
-`script run` become clients ([ADR-0014](adr/0014-shared-engine-daemon.md)):
+`script run` become clients ([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md)):
 
 - They connect to `<database>.sock` with `--principal` as the scope, so the
   run's owner is the same principal as in-process
-  ([ADR-0027](adr/0027-own-uid-callers-are-principals-by-scope.md)). A
+  ([ADR-0027](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0027-own-uid-callers-are-principals-by-scope.md)). A
   `--principal` that can't be a scope (1 to 64 of `a-z`, `0-9`, `.`, `_`
   and `-`) is a usage error while a daemon serves the file.
 - The daemon starts the run and evaluates it, with the activities it serves.
@@ -418,13 +418,13 @@ needs a resume, is blocked. The run prints as usual, the reason follows on
 stderr, and the exit code is 4. Only a run that is still moving when
 `--timeout` passes is an error (`did not settle in time`, exit 1). This is
 the `command` scheduling policy
-([ADR-0009](adr/0009-runtime-scheduling-policies.md)).
+([ADR-0009](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0009-runtime-scheduling-policies.md)).
 
 A command's recovery leaves alone a run another process is evaluating: that
 process holds an evaluation lease on it, and the command waits for the lease
 to end or the run to move. If that process died, the command takes the run
 back once its lease expires, 30 seconds at most by default
-([ADR-0018](adr/0018-evaluation-leases.md)).
+([ADR-0018](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0018-evaluation-leases.md)).
 
 ## Layout
 
@@ -454,7 +454,7 @@ Each `handlers/<domain>/` directory owns one command family. It exports
 a handler into the library's handler and opens a fresh `context` for each
 invocation from the global options.
 
-The families are public API ([ADR-0025](adr/0025-consumer-binaries-share-the-engine-commands.md)):
+The families are public API ([ADR-0025](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0025-consumer-binaries-share-the-engine-commands.md)):
 any binary built on `centurion.engine.cli` may add them, and this page
 documents them once for all of them. An incompatible change to a command,
 option, exit code or `--json` output raises the engine's major version.
@@ -498,4 +498,4 @@ registered. A complete consumer, with an activity and a bundle, is the
 What the CLI doesn't do yet (`run history --follow`, bundles embedded in a
 consumer's binary, both from the [extraction plan](extraction-plan.md#4-the-engine-cli))
 is listed with the rest of the engine's unbuilt work in the spec's
-[Not built yet](spec.md#not-built-yet).
+[Not built yet](https://github.com/locusipse/products/blob/main/centurion/specs/engine-spec.md#not-built-yet).

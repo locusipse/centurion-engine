@@ -2,7 +2,7 @@
 
 Shape S15 (retries with backoff) in [use cases](../../../docs/use-cases.md),
 with the call options of
-[ADR-0020](../../../docs/adr/0020-call-options-and-failures-as-values.md):
+[ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0020-call-options-and-failures-as-values.md):
 a sync job fetches a source from a flaky service, retrying it with
 exponential backoff, then mirrors it within a deadline. This is the policy
 media-vault uses for transient failures.

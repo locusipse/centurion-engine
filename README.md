@@ -5,18 +5,18 @@ Workflows are sandboxed Lua scripts; anything that touches the outside world
 leaves the script as a typed **activity** that the program implements in
 C++. Every decision and every activity result is recorded in an append-only
 history in one SQLite file, so a run survives a crash, can be replayed, and
-accounts for its outside effects ([spec](docs/spec.md#what-the-engine-is)).
+accounts for its outside effects ([spec](https://github.com/locusipse/products/blob/main/centurion/specs/engine-spec.md#what-the-engine-is)).
 The engine runs in-process; `centurion-workflow serve` runs it as a daemon
 that serves other processes over a Unix socket
-([ADR-0014](docs/adr/0014-shared-engine-daemon.md)). There is no network
+([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md)). There is no network
 transport. The engine's own CLI, `centurion-workflow`, is one such program,
 and so is any consumer built on it.
 
 ## Status
 
 Status (2026-12-09): the engine is built and in use; everything in the
-[spec](docs/spec.md) is built unless it says otherwise, and what is not is
-listed under [not built yet](docs/spec.md#not-built-yet). There are no
+[spec](https://github.com/locusipse/products/blob/main/centurion/specs/engine-spec.md) is built unless it says otherwise, and what is not is
+listed under [not built yet](https://github.com/locusipse/products/blob/main/centurion/specs/engine-spec.md#not-built-yet). There are no
 packages or releases yet: a consumer builds it as a CMake subproject
 ([embedding](docs/guides/embedding.md)). Its consumers:
 
@@ -71,9 +71,9 @@ To build the engine into your own program, see
 
 | Document | What it covers |
 |---|---|
-| [Spec](docs/spec.md) | What the engine does, its limits, and what is not built yet |
-| [Architecture](docs/architecture.md) | How it is built: layers, module names, the module map, the main flows |
-| [Decisions](docs/adr/README.md) | Why choices were made |
+| [Spec](https://github.com/locusipse/products/blob/main/centurion/specs/engine-spec.md) | What the engine does, its limits, and what is not built yet |
+| [Architecture](https://github.com/locusipse/products/blob/main/centurion/architecture/engine-architecture.md) | How it is built: layers, module names, the module map, the main flows |
+| [Decisions](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md) | Why choices were made |
 | [Embedding the engine](docs/guides/embedding.md) | A first look, and building the engine into your own CMake project |
 | [Examples](src/examples/README.md) | The examples, and how to add one |
 | [Use cases](docs/use-cases.md) | Workflow shapes and hosting topologies, and which the engine supports |

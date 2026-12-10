@@ -1,7 +1,7 @@
 # The daemon protocol
 
 The contract between the engine daemon and its callers
-([ADR-0014](adr/0014-shared-engine-daemon.md)). Callers in any language
+([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md)). Callers in any language
 implement it from this page. The golden frames in
 [`src/libs/wire/testdata/golden/`](../src/libs/wire/testdata/golden/) pin the
 encoding, and a client should check itself against them.
@@ -70,7 +70,7 @@ principal from the handshake.
 
 **The principal** is the scope in `hello`, for a peer with the daemon's own
 uid, the only uid it admits
-([ADR-0027](adr/0027-own-uid-callers-are-principals-by-scope.md)). So scope
+([ADR-0027](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0027-own-uid-callers-are-principals-by-scope.md)). So scope
 `alice` is the same owner as `centurion-workflow --principal alice`, and
 `bundle.json` authorizes it by that name. It comes from the socket's peer
 credentials and `hello`, never from a request. A principal sees
@@ -218,7 +218,7 @@ run's activities, and name no run.
 
 Result: `{"calls": [<call>…]}`, the run's capability calls from its
 [effect log](cli.md#the-effect-log)
-([ADR-0032](adr/0032-the-effect-log.md)), oldest first. A run the principal
+([ADR-0032](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0032-the-effect-log.md)), oldest first. A run the principal
 doesn't own is `not_found`, as for `run.get`. A call has `id`,
 `activity_id`, `attempt_id`, `position`, `capability`,
 `capability_version`, `implementation`, `rule`, `state`, `capture`,
@@ -249,7 +249,7 @@ doesn't own is `not_found`.
 ### Mutations
 
 Every mutation takes a `request_key`, 1 to 128 bytes, and goes through the
-engine's request ledger ([ADR-0002](adr/0002-engine-owned-request-idempotency.md)):
+engine's request ledger ([ADR-0002](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0002-engine-owned-request-idempotency.md)):
 a retry with the same principal, key and request returns the first outcome,
 and the same key with a different request is `conflict`. A refusal is
 recorded too, and a retry gets the same refusal.
@@ -282,8 +282,8 @@ contract refuses is `invalid`, and one over the input byte ceiling is
 | `name` | yes | the definition's name: the run's definition is `script:<name>` |
 | `source` | yes | the Lua source |
 | `engine_version` | no | the host surface, such as `lua-5.5-v9`; without it, the daemon's default |
-| `modules` | no | an object from module name to Lua source: the script's own modules, on `lua-5.5-v10` and later ([ADR-0029](adr/0029-lua-modules-frozen-with-the-run.md)); the daemon adds its host modules |
-| `grants` | no | the run's [capability grants](cli.md#capabilities-and-grants): an array of `{"capability": NAME, "limits": {…}}` ([ADR-0030](adr/0030-capabilities-and-grants-on-the-run.md)) |
+| `modules` | no | an object from module name to Lua source: the script's own modules, on `lua-5.5-v10` and later ([ADR-0029](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0029-lua-modules-frozen-with-the-run.md)); the daemon adds its host modules |
+| `grants` | no | the run's [capability grants](cli.md#capabilities-and-grants): an array of `{"capability": NAME, "limits": {…}}` ([ADR-0030](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0030-capabilities-and-grants-on-the-run.md)) |
 | `input`, `request_key`, `budget`, `auto_resume`, `effects` | | as for `run.start_bundle` |
 
 Result: `{"run": <run>}`. The principal owns the run. A script with the same
@@ -322,8 +322,8 @@ principal doesn't own is refused.
 ### Remote workers
 
 A worker in another process serves activity contracts over the socket
-([ADR-0014](adr/0014-shared-engine-daemon.md#remote-activity-workers),
-[ADR-0028](adr/0028-remote-workers-through-proxy-handlers.md)). The daemon
+([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md#remote-activity-workers),
+[ADR-0028](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0028-remote-workers-through-proxy-handlers.md)). The daemon
 accepts the contracts named in its `--remote-contracts` file
 ([CLI](cli.md#commands)); without one, these operations are `unsupported` and
 `welcome` doesn't list them. Each contract is a proxy inside the daemon: the
@@ -383,7 +383,7 @@ is `fenced`. A worker heartbeats within every `lease_ms`.
 | `terminal` | no | for `evidence`: whether it proves the effect's final outcome |
 
 Publishes a durable record for the attempt
-([ADR-0019](adr/0019-intent-gates-dispatch.md)) and answers once it has
+([ADR-0019](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0019-intent-gates-dispatch.md)) and answers once it has
 committed, `{"repeated"}`. An intent comes first: it is what lets recovery
 know that an effect never started. An attempt admits one operation, so a
 second intent under another key, or a key republished with other content, is

@@ -32,7 +32,7 @@ Don't patch, reformat, prune or "fix" anything in these trees. Adapt a package
 from the outside instead:
 
 - Set its build options in the `CPMAddPackage()` `OPTIONS`.
-- Wrap its API in a first-party module (see [architecture](../docs/architecture.md)).
+- Wrap its API in a first-party module (see [architecture](https://github.com/locusipse/products/blob/main/centurion/architecture/engine-architecture.md)).
 - Keep first-party warning and module policy off its targets (`SYSTEM YES`).
 - Report upstream bugs upstream, and take the fix by updating to the release
   that contains it.
