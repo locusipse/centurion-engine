@@ -30,7 +30,7 @@ Find the area you're touching and read that source of truth first.
 | Toolchain, presets, sanitizers, editor setup | [docs/toolchain.md](docs/toolchain.md) |
 | Engine semantics: replay, the Lua host surfaces, activities | [docs/spec.md](docs/spec.md), then [docs/cli.md#host-surfaces](docs/cli.md#host-surfaces), [docs/data-model.md](docs/data-model.md) and the [ADRs](docs/adr/README.md) |
 | History: what moved from Centurion, the phases (complete), and the store split (decisions D1–D6) | [docs/extraction-plan.md](docs/extraction-plan.md), [docs/store-split-map.md](docs/store-split-map.md) |
-| Raising a need, handing off work, or items addressed to this repository | [Centurion's inbox](https://github.com/locusipse/products/tree/main/centurion/inbox), per [the inbox pattern](https://github.com/locusipse/project-standards/blob/main/general/inbox.md) |
+| Raising a need, handing off work, or items addressed to this repository | [Centurion's inbox](https://github.com/locusipse/products/tree/main/centurion/inbox), per [the inbox pattern](https://github.com/locusipse/workspace/blob/main/docs/inbox.md) |
 
 Register every new README or guide in this table or from a linked document.
 One source of truth per fact: link, don't duplicate. Update docs in the same
@@ -45,7 +45,7 @@ off work, add a file to [Centurion's inbox](https://github.com/locusipse/product
 Priorities and consumer needs go to that inbox, not into this repository's
 docs.
 Before starting work, check that inbox for items addressed to this
-repository. How it works: [the inbox pattern](https://github.com/locusipse/project-standards/blob/main/general/inbox.md).
+repository. How it works: [the inbox pattern](https://github.com/locusipse/workspace/blob/main/docs/inbox.md).
 
 ## Rules
 
@@ -91,7 +91,7 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
   a file under its `proposals/`. That pull request's number is the change ID
   `P-<number>`. Every branch and pull request of the change carries it: the branch
   description starts `p-<number>-` and the PR title starts `P-<number> `
-  ([changes](https://github.com/locusipse/project-standards/blob/main/general/changes.md)).
+  ([changes](https://github.com/locusipse/workspace/blob/main/docs/changes.md)).
 - Conventional commit subjects (`feat(store): …`). Every commit carries a
   DCO `Signed-off-by:` line (`git commit -s`).
 - Bug fixes: commit a failing test first with a subject starting
