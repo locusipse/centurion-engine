@@ -3,7 +3,7 @@
 The engine's `src/libs/` modules: facilities with no workflow concepts. Each
 module's interface (`*.cppm`) documents its API; this page covers what the
 interfaces don't: why a module exists and how it differs from what it
-replaced. The layers and the module map are in [architecture](../architecture.md).
+replaced. The layers and the module map are in [architecture](https://github.com/locusipse/products/blob/main/centurion/architecture/engine-architecture.md).
 
 ## `centurion.engine.error`
 
@@ -70,7 +70,7 @@ receives. Messages below the minimum level are never formatted.
 
 ## `centurion.engine.wire`
 
-New, for the daemon ([ADR-0014](../adr/0014-shared-engine-daemon.md)). It
+New, for the daemon ([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md)). It
 holds the protocol's framing (`encode_frame`, `frame_reader`), the handshake
 (`hello`, `welcome`, `negotiate`) and the message envelope (`request`,
 `response`, `event`, `end`, `cancel`, `error`), encoded and parsed over

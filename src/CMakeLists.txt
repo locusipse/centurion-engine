@@ -1,5 +1,5 @@
 # First-party targets. Libraries come before the domains and commands that
-# use them. See docs/architecture.md for the layers and module names.
+# use them. See the engine's architecture (in products) for the layers and module names.
 
 add_subdirectory(libs)
 add_subdirectory(store)
@@ -23,7 +23,7 @@ if(CENTURION_ENGINE_BUILD_EXAMPLES)
   add_subdirectory(examples)
 endif()
 
-# Domain edges (docs/architecture.md): every engine domain builds on the store.
+# Domain edges (the engine's architecture): every engine domain builds on the store.
 centurion_engine_allow_domain_dependency(workflow store)
 centurion_engine_allow_domain_dependency(activity store)
 centurion_engine_allow_domain_dependency(extension store)

@@ -1,11 +1,11 @@
 # Store split map: `centurion.store` → engine + Centurion
 
 > **Decided 2026-11-29.** The owner accepted the recommendations for D1 to D6:
-> [ADR-0002](adr/0002-engine-owned-request-idempotency.md) (D1),
-> [ADR-0003](adr/0003-generic-run-ownership.md) (D2),
-> [ADR-0004](adr/0004-composable-engine-transactions.md) (D3),
-> [ADR-0005](adr/0005-engine-schema-ownership-and-sqlite-layer.md) (D4, D5),
-> [ADR-0006](adr/0006-consumer-registered-builtin-workflows.md) (D6).
+> [ADR-0002](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0002-engine-owned-request-idempotency.md) (D1),
+> [ADR-0003](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0003-generic-run-ownership.md) (D2),
+> [ADR-0004](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0004-composable-engine-transactions.md) (D3),
+> [ADR-0005](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0005-engine-schema-ownership-and-sqlite-layer.md) (D4, D5),
+> [ADR-0006](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0006-consumer-registered-builtin-workflows.md) (D6).
 > This map is the analysis behind them, as of Centurion `b98cb4aa`.
 
 Source: `~/projects/github/rdrsss/centurion` @ `b98cb4aa` (main). `git diff --stat src/lib/store migrations tests/store` is **empty**: the checkout's unstaged changes do not touch the store, its migrations or its tests [verified]. All `store.cpp:N` / `store.cppm:N` line numbers refer to `src/lib/store/`. Facts are marked [verified file:line] or [inferred].

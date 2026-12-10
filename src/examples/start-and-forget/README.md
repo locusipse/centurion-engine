@@ -21,7 +21,7 @@ build/debug/bin/start-and-forget sf.db
 ## What to notice
 
 - **Starting a run is an activity.** There is no host function to start
-  another workflow yet (it's part of [ADR-0015](../../../docs/adr/README.md)'s
+  another workflow yet (it's part of [ADR-0015](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md)'s
   proposal), so `example.start_warmup@1` calls `runtime::start_bundle_run`.
   It opens its own runtime over the same database, as another process
   would: an activity must not use its host's runtime while the scheduler
@@ -39,4 +39,4 @@ build/debug/bin/start-and-forget sf.db
   - While the scheduler's thread runs, no other thread may use the runtime
     to start a run. Start runs before `start()`, or from an activity with
     its own connection, as here. A thread-safe start is part of
-    [ADR-0014](../../../docs/adr/README.md)'s proposal.
+    [ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md)'s proposal.

@@ -12,9 +12,9 @@ Find the area you're touching and read that source of truth first.
 
 | If the work is about… | Read first |
 |---|---|
-| What the engine does: behaviour, host surfaces in short, limits, what is not built yet | [docs/spec.md](docs/spec.md) |
-| How it is built: layers, module names, where code goes, the module map, the main flows | [docs/architecture.md](docs/architecture.md) |
-| Recorded architecture decisions | [docs/adr/README.md](docs/adr/README.md) |
+| What the engine does: behaviour, host surfaces in short, limits, what is not built yet | [the engine's spec](https://github.com/locusipse/products/blob/main/centurion/specs/engine-spec.md), in products (linked from Centurion's anchor spec) |
+| How it is built: layers, module names, where code goes, the module map, the main flows | [the engine's architecture](https://github.com/locusipse/products/blob/main/centurion/architecture/engine-architecture.md), in products |
+| Recorded architecture decisions | [the ADR index](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md), in products: the engine's are `centurion-engine-NNNN` |
 | How the product is tested and verified | [centurion/verification](https://github.com/locusipse/products/tree/main/centurion/verification) |
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
@@ -28,7 +28,7 @@ Find the area you're touching and read that source of truth first.
 | Example consumers, and how to add one | [src/examples/README.md](src/examples/README.md) |
 | Workflow shapes and hosting topologies the engine supports, and what it does not yet | [docs/use-cases.md](docs/use-cases.md) |
 | Toolchain, presets, sanitizers, editor setup | [docs/toolchain.md](docs/toolchain.md) |
-| Engine semantics: replay, the Lua host surfaces, activities | [docs/spec.md](docs/spec.md), then [docs/cli.md#host-surfaces](docs/cli.md#host-surfaces), [docs/data-model.md](docs/data-model.md) and the [ADRs](docs/adr/README.md) |
+| Engine semantics: replay, the Lua host surfaces, activities | [the engine's spec](https://github.com/locusipse/products/blob/main/centurion/specs/engine-spec.md), then [docs/cli.md#host-surfaces](docs/cli.md#host-surfaces), [docs/data-model.md](docs/data-model.md) and the [ADRs](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md) |
 | History: what moved from Centurion, the phases (complete), and the store split (decisions D1–D6) | [docs/extraction-plan.md](docs/extraction-plan.md), [docs/store-split-map.md](docs/store-split-map.md) |
 | Raising a need, handing off work, or items addressed to this repository | [Centurion's inbox](https://github.com/locusipse/products/tree/main/centurion/inbox), per [the inbox pattern](https://github.com/locusipse/workspace/blob/main/docs/inbox.md) |
 
@@ -53,10 +53,10 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/works
   token or tool. media-vault, a Swift macOS app with no AI in it, is the
   consumer that tests the boundary: if an application like it could not use
   a feature, the feature belongs in Centurion, not here
-  ([ADR-0033](docs/adr/0033-the-engine-boundary.md)).
+  ([ADR-0033](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0033-the-engine-boundary.md)).
 - Named modules and `import std;` for first-party code. Modules are
   `centurion.engine.<name>`, namespaces `centurion::engine::<name>`
-  ([ADR-0001](docs/adr/0001-conventions-naming-and-public-dependencies.md)).
+  ([ADR-0001](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0001-conventions-naming-and-public-dependencies.md)).
 - `snake_case` for types, functions and variables. Private and protected
   members use a leading underscore and go at the top of the class. Template
   parameters are CamelCase.
@@ -75,7 +75,7 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/works
 - **ADR first** for anything that changes the durability or replay model,
   the schema's invariants, the Lua host surface or sandbox (each new
   capability lands on a new engine version), the concurrency topology, the
-  public consumer API, or the dependency policy. See [docs/adr/](docs/adr/README.md).
+  public consumer API, or the dependency policy. See [the ADR index](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md), in products.
 - Schema changes add a reversible migration pair under `migrations/` and
   update [docs/schema.md](docs/schema.md) and the diagrams in
   [docs/data-model.md](docs/data-model.md) in the same change.
