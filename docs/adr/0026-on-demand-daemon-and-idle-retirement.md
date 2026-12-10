@@ -1,6 +1,9 @@
 # ADR 0026 — An on-demand daemon that retires when idle
 
-**Status** · Proposed
+**Status** · Accepted (2026-12-10). Amended on 2026-12-08, before
+acceptance, at the owner's request: a client may **hold** the daemon up
+([Holds](#holds)), so that a connected viewer such as Centurion Explorer
+keeps it from retiring.
 
 Extends [ADR-0014](0014-shared-engine-daemon.md).
 
@@ -41,6 +44,10 @@ The old design's lessons still hold:
 - **Idle is not "nothing runnable".** A host may still hold a timer that
   hasn't fired or work it hasn't reconciled. A parked interaction and a
   passive follower are not reasons to stay up.
+- **Someone watching is a reason to stay up, if they say so.** A viewer
+  that has a person looking at it (an app window, a browser tab) should
+  not see its daemon vanish and come back. The old design had no way to
+  say that; a client had to keep issuing requests.
 - **A daemon that stops serving must also exit.** While it lives it still
   holds the lock, and nothing can recover the database from it.
 
@@ -117,11 +124,12 @@ scheduler's thread between passes. All of these must hold:
 - **no armed durable timer** (`workflow.sleep`, retry backoff) due at any
   time;
 - no request in flight and no posted job;
+- **no hold** ([Holds](#holds));
 - idle continuously for at least the cooldown.
 
 What does **not** keep a daemon up: runs parked on an interaction, a signal
-or a resume; idle connections; and followers of runs that can't progress
-without outside input. Those runs are durable. The next command that
+or a resume; idle connections without a hold; and followers of runs that
+can't progress without outside input. Those runs are durable. The next command that
 needs a daemon starts one, and it recovers them.
 
 **A sleeping workflow keeps its daemon.** That is the old rule, and the
@@ -134,6 +142,40 @@ a signal instead.
 conjunct, never a substitute for the others. The default cooldown, when a
 binary's `daemon_command_` doesn't give one, is **60 seconds**, the old
 default.
+
+### Holds
+
+A **hold** is a client's statement that it wants the daemon to stay up
+while it is connected, whether or not there is work. It is how a viewer
+with a person behind it keeps its daemon.
+
+- **Taking and releasing.** `daemon.hold`, a new operation in protocol 1,
+  takes a hold on the connection that sends it. It carries a short
+  `reason` the daemon only reports (such as `explorer: 2 browser
+  connections`) and answers a hold id. `daemon.release` with that id
+  releases it. A connection may hold more than one.
+- **A hold lives no longer than its connection.** When the connection
+  closes, for any reason, every hold it took is released. The kernel tells
+  the daemon a client is gone, as the lock tells a client the daemon is
+  gone, so there is no lease, renewal or timeout to tune. A client that
+  crashes can't strand a daemon.
+- **Who may hold.** Only the daemon's own uid, as for `daemon.stop`. A hold
+  spends the owner's resources.
+- **When the last hold is released** the cooldown starts from then, like
+  any other conjunct turning true. A viewer that closes its last tab gets
+  the full cooldown before the daemon retires, so reopening one soon
+  finds it still up.
+- **Holds don't stop a stop.** An explicit `daemon.stop` retires a held
+  daemon. A hold sent to a daemon that is retiring is refused with
+  `unavailable` (`retiring`), as any new request is.
+- **`daemon.status`** lists the holds (id, reason, since) and reports
+  `held` as a reason for not retiring.
+
+A client that would like a daemon up merely because it is connected, such
+as `run watch`, does not take a hold: a forgotten follower in a terminal
+would pin the daemon forever. A hold is for a client that knows a person is
+looking. In `centurion.engine.client` it is an owning object: the hold is
+released when the object is destroyed.
 
 ### Retiring and stopping
 
@@ -154,16 +196,17 @@ process exiting:
 **An explicit stop** goes through the same sequence, regardless of idle
 state: `daemon.stop`, a new operation in protocol 1 that only the daemon's
 own uid may call. `serve stop` in the commands sends it. `daemon.status`
-answers the daemon's mode, cooldown, uptime and its current reason for not
-retiring (`active_work`, `armed_timer`, `within_cooldown`, …), so a user can
-see why a daemon is still up.
+answers the daemon's mode, cooldown, uptime, its holds and its current
+reason for not retiring (`active_work`, `armed_timer`, `held`,
+`within_cooldown`, …), so a user can see why a daemon is still up.
 
 ### Where it lives
 
 - **`centurion.engine.transport`** (ADR-0014): `--idle-exit`, the idle
-  check, the retire sequence, `daemon.status` and `daemon.stop`.
+  check, the retire sequence, `daemon.status`, `daemon.stop`,
+  `daemon.hold` and `daemon.release`.
 - **`centurion.engine.client`** (ADR-0014): connect, start on demand,
-  readiness, and the compatibility check.
+  readiness, the compatibility check, and the owning hold object.
 - **`centurion.engine.commands`** (ADR-0025): `--daemon`, `--daemon-wait`,
   `serve stop`, `serve status`, and `global_defaults::daemon_mode_` and
   `daemon_command_`.
@@ -173,7 +216,15 @@ see why a daemon is still up.
 - Centurion's `centuriond` is `serve` from these modules, composed with
   Centurion's activities. The `centurion` CLI defaults to `auto`, so a
   user's first `centurion run start --wait` starts a daemon, and the daemon
-  is gone a minute after the work is.
+  is gone a cooldown after the work is. Centurion's owner chose a
+  **5-minute** cooldown for `centuriond`, set in its `daemon_command_`; the
+  engine's own default stays 60 seconds.
+- A client that doesn't link `centurion.engine.client`, such as Centurion
+  Explorer in Node.js, may start a daemon by the same rules: run the
+  daemon command detached with `--idle-exit`, wait for `welcome` up to a
+  deadline, and never take the lock or touch the socket file itself.
+  Explorer starts `centuriond` when none is running and holds it while it
+  has at least one browser connection.
 - media-vault's CLIs can start their workspace daemon the same way.
 - A daemon started by a command lives on after that command exits. Its log
   is beside the database, and `serve status` shows why it is still up.
@@ -187,8 +238,12 @@ see why a daemon is still up.
 - This needs ADR-0014's rollout phases 1 and 2 first (read side,
   mutations, client mode). Phase 3 (remote workers) isn't required. The
   idle check counts connected workers' claims once workers exist.
-- No schema change. Protocol 1 gains two `welcome` fields and two
-  operations, all additive.
+- No schema change. Protocol 1 gains two `welcome` fields and four
+  operations (`daemon.status`, `daemon.stop`, `daemon.hold`,
+  `daemon.release`), all additive.
+- A client that holds and then hangs without closing its connection keeps
+  the daemon up until it is stopped. `daemon.status` names the hold and its
+  reason, and `serve stop` ends it.
 
 ## Alternatives considered
 
@@ -203,7 +258,16 @@ see why a daemon is still up.
 3. **Retire even with armed timers,** and fire them on the next start. That
    frees resources sooner, but a timer fires late by an unbounded amount.
    Rejected: it breaks what a sleep means.
-4. **A service manager (launchd, systemd) socket activation.** Platform
+4. **Every connection keeps the daemon up.** Simplest for a viewer, but a
+   `run watch` left open in a forgotten terminal would pin the daemon
+   forever, and the client can't tell the daemon whether anyone is
+   looking. Rejected in favour of an explicit hold.
+5. **Holds as leases with a time-to-live** that the client renews. That
+   survives a client that hangs with its connection open, at the cost of
+   a renewal loop in every client and a TTL to tune. Rejected: the
+   connection already ends when the client dies, and a hung holder is
+   visible in `daemon.status` and stopped by `serve stop`.
+6. **A service manager (launchd, systemd) socket activation.** Platform
    specific, and it needs installation. It stays possible for a
    long-running daemon, outside the engine.
 
