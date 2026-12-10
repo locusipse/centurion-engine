@@ -23,6 +23,7 @@ Find the area you're touching and read that source of truth first.
 | The engine schema's migrations, and what consumers may do with it | [docs/schema.md](docs/schema.md), [shared SQL migration rules](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |
 | The `centurion-workflow` commands, exit codes, handler layout, and building another binary | [docs/cli.md](docs/cli.md) |
 | The daemon protocol: frames, handshake, messages, errors, operations | [docs/protocol.md](docs/protocol.md) |
+| Embedding the engine in a program: a first look, building it as a CMake subproject | [docs/guides/embedding.md](docs/guides/embedding.md) |
 | Example consumers, and how to add one | [src/examples/README.md](src/examples/README.md) |
 | Workflow shapes and hosting topologies the engine supports, and what it does not yet | [docs/use-cases.md](docs/use-cases.md) |
 | Toolchain, presets, sanitizers, editor setup | [docs/toolchain.md](docs/toolchain.md) |
