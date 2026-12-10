@@ -15,6 +15,7 @@ Find the area you're touching and read that source of truth first.
 | What the engine does: behaviour, host surfaces in short, limits, what is not built yet | [docs/spec.md](docs/spec.md) |
 | How it is built: layers, module names, where code goes, the module map, the main flows | [docs/architecture.md](docs/architecture.md) |
 | Recorded architecture decisions | [docs/adr/README.md](docs/adr/README.md) |
+| How the product is tested and verified | [centurion/verification](https://github.com/locusipse/products/tree/main/centurion/verification) |
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
 | The `src/libs/` modules, and how `error`, `json` and `log` differ from `etc` | [docs/libs/README.md](docs/libs/README.md) |
@@ -86,6 +87,11 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
 - Name branches as [git.md](https://github.com/locusipse/project-standards/blob/main/general/git.md#branches) says. Never commit to
   `main`. Open a draft PR using [the template](.github/pull_request_template.md);
   the owner reviews and merges.
+- Every change starts with a proposal in products: a pull request that adds
+  a file under its `proposals/`. That pull request's number is the change ID
+  `P-<number>`. Every branch and pull request of the change carries it: the branch
+  description starts `p-<number>-` and the PR title starts `P-<number> `
+  ([changes](https://github.com/locusipse/project-standards/blob/main/general/changes.md)).
 - Conventional commit subjects (`feat(store): …`). Every commit carries a
   DCO `Signed-off-by:` line (`git commit -s`).
 - Bug fixes: commit a failing test first with a subject starting
