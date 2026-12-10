@@ -1,7 +1,7 @@
 # ADR 0026 — An on-demand daemon that retires when idle
 
-**Status** · Proposed. Amended on 2026-12-08, before acceptance, at the
-owner's request: a client may **hold** the daemon up
+**Status** · Accepted (2026-12-10). Amended on 2026-12-08, before
+acceptance, at the owner's request: a client may **hold** the daemon up
 ([Holds](#holds)), so that a connected viewer such as Centurion Explorer
 keeps it from retiring.
 
