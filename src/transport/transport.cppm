@@ -5,7 +5,8 @@
 /// A daemon takes the lock for its database, opens and starts a runtime, then starts a `server` over it. The server
 /// accepts connections from the daemon's own uid only, handshakes, and serves protocol 1 but for the worker operations:
 /// reads, follows, starts, run control and answers. A caller's principal is its scope (ADR-0027), and a principal
-/// sees only the runs it owns.
+/// sees only the runs it owns. A consumer may add operations of its own (ADR-0098), which run in this process with the
+/// caller's principal.
 ///
 /// Threads: one I/O thread accepts, reads and writes frames and never touches the store. Reads run on a small pool,
 /// each thread with its own connection to the database, so the runtime's connection stays the scheduler's
@@ -18,6 +19,8 @@ import centurion.engine.async;
 import centurion.engine.error;
 import centurion.engine.extension;
 import centurion.engine.runtime;
+import centurion.engine.store;
+import centurion.engine.wire;
 
 namespace centurion::engine::transport {
 
@@ -85,6 +88,7 @@ export [[nodiscard]] auto served_by(std::filesystem::path const& database) -> st
 /// @cond internal
 namespace detail {
 class hub;
+struct context_access;
 } // namespace detail
 /// @endcond
 
@@ -128,6 +132,97 @@ public:
   [[nodiscard]] auto contracts() const -> std::vector<std::string>;
 };
 
+/// What a consumer operation is (ADR-0098): where it runs, and how it answers.
+export enum class operation_kind {
+  read,     ///< One answer, on the read pool with a read connection. Served on a read-only socket too.
+  mutation, ///< One answer, on the scheduler's thread; its args must carry `request_key`.
+  stream,   ///< `event` frames, then one `end`, as `run.follow` sends them; on the read pool.
+};
+
+/// What a consumer operation's handler sees of its request (ADR-0098): the caller's principal and, for a mutation, its
+/// request key and the helpers that act on the engine as that principal and no other. None of them takes a principal.
+/// Valid only during the handler call (or the stream poll) it is passed to.
+export class operation_context {
+  std::string                 _principal;
+  std::optional<std::string>  _request_key;
+  runtime::runtime*           _host{};      // a mutation's runtime, on its scheduler thread; else null
+  store::workflow_repository* _workflows{}; // the connection this call reads with
+
+  operation_context(std::string principal, std::optional<std::string> request_key, runtime::runtime* host,
+                    store::workflow_repository& workflows);
+
+  friend struct detail::context_access;
+
+public:
+  /// Returns the caller's principal, as the transport derived it from the connection (ADR-0027).
+  /// @return The principal.
+  [[nodiscard]] auto principal() const noexcept -> std::string_view;
+
+  /// Returns a mutation's request key, from its args.
+  /// @return The key; none for a read or a stream.
+  [[nodiscard]] auto request_key() const noexcept -> std::optional<std::string_view>;
+
+  /// Reads a run the caller owns.
+  /// @param run_id The run.
+  /// @return The run; `not_found` when it doesn't exist or the caller doesn't own it, the same answer for both.
+  [[nodiscard]] auto owned_run(std::string_view run_id) const -> std::expected<store::workflow_run, wire::failure>;
+
+  /// Answers an interaction as the caller: the engine's `interaction.answer`, with its ownership check, request ledger
+  /// and errors. A mutation only.
+  /// @param interaction_id The interaction.
+  /// @param answer_json The answer, a JSON value.
+  /// @param request_key The request's key in the engine's request ledger (1 to 128 bytes), under the caller's
+  ///        principal; the same answer under the same key replays.
+  /// @param expected_sequence The run's event sequence the answer was decided on, or none.
+  /// @return `interaction.answer`'s result JSON; its errors; or `unsupported` outside a mutation.
+  [[nodiscard]] auto answer_interaction(std::string_view interaction_id, std::string_view answer_json,
+                                        std::string_view request_key, std::optional<std::uint64_t> expected_sequence = {}) const
+      -> std::expected<std::string, wire::failure>;
+
+  /// Sends a signal to a run as the caller: the engine's `run.signal` (ADR-0097), with its ownership check, request
+  /// ledger and errors. A mutation only.
+  /// @param run_id The run.
+  /// @param name The signal's name.
+  /// @param payload_json The payload, a JSON value.
+  /// @param request_key The request's key in the engine's request ledger (1 to 128 bytes), under the caller's
+  ///        principal; the same send under the same key replays.
+  /// @param expected_sequence The run's event sequence the send was decided on, or none.
+  /// @return `run.signal`'s result JSON; its errors; or `unsupported` outside a mutation.
+  [[nodiscard]] auto send_signal(std::string_view run_id, std::string_view name, std::string_view payload_json,
+                                 std::string_view request_key, std::optional<std::uint64_t> expected_sequence = {}) const
+      -> std::expected<std::string, wire::failure>;
+};
+
+/// A read's or a mutation's handler: the request's args (a JSON object) to its result (a JSON value) or a failure with
+/// one of the protocol's codes. A read's handler may run on several pool threads at once. A thrown exception answers
+/// `internal`.
+export using operation_handler =
+    std::function<std::expected<std::string, wire::failure>(operation_context const&, std::string_view args_json)>;
+
+/// One poll of an open stream.
+export struct stream_step {
+  std::vector<std::string> events_{}; ///< Each event's data, a JSON value, sent in order.
+  bool                     more_{};   ///< Poll again at once, rather than after `serve_options::follow_fallback_`.
+  bool                     ended_{};  ///< Nothing more will come: the stream ends `terminal` after these events.
+};
+
+/// An open stream's poll. Called on the read pool, one call at a time, first at once and then every
+/// `serve_options::follow_fallback_` (or at once after a step with `more_`). A failure ends the stream `shutdown`.
+export using stream_poll = std::function<std::expected<stream_step, wire::failure>(operation_context const&)>;
+
+/// A stream's handler: checks the args and opens the stream, returning its poll, or refuses it with a failure, which is
+/// the request's response. Runs on the read pool.
+export using stream_handler =
+    std::function<std::expected<stream_poll, wire::failure>(operation_context const&, std::string_view args_json)>;
+
+/// An operation a consumer serves on the engine's daemon (ADR-0098).
+export struct consumer_operation {
+  std::string       name_;                       ///< `<consumer>.<rest>`; the consumer's prefix is not one of the engine's.
+  operation_kind    kind_{operation_kind::read}; ///< Where it runs.
+  operation_handler handler_{};                  ///< A read's or a mutation's handler.
+  stream_handler    stream_{};                   ///< A stream's handler.
+};
+
 /// How a server listens and serves.
 export struct serve_options {
   std::filesystem::path     socket_{};                                      ///< The socket; empty means `socket_path`.
@@ -138,6 +233,8 @@ export struct serve_options {
   std::chrono::milliseconds follow_fallback_{std::chrono::seconds{1}};      ///< How often followers rescan anyway.
   std::optional<worker_hub> workers_{}; ///< Remote workers to serve (`worker.register` and the `activity.*` calls), or none.
   bool                      read_only_{false}; ///< Serve queries and run following only. Incompatible with a worker hub.
+  std::vector<consumer_operation>
+      operations_{}; ///< A consumer's own operations (ADR-0098), listed in `welcome` after the engine's.
 };
 
 /// The protocol 1 operations this server serves.
@@ -157,12 +254,13 @@ public:
   /// @param host The runtime; must outlive the server. Its scheduler may be started before or after.
   /// @param lock The daemon lock for @p host's database, held for the server's life.
   /// @param options Where and how to listen.
-  /// @return The server, or `invalid` (a bad option, a socket path too long or a database without a file) or `system`.
+  /// @return The server, or `invalid` (a bad option, a consumer operation with a bad, reserved or repeated name or
+  ///         without its handler, a socket path too long or a database without a file) or `system`.
   [[nodiscard]] static auto start(runtime::runtime& host, daemon_lock const& lock, serve_options options)
       -> std::expected<server, error>;
 
-  /// Stops serving: closes the listener and removes the socket file, ends every open stream with `shutdown` and its
-  /// cursor, closes every connection, and joins the threads. Idempotent.
+  /// Stops serving: closes the listener and removes the socket file, ends every open stream (a consumer's too) with
+  /// `shutdown` and its cursor, closes every connection, and joins the threads. Idempotent.
   auto stop() -> void;
 
   /// Stops the server.

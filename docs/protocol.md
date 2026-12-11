@@ -17,7 +17,8 @@ one serves the database (client mode, [CLI](cli.md#client-mode)). With
 operations of phase 3 ([below](#remote-workers)), and `client::worker` is
 the C++ worker; the remote-worker example runs one. The swift-caller example
 is a Swift client and worker written from this page, checked against the
-golden frames.
+golden frames. A program that embeds the daemon may serve operations of its
+own beside these ([consumer operations](#consumer-operations)).
 
 ## Connecting
 
@@ -447,3 +448,53 @@ an expired lease: an effect safe to repeat is retried, and an unsafe one
 waits for reconciliation. An attempt the daemon had picked for a claim but
 not yet sent goes to the next claim instead. One race remains: a claim
 answer in flight when the connection closes is lost with it.
+
+## Consumer operations
+
+A program that embeds the daemon may serve operations of its own beside the
+engine's
+([ADR-0098](https://github.com/locusipse/products/blob/main/centurion/adrs/0098-consumer-operations-on-the-daemon.md)).
+It registers them in `serve_options::operations_` before `server::start`;
+a client finds them in `welcome.ops`, after the engine's operations, in the
+order registered. What each one takes and answers is the consumer's to
+document. The engine fixes only the following.
+
+**Names.** `<consumer>.<name>`: `<consumer>` is 1 to 32 of `a-z`, `0-9`, `_`
+and `-`, and `<name>` is 1 to 64 of `a-z`, `0-9`, `.`, `_` and `-`. The
+engine's prefixes (`bundle`, `run`, `interaction`, `activity`, `worker` and
+`daemon`) are reserved, and a name is registered once. `server::start`
+refuses a list that breaks a rule, so a client never sees such a name.
+
+**Kinds.**
+
+| Kind | Answers with | Runs on | Read-only socket |
+|---|---|---|---|
+| `read` | one `response` | the read pool, with a read connection | listed and served |
+| `mutation` | one `response` | the scheduler's thread, like the engine's mutations | not listed; `unsupported` |
+| `stream` | `event` frames, then one `end` | the read pool | not listed; `unsupported` |
+
+A mutation's `args` must carry `request_key`, 1 to 128 bytes, or it is
+`invalid` before the consumer's handler runs. The engine passes the key on
+and does not record the request itself: making the consumer's own writes
+idempotent on it is the consumer's job.
+
+A stream's request is answered with a `response` only when it is refused.
+Once open, the consumer is polled for events at once, then at the daemon's
+follow fallback interval (one second by default), and at once again when it
+says more is ready. It ends with:
+
+- `terminal` when the consumer says it is done;
+- `cancelled` on the client's `cancel`;
+- `lagging` when the client doesn't keep up, as for `run.follow`;
+- `shutdown` when the daemon stops, or the consumer's poll fails.
+
+The `cursor` of a consumer stream's `end` is the number of events it sent.
+
+**The caller.** An operation runs inside the daemon with the caller's
+principal, the one from the handshake. When it acts on runs, it does so as
+that principal, through the engine's own `interaction.answer` and
+`run.signal` with their ownership check, request ledger and errors: a run the
+caller doesn't own is `not_found`. Only a mutation may act on runs this way.
+
+**Errors.** A consumer answers with the codes above. A handler that fails
+unexpectedly, or answers with a result that isn't JSON, is `internal`.
