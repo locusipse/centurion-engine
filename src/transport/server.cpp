@@ -44,6 +44,9 @@ constexpr std::array read_operation_names{
     std::string_view{"activity.pending"}, std::string_view{"run.effects"},
 };
 
+// The engine's direct actions on a run, which a daemon may withhold from socket callers (ADR-0099).
+constexpr std::array direct_action_names{std::string_view{"interaction.answer"}, std::string_view{"run.signal"}};
+
 // The worker operations, served when the daemon has remote contracts (ADR-0014 phase 3).
 constexpr std::array worker_operation_names{
     std::string_view{"worker.register"},   std::string_view{"activity.claim"},    std::string_view{"activity.heartbeat"},
@@ -1702,7 +1705,12 @@ struct server::state {
     to.principal_ = uid == ::geteuid() ? hello->scope_ : std::format("unix:{}:{}", uid, hello->scope_);
     to.greeted_   = true;
     auto names    = options_.read_only_ ? std::span<std::string_view const>{read_operation_names} : served_operations();
-    auto ops      = std::vector<std::string>{names.begin(), names.end()};
+    auto ops      = std::vector<std::string>{};
+    for (auto const name : names) {
+      if (options_.direct_actions_ || !std::ranges::contains(direct_action_names, name)) {
+        ops.emplace_back(name);
+      }
+    }
     if (hub_) {
       ops.insert(ops.end(), worker_operation_names.begin(), worker_operation_names.end());
     }
@@ -1746,6 +1754,13 @@ struct server::state {
     if (options_.read_only_ && !std::ranges::contains(read_operation_names, op)) {
       answer(failure{
           .code_ = wire::status::unsupported, .message_ = "the socket serves read operations only", .details_json_ = "{}"});
+      return;
+    }
+    // ADR-0099: refused before the request ledger is read or written, so a refusal leaves nothing behind.
+    if (!options_.direct_actions_ && std::ranges::contains(direct_action_names, op)) {
+      answer(failure{.code_         = wire::status::unsupported,
+                     .message_      = std::format("this daemon does not serve {}", op),
+                     .details_json_ = "{}"});
       return;
     }
     if (op == "run.follow") {
