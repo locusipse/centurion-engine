@@ -1171,3 +1171,311 @@ TEST_CASE("a worker that stops heartbeating loses its attempt; one that heartbea
               .outcome_.has_value());
   daemon.wait_until(run_id, store::run_status::completed);
 }
+
+// ---------------------------------------------------------------------------
+// consumer operations (ADR-0098)
+
+namespace {
+
+constexpr auto asks_approval =
+    R"lua(return workflow.complete(workflow.interact("approve", [[{"version":1,"prompt":"Go?","type":"approval"}]])))lua";
+
+auto read_op(std::string name, transport::operation_handler handler) -> transport::consumer_operation {
+  return transport::consumer_operation{
+      .name_ = std::move(name), .kind_ = transport::operation_kind::read, .handler_ = std::move(handler), .stream_ = {}};
+}
+
+auto mutation_op(std::string name, transport::operation_handler handler) -> transport::consumer_operation {
+  return transport::consumer_operation{
+      .name_ = std::move(name), .kind_ = transport::operation_kind::mutation, .handler_ = std::move(handler), .stream_ = {}};
+}
+
+auto stream_op(std::string name, transport::stream_handler handler) -> transport::consumer_operation {
+  return transport::consumer_operation{
+      .name_ = std::move(name), .kind_ = transport::operation_kind::stream, .handler_ = {}, .stream_ = std::move(handler)};
+}
+
+auto text_arg(std::string_view args_json, std::string_view name) -> std::string {
+  auto document = json::document::parse(args_json);
+  if (!document) {
+    return {};
+  }
+  return document->at_key(name).and_then([](json::value found) { return found.get<std::string>(); }).value_or("");
+}
+
+// What media-vault might serve (the boundary test of ADR-0098): a read of a run it owns, two mutations that act on the
+// engine as the caller, and a stream of ticks.
+struct consumer_fixture {
+  std::atomic<std::thread::id> mutation_thread_{};
+  std::atomic_int              mutations_run_{};
+
+  auto operations() -> std::vector<transport::consumer_operation> {
+    auto ops = std::vector<transport::consumer_operation>{};
+    ops.push_back(read_op("mediavault.status", [](transport::operation_context const& context, std::string_view args) {
+      auto run = context.owned_run(text_arg(args, "run_id"));
+      if (!run) {
+        return std::expected<std::string, wire::failure>{std::unexpected(run.error())};
+      }
+      // A read may not act on the engine.
+      auto const signal  = context.send_signal(run->id_, "go", "{}", "k");
+      auto const answer  = context.answer_interaction("i", "1", "k");
+      auto const refused = !signal && signal.error().code_ == wire::status::unsupported && !answer &&
+                           answer.error().code_ == wire::status::unsupported;
+      return std::expected<std::string, wire::failure>{
+          std::format(R"({{"principal":"{}","run":"{}","acts":{}}})", context.principal(), run->id_, !refused)};
+    }));
+    ops.push_back(mutation_op("mediavault.approve", [this](transport::operation_context const& context, std::string_view args) {
+      mutation_thread_ = std::this_thread::get_id();
+      ++mutations_run_;
+      return context.answer_interaction(text_arg(args, "interaction_id"), R"("approve")",
+                                        std::format("approve:{}", context.request_key().value_or("")));
+    }));
+    ops.push_back(mutation_op("mediavault.rescan", [this](transport::operation_context const& context, std::string_view args) {
+      ++mutations_run_;
+      return context.send_signal(text_arg(args, "run_id"), "go", R"({"by":"rescan"})", *context.request_key());
+    }));
+    ops.push_back(mutation_op("mediavault.broken", [](transport::operation_context const&, std::string_view args) {
+      if (text_arg(args, "how") == "throws") {
+        throw std::runtime_error{"the library is gone"};
+      }
+      return std::expected<std::string, wire::failure>{"not json"};
+    }));
+    ops.push_back(stream_op("mediavault.ticks", [](transport::operation_context const&, std::string_view args) {
+      auto document = json::document::parse(args);
+      auto count    = std::optional<std::uint64_t>{};
+      if (document) {
+        if (auto found = document->at_key("count").and_then([](json::value value) { return value.get<std::uint64_t>(); })) {
+          count = *found;
+        }
+      }
+      if (!count) {
+        return std::expected<transport::stream_poll, wire::failure>{std::unexpected(
+            wire::failure{.code_ = wire::status::invalid, .message_ = "missing arg \"count\"", .details_json_ = "{}"})};
+      }
+      // A count of 0 never ends: it polls with nothing to send until it is cancelled or the server stops.
+      auto sent = std::make_shared<std::uint64_t>(0);
+      return std::expected<transport::stream_poll, wire::failure>{
+          [sent, total = *count](transport::operation_context const&) -> std::expected<transport::stream_step, wire::failure> {
+            if (total == 0) {
+              return transport::stream_step{.events_ = {}, .more_ = false, .ended_ = false};
+            }
+            ++*sent;
+            return transport::stream_step{
+                .events_ = {std::format(R"({{"tick":{}}})", *sent)}, .more_ = *sent < total, .ended_ = *sent == total};
+          }};
+    }));
+    return ops;
+  }
+};
+
+auto served_with(std::vector<transport::consumer_operation> operations, bool read_only = false) -> transport::serve_options {
+  auto options        = transport::serve_options{};
+  options.operations_ = std::move(operations);
+  options.read_only_  = read_only;
+  return options;
+}
+
+} // namespace
+
+TEST_CASE("a consumer operation's name needs a consumer prefix that is not the engine's, once, and its handler",
+          "[transport][consumer]") {
+  auto       served = served_daemon{};
+  auto const ok     = [](transport::operation_context const&, std::string_view) {
+    return std::expected<std::string, wire::failure>{"{}"};
+  };
+  auto const refused = [&](std::vector<transport::consumer_operation> operations, std::string_view why) {
+    auto options    = served_with(std::move(operations));
+    options.socket_ = served.space_.path_ / "other.sock";
+    auto started    = transport::server::start(*served.host_, *served.lock_, std::move(options));
+    REQUIRE_FALSE(started.has_value());
+    CHECK(started.error().code() == transport::error_code::invalid);
+    CHECK(std::string_view{started.error().message()}.contains(why));
+  };
+  refused({read_op("scan", ok)}, "has no consumer prefix");
+  refused({read_op(".scan", ok)}, "has no consumer prefix");
+  refused({read_op("Media.scan", ok)}, "has no consumer prefix");
+  refused({read_op(std::string(33, 'm') + ".scan", ok)}, "has no consumer prefix");
+  refused({read_op("mediavault.", ok)}, "bad name after its prefix");
+  refused({read_op("mediavault.Scan", ok)}, "bad name after its prefix");
+  for (auto const* engine : {"bundle", "run", "interaction", "activity", "worker", "daemon"}) {
+    refused({read_op(std::format("{}.mine", engine), ok)}, "uses the engine's prefix");
+  }
+  refused({read_op("mediavault.scan", ok), mutation_op("mediavault.scan", ok)}, "is registered twice");
+  refused({read_op("mediavault.scan", {})}, "needs a handler");
+  refused({transport::consumer_operation{
+              .name_    = "mediavault.scan",
+              .kind_    = transport::operation_kind::read,
+              .handler_ = ok,
+              .stream_  = [](auto const&, auto) { return std::expected<transport::stream_poll, wire::failure>{}; }}},
+          "needs a handler and no stream handler");
+  refused({stream_op("mediavault.watch", {})}, "is a stream");
+  refused({transport::consumer_operation{
+              .name_ = "mediavault.watch", .kind_ = transport::operation_kind::stream, .handler_ = ok, .stream_ = {}}},
+          "is a stream");
+  CHECK_FALSE(std::filesystem::exists(served.space_.path_ / "other.sock"));
+}
+
+TEST_CASE("consumer operations are listed after the engine's, and a read-only socket lists and serves only the reads",
+          "[transport][consumer]") {
+  auto fixture = consumer_fixture{};
+  {
+    auto served = served_daemon{served_with(fixture.operations())};
+    auto caller = client{served.server_->socket()};
+    auto ops    = caller.hello("owner").ops_;
+    auto engine = transport::served_operations();
+    REQUIRE(ops.size() == engine.size() + 5);
+    CHECK(std::ranges::equal(std::span{ops}.first(engine.size()), engine));
+    CHECK(std::vector(ops.end() - 5, ops.end()) == std::vector<std::string>{"mediavault.status", "mediavault.approve",
+                                                                            "mediavault.rescan", "mediavault.broken",
+                                                                            "mediavault.ticks"});
+  }
+  auto       served = served_daemon{served_with(fixture.operations(), true)};
+  auto const run    = served.start(waits_for_signal, principal("owner"));
+  auto       caller = client{served.server_->socket()};
+  auto       ops    = caller.hello("owner").ops_;
+  CHECK(ops.back() == "mediavault.status");
+  CHECK(std::ranges::count_if(ops, [](std::string const& op) { return op.starts_with("mediavault."); }) == 1);
+  CHECK(caller.call(1, "mediavault.status", std::format(R"({{"run_id":"{}"}})", run)).outcome_.has_value());
+  auto mutation = caller.call(2, "mediavault.rescan", std::format(R"({{"run_id":"{}","request_key":"r1"}})", run));
+  REQUIRE_FALSE(mutation.outcome_.has_value());
+  CHECK(mutation.outcome_.error().code_ == wire::status::unsupported);
+  auto stream = caller.call(3, "mediavault.ticks", R"({"count":1})");
+  REQUIRE_FALSE(stream.outcome_.has_value());
+  CHECK(stream.outcome_.error().code_ == wire::status::unsupported);
+  CHECK(fixture.mutations_run_ == 0);
+}
+
+TEST_CASE("a consumer read sees the caller's principal and only the runs it owns, and cannot act on the engine",
+          "[transport][consumer]") {
+  auto       fixture = consumer_fixture{};
+  auto       served  = served_daemon{served_with(fixture.operations())};
+  auto const run     = served.start(waits_for_signal, principal("owner"));
+  auto       owner   = client{served.server_->socket()};
+  owner.hello("owner");
+  auto read = owner.call(1, "mediavault.status", std::format(R"({{"run_id":"{}"}})", run));
+  REQUIRE(read.outcome_.has_value());
+  CHECK(*read.outcome_ == std::format(R"({{"principal":"owner","run":"{}","acts":false}})", run));
+
+  auto stranger = client{served.server_->socket()};
+  stranger.hello("stranger");
+  auto hidden = stranger.call(1, "mediavault.status", std::format(R"({{"run_id":"{}"}})", run));
+  REQUIRE_FALSE(hidden.outcome_.has_value());
+  CHECK(hidden.outcome_.error().code_ == wire::status::not_found);
+}
+
+TEST_CASE("a consumer mutation needs a request key, runs on the scheduler's thread, and answers and signals as the caller",
+          "[transport][consumer]") {
+  auto       fixture = consumer_fixture{};
+  auto       served  = served_daemon{served_with(fixture.operations())};
+  auto const asked   = served.start(asks_approval, principal("owner"));
+  auto const waiting = served.start(waits_for_signal, principal("owner"));
+  served.wait_until(asked, store::run_status::waiting_user);
+  served.wait_until(waiting, store::run_status::waiting_signal);
+  auto owner = client{served.server_->socket()};
+  owner.hello("owner");
+  auto stranger = client{served.server_->socket()};
+  stranger.hello("stranger");
+  auto const interaction = field(*owner.call(1, "interaction.list").outcome_, "/interactions/0/id");
+
+  // Without a key, or with one too long, the handler never runs.
+  for (auto const& args : {std::format(R"({{"interaction_id":{}}})", interaction),
+                           std::format(R"({{"interaction_id":{},"request_key":""}})", interaction),
+                           std::format(R"({{"interaction_id":{},"request_key":"{}"}})", interaction, std::string(129, 'k'))}) {
+    auto keyless = owner.call(2, "mediavault.approve", args);
+    REQUIRE_FALSE(keyless.outcome_.has_value());
+    CHECK(keyless.outcome_.error().code_ == wire::status::invalid);
+  }
+  CHECK(fixture.mutations_run_ == 0);
+
+  // A principal that doesn't own the run is refused by the engine's own check, as if the run didn't exist.
+  auto stolen = stranger.call(3, "mediavault.approve", std::format(R"({{"interaction_id":{},"request_key":"a1"}})", interaction));
+  REQUIRE_FALSE(stolen.outcome_.has_value());
+  CHECK(stolen.outcome_.error().code_ == wire::status::not_found);
+  auto nudged = stranger.call(4, "mediavault.rescan", std::format(R"({{"run_id":"{}","request_key":"r1"}})", waiting));
+  REQUIRE_FALSE(nudged.outcome_.has_value());
+  CHECK(nudged.outcome_.error().code_ == wire::status::not_found);
+
+  // The owner answers and signals; the same key replays.
+  auto answered = owner.call(5, "mediavault.approve", std::format(R"({{"interaction_id":{},"request_key":"a1"}})", interaction));
+  REQUIRE(answered.outcome_.has_value());
+  CHECK(field(*answered.outcome_, "/outcome") == R"("answered")");
+  CHECK(field(*answered.outcome_, "/replayed") == "false");
+  auto again = owner.call(6, "mediavault.approve", std::format(R"({{"interaction_id":{},"request_key":"a1"}})", interaction));
+  REQUIRE(again.outcome_.has_value());
+  CHECK(field(*again.outcome_, "/replayed") == "true");
+  served.wait_until(asked, store::run_status::completed);
+
+  auto sent = owner.call(7, "mediavault.rescan", std::format(R"({{"run_id":"{}","request_key":"r1"}})", waiting));
+  REQUIRE(sent.outcome_.has_value());
+  CHECK(field(*sent.outcome_, "/outcome") == R"("delivered")");
+  served.wait_until(waiting, store::run_status::completed);
+  CHECK(field(*owner.call(8, "run.get", std::format(R"({{"run_id":"{}"}})", waiting)).outcome_, "/run/result") ==
+        R"({"by":"rescan"})");
+
+  // The handler ran on the scheduler's thread, where the runtime runs what it is posted.
+  auto scheduler = std::promise<std::thread::id>{};
+  served.host_->post([&scheduler] { scheduler.set_value(std::this_thread::get_id()); });
+  CHECK(scheduler.get_future().get() == fixture.mutation_thread_.load());
+}
+
+TEST_CASE("a consumer handler that throws, or answers what isn't JSON, answers internal", "[transport][consumer]") {
+  auto fixture = consumer_fixture{};
+  auto served  = served_daemon{served_with(fixture.operations())};
+  auto caller  = client{served.server_->socket()};
+  caller.hello("owner");
+  auto thrown = caller.call(1, "mediavault.broken", R"({"how":"throws","request_key":"b1"})");
+  REQUIRE_FALSE(thrown.outcome_.has_value());
+  CHECK(thrown.outcome_.error().code_ == wire::status::internal);
+  CHECK(thrown.outcome_.error().message_ == "the library is gone");
+  auto garbled = caller.call(2, "mediavault.broken", R"({"how":"garbles","request_key":"b2"})");
+  REQUIRE_FALSE(garbled.outcome_.has_value());
+  CHECK(garbled.outcome_.error().code_ == wire::status::internal);
+  // The connection is still good.
+  CHECK(caller.call(3, "run.list").outcome_.has_value());
+}
+
+TEST_CASE("a consumer stream sends its events, ends terminal, cancelled or shutdown with its cursor, or is refused",
+          "[transport][consumer]") {
+  auto fixture = consumer_fixture{};
+  auto served  = served_daemon{served_with(fixture.operations())};
+  auto caller  = client{served.server_->socket()};
+  caller.hello("owner");
+
+  auto refused = caller.call(1, "mediavault.ticks", "{}");
+  REQUIRE_FALSE(refused.outcome_.has_value());
+  CHECK(refused.outcome_.error().code_ == wire::status::invalid);
+
+  caller.send(wire::request{.id_ = 2, .op_ = "mediavault.ticks", .args_json_ = R"({"count":3})"});
+  for (auto tick = 1; tick <= 3; ++tick) {
+    auto message = caller.next();
+    REQUIRE(message.has_value());
+    REQUIRE(std::holds_alternative<wire::event>(*message));
+    CHECK(std::get<wire::event>(*message).id_ == 2);
+    CHECK(std::get<wire::event>(*message).data_json_ == std::format(R"({{"tick":{}}})", tick));
+  }
+  auto ended = caller.next();
+  REQUIRE(ended.has_value());
+  REQUIRE(std::holds_alternative<wire::stream_end>(*ended));
+  CHECK(std::get<wire::stream_end>(*ended).reason_ == wire::end_reason::terminal);
+  CHECK(std::get<wire::stream_end>(*ended).cursor_ == 3);
+
+  // A stream that never ends is cancelled by the client, and its id can be reused at once.
+  caller.send(wire::request{.id_ = 2, .op_ = "mediavault.ticks", .args_json_ = R"({"count":0})"});
+  CHECK_FALSE(caller.next(200ms).has_value());
+  caller.send(wire::cancel{.id_ = 2});
+  auto cancelled = caller.next();
+  REQUIRE(cancelled.has_value());
+  REQUIRE(std::holds_alternative<wire::stream_end>(*cancelled));
+  CHECK(std::get<wire::stream_end>(*cancelled).reason_ == wire::end_reason::cancelled);
+  CHECK(std::get<wire::stream_end>(*cancelled).cursor_ == 0);
+
+  // `server::stop()` ends an open stream with shutdown.
+  caller.send(wire::request{.id_ = 2, .op_ = "mediavault.ticks", .args_json_ = R"({"count":0})"});
+  CHECK_FALSE(caller.next(200ms).has_value());
+  served.server_->stop();
+  auto stopped = caller.next();
+  REQUIRE(stopped.has_value());
+  REQUIRE(std::holds_alternative<wire::stream_end>(*stopped));
+  CHECK(std::get<wire::stream_end>(*stopped).reason_ == wire::end_reason::shutdown);
+  CHECK(std::get<wire::stream_end>(*stopped).id_ == 2);
+}
