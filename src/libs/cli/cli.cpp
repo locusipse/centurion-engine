@@ -121,38 +121,48 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
   bound_options globals;
   bind_options(app, _globals, globals);
 
-  // One subcommand per path word; groups require a further subcommand.
-  std::map<std::vector<std::string>, CLI::App*> groups;
+  // One subcommand per path word. A word that is only a group requires a further subcommand; a command's own word may
+  // still be the group of longer commands (`serve` and `serve stop`), in whichever order they were added.
+  std::map<std::vector<std::string>, CLI::App*> nodes;
   std::vector<std::unique_ptr<bound_command>>   bound;
+  auto const node = [&](this auto const& self, std::span<std::string const> path) -> CLI::App* {
+    if (path.empty()) {
+      return &app;
+    }
+    auto key = std::vector<std::string>{path.begin(), path.end()};
+    if (auto const found = nodes.find(key); found != nodes.end()) {
+      return found->second;
+    }
+    auto* const parent = self(path.first(path.size() - 1));
+    auto const  spec   = std::ranges::find(_commands, key, &command::path_);
+    CLI::App*   made   = nullptr;
+    if (spec == _commands.end()) {
+      auto const described = _groups.find(key);
+      // CLI11 leaves a subcommand without a description out of help, so every group has one.
+      made = parent->add_subcommand(path.back(),
+                                    described == _groups.end() ? std::format("{} commands", path.back()) : described->second);
+      made->require_subcommand(1);
+    } else {
+      auto entry  = std::make_unique<bound_command>();
+      entry->spec = &*spec;
+      entry->app  = parent->add_subcommand(path.back(), spec->help_);
+      entry->storage.values.reserve(spec->positionals_.size() + spec->options_.size());
+      for (auto const& positional : spec->positionals_) {
+        auto& slot  = entry->storage.values.emplace_back(positional.name_, std::string{});
+        auto* added = entry->app->add_option(positional.name_, slot.second, positional.help_);
+        if (positional.required_) {
+          added->required();
+        }
+      }
+      bind_options(*entry->app, spec->options_, entry->storage);
+      made = entry->app;
+      bound.push_back(std::move(entry));
+    }
+    nodes.emplace(std::move(key), made);
+    return made;
+  };
   for (auto const& spec : _commands) {
-    CLI::App*                parent = &app;
-    std::vector<std::string> prefix;
-    for (std::size_t index = 0; index + 1 < spec.path_.size(); ++index) {
-      prefix.push_back(spec.path_[index]);
-      auto found = groups.find(prefix);
-      if (found == groups.end()) {
-        auto const described = _groups.find(prefix);
-        // CLI11 leaves a subcommand without a description out of help, so every group has one.
-        auto* group = parent->add_subcommand(
-            spec.path_[index], described == _groups.end() ? std::format("{} commands", spec.path_[index]) : described->second);
-        group->require_subcommand(1);
-        found = groups.emplace(prefix, group).first;
-      }
-      parent = found->second;
-    }
-    auto entry  = std::make_unique<bound_command>();
-    entry->spec = &spec;
-    entry->app  = parent->add_subcommand(spec.path_.back(), spec.help_);
-    entry->storage.values.reserve(spec.positionals_.size() + spec.options_.size());
-    for (auto const& positional : spec.positionals_) {
-      auto& slot  = entry->storage.values.emplace_back(positional.name_, std::string{});
-      auto* added = entry->app->add_option(positional.name_, slot.second, positional.help_);
-      if (positional.required_) {
-        added->required();
-      }
-    }
-    bind_options(*entry->app, spec.options_, entry->storage);
-    bound.push_back(std::move(entry));
+    node(spec.path_);
   }
 
   try {
@@ -168,11 +178,16 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
     return exit_usage;
   }
 
+  // The deepest command parsed: `serve stop` parses `serve` too.
+  auto const* selected = static_cast<bound_command const*>(nullptr);
   for (auto const& entry : bound) {
-    if (!entry->app->parsed()) {
-      continue;
+    if (entry->app->parsed() && (selected == nullptr || entry->spec->path_.size() > selected->spec->path_.size())) {
+      selected = entry.get();
     }
-    arguments parsed;
+  }
+  if (selected != nullptr) {
+    auto const* entry = selected;
+    arguments   parsed;
     collect_options(app, _globals, globals, parsed);
     for (auto const& positional : entry->spec->positionals_) {
       auto const found = std::ranges::find(entry->storage.values, positional.name_, &std::pair<std::string, std::string>::first);

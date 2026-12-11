@@ -99,8 +99,8 @@ auto script_run(cli::arguments const& args, context& invocation) -> exit_code {
   if (auto refused = refuse_local(invocation, args.flag("local"))) {
     return *refused;
   }
-  if (!args.flag("local") && daemon_pid(invocation)) {
-    // Client mode (ADR-0014): the daemon starts the run, and evaluates it.
+  if (through_daemon(invocation, args.flag("local"))) {
+    // Client mode (ADR-0014, ADR-0026): the daemon starts the run, and evaluates it.
     auto input = json::document::parse(args.value("input").value_or("{}"));
     if (!input) {
       invocation.err_ << "error: --input is not JSON\n";
@@ -132,8 +132,10 @@ auto script_run(cli::arguments const& args, context& invocation) -> exit_code {
     }
     request.key("input").value(input->root()).key("request_key").value(crypto::random_hex_token());
     request.end_object();
-    return start_through_daemon(invocation, "run.start_script", request.finish().value_or("{}"), args.flag("wait"),
-                                wait_timeout(args));
+    if (auto through = start_through_daemon(invocation, "run.start_script", request.finish().value_or("{}"), args.flag("wait"),
+                                            wait_timeout(args))) {
+      return *through;
+    }
   }
   auto host = open_runtime(invocation);
   if (!host) {
@@ -159,7 +161,7 @@ auto script_run(cli::arguments const& args, context& invocation) -> exit_code {
 
 } // namespace
 
-auto add_script_commands(cli::application& application, runtime::runtime_options const& base)
+auto add_script_commands(cli::application& application, runtime::runtime_options const& base, global_defaults const& defaults)
     -> std::expected<void, std::string> {
   application.describe({"script"}, "check or run a Lua script directly");
   auto const file  = cli::positional_spec{.name_ = "file", .help_ = "Lua script"};
@@ -174,7 +176,7 @@ auto add_script_commands(cli::application& application, runtime::runtime_options
        .help_        = "evaluate a script once against an empty history, storing nothing",
        .positionals_ = {file},
        .options_     = {input, version, modules},
-       .handler_     = bind(base, script_check)},
+       .handler_     = bind(base, defaults, script_check)},
       {.path_        = {"script", "run"},
        .help_        = "install a script as a generated definition and start a run of it",
        .positionals_ = {file},
@@ -191,7 +193,7 @@ auto add_script_commands(cli::application& application, runtime::runtime_options
                         {.name_ = "local",
                          .help_ = "start and evaluate in this process; refused while a daemon serves the database",
                          .flag_ = true}},
-       .handler_     = bind(base, script_run)},
+       .handler_     = bind(base, defaults, script_run)},
   };
   for (auto& added : commands) {
     if (auto registered = application.add(std::move(added)); !registered) {

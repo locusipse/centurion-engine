@@ -63,13 +63,14 @@ auto db_status(cli::arguments const&, context& invocation) -> exit_code {
 
 } // namespace
 
-auto add_db_commands(cli::application& application, runtime::runtime_options const& base) -> std::expected<void, std::string> {
+auto add_db_commands(cli::application& application, runtime::runtime_options const& base, global_defaults const& defaults)
+    -> std::expected<void, std::string> {
   application.describe({"db"}, "create and inspect the engine schema");
   std::vector<cli::command> commands{
-      {.path_ = {"db", "migrate"}, .help_ = "apply pending engine migrations", .handler_ = bind(base, db_migrate)},
+      {.path_ = {"db", "migrate"}, .help_ = "apply pending engine migrations", .handler_ = bind(base, defaults, db_migrate)},
       {.path_    = {"db", "status"},
        .help_    = "list engine migrations and whether each is applied",
-       .handler_ = bind(base, db_status)},
+       .handler_ = bind(base, defaults, db_status)},
   };
   for (auto& added : commands) {
     if (auto registered = application.add(std::move(added)); !registered) {

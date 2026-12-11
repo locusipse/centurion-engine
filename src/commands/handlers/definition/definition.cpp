@@ -55,7 +55,7 @@ auto definition_modules(cli::arguments const& args, context& invocation) -> exit
 
 } // namespace
 
-auto add_definition_commands(cli::application& application, runtime::runtime_options const& base)
+auto add_definition_commands(cli::application& application, runtime::runtime_options const& base, global_defaults const& defaults)
     -> std::expected<void, std::string> {
   application.describe({"definition"}, "inspect installed workflow definitions");
   std::vector<cli::command> commands{
@@ -63,7 +63,7 @@ auto add_definition_commands(cli::application& application, runtime::runtime_opt
        .help_        = "list the Lua modules a definition froze (lua-5.5-v10 and later), or print one's source",
        .positionals_ = {{.name_ = "definition", .help_ = "definition id"}},
        .options_     = {{.name_ = "source", .help_ = "print this module's stored source"}},
-       .handler_     = bind(base, definition_modules)},
+       .handler_     = bind(base, defaults, definition_modules)},
   };
   for (auto& added : commands) {
     if (auto registered = application.add(std::move(added)); !registered) {
