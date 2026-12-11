@@ -1,6 +1,6 @@
 /// @file
 /// @brief Engine telemetry (ADR-0104): spans, metric points and log records, a replaceable exporter, a batching
-/// pipeline, and the first-party OTLP/HTTP JSON exporter.
+/// pipeline, the first-party OTLP/HTTP JSON exporter, and the bridge from `centurion.engine.log`.
 ///
 /// Off by default. Engine code calls `emit` unconditionally (after checking `installed` when building the item would
 /// cost anything); with no pipeline installed `emit` returns at once. A host turns telemetry on by installing a
@@ -11,6 +11,7 @@ export module centurion.engine.telemetry;
 
 import std;
 import centurion.engine.error;
+import centurion.engine.log;
 
 namespace centurion::engine::telemetry {
 
@@ -237,6 +238,26 @@ export [[nodiscard]] auto trace_id_of(std::string_view identity) -> trace_id;
 /// @param sequence The closing record's sequence; 0 names the identity's own span, such as a run's.
 /// @return The span id.
 export [[nodiscard]] auto span_id_of(std::string_view identity, std::uint64_t sequence) -> span_id;
+
+/// Returns the trace context of a run's own span: the root run's trace and the span `span_id_of(run, 0)`. A log record
+/// about a run carries it, so a run's span leads to what was logged about it.
+/// @param root_run_id The run's root run; the run itself when it is a root.
+/// @param run_id The run.
+/// @return The context.
+export [[nodiscard]] auto run_trace(std::string_view root_run_id, std::string_view run_id) -> log::trace_context;
+
+/// Returns the log record a `centurion.engine.log` record becomes: its level as the severity, its message as the body,
+/// its component as the attribute `component` followed by its fields, and its trace and span ids.
+/// @param entry The record.
+/// @return The OTLP log record.
+export [[nodiscard]] auto to_log_record(log::record const& entry) -> log_record;
+
+/// Makes the sink that bridges `centurion.engine.log` records to OTLP logs (ADR-0104, "Structured log records"): each
+/// record goes to @p beside and, when a pipeline is installed, to it through `emit`. A host installs it with
+/// `log::set_sink(telemetry::log_sink())` when it installs a pipeline, beside the stderr sink, not instead of it.
+/// @param beside The sink that keeps receiving every record; the stderr sink by default, none when empty.
+/// @return The sink.
+export [[nodiscard]] auto log_sink(log::sink beside = log::stderr_sink()) -> log::sink;
 
 /// Where an OTLP/HTTP exporter posts: `http://host[:port][/base]`.
 export struct endpoint {

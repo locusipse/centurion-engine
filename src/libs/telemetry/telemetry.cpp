@@ -8,6 +8,7 @@ module centurion.engine.telemetry;
 
 import std;
 import centurion.engine.crypto;
+import centurion.engine.log;
 
 namespace centurion::engine::telemetry {
 
@@ -375,6 +376,78 @@ auto span_id_of(std::string_view identity, std::uint64_t sequence) -> span_id {
   auto id = span_id{};
   static_cast<void>(from_hex(crypto::sha256_hex(std::format("{}\n{}", identity, sequence)), id));
   return id;
+}
+
+auto run_trace(std::string_view root_run_id, std::string_view run_id) -> log::trace_context {
+  return log::trace_context{.trace_id_ = trace_id_of(root_run_id), .span_id_ = span_id_of(run_id, 0)};
+}
+
+namespace {
+
+auto severity_of(log::level level) -> severity {
+  switch (level) {
+  case log::level::trace:
+    return severity::trace;
+  case log::level::debug:
+    return severity::debug;
+  case log::level::info:
+    return severity::info;
+  case log::level::warn:
+    return severity::warn;
+  case log::level::error:
+    return severity::error;
+  case log::level::critical:
+  case log::level::off:
+    return severity::critical;
+  }
+  return severity::critical;
+}
+
+auto attribute_of(log::field const& item) -> attribute {
+  return attribute{.key_   = std::string{item.key_},
+                   .value_ = std::visit(
+                       [](auto const& held) -> attribute_value {
+                         if constexpr (std::same_as<std::decay_t<decltype(held)>, std::string_view>) {
+                           return std::string{held};
+                         } else {
+                           return held;
+                         }
+                       },
+                       item.value_)};
+}
+
+} // namespace
+
+auto to_log_record(log::record const& entry) -> log_record {
+  auto item = log_record{.time_       = entry.time_,
+                         .severity_   = severity_of(entry.level_),
+                         .body_       = std::string{entry.message_},
+                         .attributes_ = {},
+                         .trace_id_   = std::nullopt,
+                         .span_id_    = std::nullopt};
+  item.attributes_.reserve(entry.fields_.size() + 1);
+  if (!entry.component_.empty()) {
+    item.attributes_.push_back(attribute{.key_ = "component", .value_ = std::string{entry.component_}});
+  }
+  for (auto const& field : entry.fields_) {
+    item.attributes_.push_back(attribute_of(field));
+  }
+  if (entry.trace_) {
+    item.trace_id_ = entry.trace_->trace_id_;
+    item.span_id_  = entry.trace_->span_id_;
+  }
+  return item;
+}
+
+auto log_sink(log::sink beside) -> log::sink {
+  return [beside = std::move(beside)](log::record const& entry) {
+    if (beside) {
+      beside(entry);
+    }
+    if (installed()) {
+      emit(to_log_record(entry));
+    }
+  };
 }
 
 auto settings_from(environment const& lookup, std::string_view default_service_name)

@@ -469,10 +469,13 @@ environment asks for it (ADR-0104, proposed in change P-82; the module is in
 
 A refused endpoint (`https`, a host that is not loopback, or a malformed URL)
 prints one `telemetry:` line on stderr and the command runs without
-telemetry. A consumer's binary installs the exporter the same way, with its
-own service name:
+telemetry. With telemetry on, the engine's log records go to OTLP logs as
+well as to stderr. A consumer's binary installs the exporter the same way,
+with its own service name:
 `telemetry::install_from(telemetry::process_environment(), "<service>")`,
-then shuts the returned pipeline down before it exits.
+then `log::set_sink(telemetry::log_sink())` to bridge its log records, and
+restores the default sink and shuts the returned pipeline down before it
+exits.
 
 ## Exit codes
 

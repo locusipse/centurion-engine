@@ -10,6 +10,7 @@
 
 import std;
 import centurion.engine.json;
+import centurion.engine.log;
 import centurion.engine.telemetry;
 
 namespace telemetry = centurion::engine::telemetry;
@@ -290,7 +291,7 @@ TEST_CASE("the exporter posts the three signals as OTLP JSON to a loopback colle
   auto const logs = json::document::parse(logs_request->body_);
   REQUIRE(logs);
   CHECK(int_at(*logs, "/resourceLogs/0/scopeLogs/0/logRecords/0/severityNumber") == 13);
-  CHECK(text_at(*logs, "/resourceLogs/0/scopeLogs/0/logRecords/0/severityText") == "WARN");
+  CHECK(text_at(*logs, "/resourceLogs/0/scopeLogs/0/logRecords/0/severityText") == "warn");
   CHECK(text_at(*logs, "/resourceLogs/0/scopeLogs/0/logRecords/0/body/stringValue") == "lease expired");
   CHECK(text_at(*logs, "/resourceLogs/0/scopeLogs/0/logRecords/0/traceId") == trace_hex);
   CHECK(text_at(*logs, "/resourceLogs/0/scopeLogs/0/logRecords/0/spanId") == "a0a1a2a3a4a5a6a7");
@@ -375,4 +376,40 @@ TEST_CASE("without an endpoint nothing reaches the collector", "[telemetry][otlp
   telemetry::emit(telemetry::log_record{.body_ = "nothing"});
   std::this_thread::sleep_for(std::chrono::milliseconds{200});
   CHECK(collector.connections() == 0);
+}
+
+TEST_CASE("a structured log record reaches the collector through the log sink, with its fields and its span",
+          "[telemetry][otlp]") {
+  namespace logging = centurion::engine::log;
+  fake_collector collector;
+  telemetry::install({});
+  auto const active = telemetry::install_from(lookup_of({{"OTEL_EXPORTER_OTLP_ENDPOINT", collector.url()}}), "centurion-workflow",
+                                              [](std::string_view /*message*/) {});
+  REQUIRE(active != nullptr);
+  logging::set_sink(telemetry::log_sink({}));
+  logging::logger{"engine.workflow"}
+      .in(telemetry::run_trace("01980000-0000-7000-8000-0000000000ab", "r-1"))
+      .warn("evaluation lease not renewed", {{"run_id", "r-1"}, {"sequence", 4}});
+  logging::set_sink({});
+  REQUIRE(active->flush(std::chrono::seconds{10}));
+  telemetry::install({});
+  active->shutdown();
+
+  auto const  requests     = collector.wait_for(1);
+  auto const* logs_request = find_path(requests, "/v1/logs");
+  REQUIRE(logs_request != nullptr);
+  auto const logs = json::document::parse(logs_request->body_);
+  REQUIRE(logs);
+  auto const record = std::string{"/resourceLogs/0/scopeLogs/0/logRecords/0"};
+  CHECK(int_at(*logs, record + "/severityNumber") == 13);
+  CHECK(text_at(*logs, record + "/severityText") == "warn");
+  CHECK(text_at(*logs, record + "/body/stringValue") == "evaluation lease not renewed");
+  CHECK(text_at(*logs, record + "/attributes/0/key") == "component");
+  CHECK(text_at(*logs, record + "/attributes/0/value/stringValue") == "engine.workflow");
+  CHECK(text_at(*logs, record + "/attributes/1/key") == "run_id");
+  CHECK(text_at(*logs, record + "/attributes/1/value/stringValue") == "r-1");
+  CHECK(text_at(*logs, record + "/attributes/2/key") == "sequence");
+  CHECK(text_at(*logs, record + "/attributes/2/value/intValue") == "4");
+  CHECK(text_at(*logs, record + "/traceId") == "019800000000700080000000000000ab");
+  CHECK(is_hex(text_at(*logs, record + "/spanId"), 16));
 }
