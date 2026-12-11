@@ -1158,15 +1158,16 @@ auto runtime::signal(signal_send const& request) -> std::expected<store::signal_
   auto const digest = crypto::sha256_hex(std::format("signal\n{}\n{}\n{}\n{}", request.run_id_, request.lineage_ref_.value_or(""),
                                                      request.name_, request.payload_json_));
   auto       sent   = workflows().send_signal(store::signal_request{
-      .lineage_ref_    = request.lineage_ref_,
-      .run_id_         = request.run_id_,
-      .name_           = request.name_,
-      .payload_json_   = request.payload_json_,
-      .signal_id_      = new_identifier(),
-      .event_id_       = new_identifier(),
-      .correlation_id_ = request.run_id_,
-      .sent_at_        = utc_now(),
-      .request_        = store::request_identity{.scope_ = request.principal_, .key_ = key, .operation_digest_ = digest},
+      .lineage_ref_           = request.lineage_ref_,
+      .run_id_                = request.run_id_,
+      .name_                  = request.name_,
+      .payload_json_          = request.payload_json_,
+      .signal_id_             = new_identifier(),
+      .event_id_              = new_identifier(),
+      .correlation_id_        = request.run_id_,
+      .sent_at_               = utc_now(),
+      .request_               = store::request_identity{.scope_ = request.principal_, .key_ = key, .operation_digest_ = digest},
+      .expected_run_sequence_ = request.expected_sequence_,
   });
   if (!sent) {
     auto const& failure = sent.error();

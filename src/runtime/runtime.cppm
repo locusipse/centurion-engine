@@ -174,6 +174,9 @@ export struct signal_send {
   std::string                principal_;          ///< Who sends it; must own the run.
   std::optional<std::string> lineage_ref_{};      ///< The lineage the principal acts through, or none (ADR-0003).
   std::string                request_key_{};      ///< Idempotency key, or empty for a new one.
+  /// Send only if the run's last event sequence is still this (ADR-0097); a run that moved is `conflict`. The fence
+  /// is not part of the request's digest, as for an interaction answer.
+  std::optional<std::uint64_t> expected_sequence_{};
 };
 
 /// What a runtime's workers serve, as `pending_activities` and claims see it (ADR-0010).
@@ -277,7 +280,8 @@ public:
   /// Sends a signal to a run's inbox (ADR-0022): queued, or delivered at once to a run waiting on its name.
   /// @param request The signal and who sends it.
   /// @return What the send did; `not_found` for a run the principal doesn't own, `invalid` for a bad name or
-  ///         payload, `refused` for an ended run or a full inbox, `conflict` for a key reused for another signal.
+  ///         payload, `refused` for an ended run or a full inbox, `conflict` for a key reused for another signal or a
+  ///         run that moved past `expected_sequence_`.
   auto signal(signal_send const& request) -> std::expected<store::signal_send_result, error>;
 
   /// Returns the database.

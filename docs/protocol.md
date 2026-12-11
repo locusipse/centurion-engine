@@ -52,7 +52,7 @@ The first client frame must be `hello`:
 The daemon answers with the highest version both speak:
 
 ```json
-{"type":"welcome","protocol":1,"engine":"0.1.0","principal":"app","ops":["bundle.list","run.start_bundle","run.start_script","run.get","run.list","run.follow","run.pause","run.resume","run.cancel","interaction.list","interaction.answer","activity.pending"],"limits":{"max_frame_bytes":8388608,"max_in_flight":64}}
+{"type":"welcome","protocol":1,"engine":"0.1.0","principal":"app","ops":["bundle.list","bundle.get","run.start_bundle","run.start_script","run.get","run.list","run.follow","run.pause","run.resume","run.cancel","run.signal","interaction.list","interaction.answer","activity.pending","run.effects"],"limits":{"max_frame_bytes":8388608,"max_in_flight":64}}
 ```
 
 Or, when no version is shared, it sends this and closes:
@@ -306,6 +306,40 @@ that has moved past `expected_sequence` is `conflict`, with
 `{"sequence": <current>}` in `details`. Without `expected_sequence`, the
 control applies to the run as the daemon reads it just before.
 
+### `run.signal`
+
+Sends a signal to a run's inbox
+([ADR-0022](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0022-signals.md),
+[ADR-0097](https://github.com/locusipse/products/blob/main/centurion/adrs/0097-run-signal-on-the-daemon.md)).
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `run_id` | yes | the run |
+| `name` | yes | 1 to 128 bytes of letters, digits, `.`, `:`, `_` and `-` |
+| `payload` | no, default `{}` | a JSON value, at most 64 KiB once encoded |
+| `request_key` | yes | |
+| `expected_sequence` | no | send only if the run's `last_event_sequence` is still this |
+
+Result: `{"signal_id", "ordinal", "outcome", "replayed"}`. `outcome` is
+`delivered` when a run waiting on the name took the signal at once, and
+`queued` when it waits in the inbox. `ordinal` is its place in the run's
+inbox.
+
+The send is the one `centurion-workflow run signal` and `runtime::signal`
+make, with the same request digest: a send retried over the socket replays
+one first made in-process under the same principal and key, and the other
+way round. `expected_sequence` is not part of the digest.
+
+Refusals:
+
+- a run the principal doesn't own, or that doesn't exist: `not_found`;
+- the key reused for another signal: `conflict`;
+- a run that has ended: `conflict`, with `{"reason": "ended"}` in `details`;
+- a run that has moved past `expected_sequence`: `conflict`, with
+  `{"sequence": <current>}` in `details`;
+- an inbox that holds 1,000 unconsumed signals: `resource_exhausted`;
+- a bad name or payload: `invalid`.
+
 ### `interaction.answer`
 
 | Arg | Required | Meaning |
@@ -313,11 +347,14 @@ control applies to the run as the daemon reads it just before.
 | `interaction_id` | yes | the interaction |
 | `answer` | yes | the answer, a JSON value: `"approve"` or `"reject"` for an approval, one of the options for a choice, a string for a question |
 | `request_key` | yes | |
+| `expected_sequence` | no | answer only if the run's `last_event_sequence` is still this |
 
 Result: `{"id", "run_id", "outcome", "replayed", "released"}`. `outcome` is
 `answered`, or `achieved` when the same answer was already given. `released`
 is true when the answer made the run runnable. An interaction of a run the
-principal doesn't own is refused.
+principal doesn't own is refused. An answer whose run has moved past
+`expected_sequence` is `conflict`, with `{"sequence": <current>}` in
+`details`.
 
 ### Remote workers
 
