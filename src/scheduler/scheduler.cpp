@@ -10,6 +10,8 @@ namespace centurion::engine::scheduler {
 
 namespace {
 
+constexpr log::logger scheduler_log{"engine.scheduler"};
+
 // Interaction expiry and recovery work through bounded prefixes; the store caps them at 100.
 constexpr std::size_t interaction_batch = 100;
 
@@ -70,7 +72,7 @@ auto advance_children(parts const& p, pass_report& report) -> std::expected<void
     return std::unexpected(std::string(doomed.error().message()));
   for (auto const& child : *doomed) {
     if (!child.principal_) {
-      log::warn("owned child run {} has no owner to cancel it as; it is left to end on its own", child.run_id_);
+      scheduler_log.warn("owned child run not cancelled: it has no owner to cancel it as", {{"run_id", child.run_id_}});
       continue;
     }
     auto cancelled = p.controls_->control(store::run_control_request{

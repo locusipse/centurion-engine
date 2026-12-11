@@ -104,17 +104,17 @@ auto severity_number(severity level) -> int {
 auto severity_text(severity level) -> std::string_view {
   switch (level) {
   case severity::trace:
-    return "TRACE";
+    return "trace";
   case severity::debug:
-    return "DEBUG";
+    return "debug";
   case severity::info:
-    return "INFO";
+    return "info";
   case severity::warn:
-    return "WARN";
+    return "warn";
   case severity::error:
-    return "ERROR";
+    return "error";
   case severity::critical:
-    return "FATAL";
+    return "critical";
   }
   return "";
 }

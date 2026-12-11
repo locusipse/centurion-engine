@@ -14,10 +14,18 @@ import centurion.engine.json;
 import centurion.engine.log;
 import centurion.engine.notify;
 import centurion.engine.store;
+import centurion.engine.telemetry;
 import std;
 
 namespace centurion::engine::workflow {
 namespace {
+
+constexpr centurion::engine::log::logger workflow_log{"engine.workflow"};
+
+// The workflow worker's logger for records about @p run: they carry the run's span (ADR-0104).
+auto run_log(const store::workflow_run& run) -> centurion::engine::log::logger {
+  return workflow_log.in(telemetry::run_trace(run.root_run_id_, run.id_));
+}
 
 auto store_failure(std::string_view context, const store::error& failure) -> std::runtime_error {
   return std::runtime_error(std::format("{}: {}", context, failure.message()));
@@ -522,11 +530,12 @@ auto return_interrupted_run(store::workflow_repository& repository, const store:
   };
   const auto refused = [&](std::string_view step, const store::error& failure) {
     if (failure.code() == store::error_code::conflict || failure.code() == store::error_code::invalid_state) {
-      centurion::engine::log::info("left run {} as it is ({}): it moved since it was read ({})", claimed.id_, reason,
-                                   failure.message());
+      run_log(claimed).info("run left as it is: it moved since it was read",
+                            {{"run_id", claimed.id_}, {"step", step}, {"reason", reason}, {"error", failure.message()}});
       return;
     }
-    centurion::engine::log::warn("could not {} run {} ({}): {}", step, claimed.id_, reason, failure.message());
+    run_log(claimed).warn("run not handed back",
+                          {{"run_id", claimed.id_}, {"step", step}, {"reason", reason}, {"error", failure.message()}});
   };
   auto suspended = transition(
       claimed, store::run_status::suspended, "workflow.suspended",
@@ -792,7 +801,7 @@ auto workflow_worker::admit_one(const store::workflow_run& snapshot) -> std::exp
     }
     return std::unexpected(error(error_code::store, std::string(result.error().message())));
   }
-  centurion::engine::log::info("admitted pending run {} (sequence {})", snapshot.id_, result->last_event_sequence_);
+  run_log(snapshot).info("pending run admitted", {{"run_id", snapshot.id_}, {"sequence", result->last_event_sequence_}});
   return true;
 }
 
@@ -842,8 +851,12 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
     });
     result = validate_result(std::move(result));
   } catch (const std::exception&) {
+    // The run fails with `internal_error` in its history; the exception's text is not logged, as it may carry the
+    // workflow's data.
+    run_log(state->run_).error("workflow evaluation threw", {{"run_id", state->run_.id_}, {"exception", "standard"}});
     result = internal_failure();
   } catch (...) {
+    run_log(state->run_).error("workflow evaluation threw", {{"run_id", state->run_.id_}, {"exception", "non_standard"}});
     result = internal_failure();
   }
   if (cancellation.stop_requested() || state->control_stop_.stop_requested()) {
@@ -867,7 +880,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
     const auto  recovered  = run.status_ != store::run_status::running || run.resume_count_ != state->run_.resume_count_ ||
                              run.suspended_at_ != state->run_.suspended_at_;
     if (recovered && !controlled)
-      centurion::engine::log::warn("dropped the evaluation of run {}: it was taken back while evaluated here", run.id_);
+      run_log(run).warn("evaluation dropped: the run was taken back while evaluated here", {{"run_id", run.id_}});
     return controlled || recovered;
   };
 
@@ -920,8 +933,8 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
       throw store_failure("commit workflow liveness decisions", appended.error());
     }
     state->run_ = std::move(*appended);
-    centurion::engine::log::debug("Journaled {} liveness hold decision(s) for run {}", result.liveness_decisions_.size(),
-                                  state->run_.id_);
+    run_log(state->run_)
+        .debug("liveness decisions journaled", {{"run_id", state->run_.id_}, {"decisions", result.liveness_decisions_.size()}});
   }
 
   if (result.status_ == evaluation_status::schedule_activity) {
@@ -1218,8 +1231,9 @@ auto workflow_worker::renew_evaluation_leases() -> std::expected<std::size_t, er
       ++renewed;
     } else {
       // Expired or taken back: the evaluation's commit will find the run lost and drop its result. Stop renewing it.
-      centurion::engine::log::warn("could not renew the evaluation lease of run {}: it expired or was taken back",
-                                   execution->run_.id_);
+      run_log(execution->run_)
+          .warn("evaluation lease not renewed: it expired or was taken back",
+                {{"run_id", execution->run_.id_}, {"worker_id", _options.worker_id_}});
       execution->lease_expires_at_ = store::timestamp::max();
     }
   }
@@ -1240,8 +1254,8 @@ auto workflow_worker::recover_expired_evaluations() -> std::expected<std::size_t
       }
     }
     if (return_interrupted_run(*_repository, run, _identifiers, _clock, "evaluation_lease_expired")) {
-      centurion::engine::log::info("handed back run {}: its evaluation lease held by {} expired", run.id_,
-                                   run.evaluation_owner_.value_or("no worker"));
+      run_log(run).info("run handed back: its evaluation lease expired",
+                        {{"run_id", run.id_}, {"worker_id", run.evaluation_owner_.value_or(std::string{})}});
       ++handed_back;
     }
   }

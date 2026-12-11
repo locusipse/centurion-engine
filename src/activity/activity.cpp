@@ -19,6 +19,8 @@ import std;
 namespace centurion::engine::activity {
 namespace {
 
+constexpr log::logger activity_log{"engine.activity"};
+
 auto store_failure(std::string_view context, const store::error& failure) -> std::runtime_error {
   return std::runtime_error(std::format("{}: {}", context, failure.message()));
 }
@@ -173,11 +175,11 @@ auto document_late_outcome(store::activity_repository& repository, const store::
   // result in an envelope here would make the durable result depend on whether the host was drained
   // or allowed to finish, which is a replay-determinism break. The non-terminal branch proves
   // nothing about the effect and is diagnostic, so it keeps its self-describing shape.
-  const auto content = succeeded ? *result.result_json_
-                                 : std::format(R"json({{"schema_version":1,"outcome":"interrupted","error_class":"{}"}})json",
-                                               result.error_class_.empty() ? std::string_view("cancelled")
-                                                                           : std::string_view(result.error_class_));
-  static_cast<void>(repository.publish_effect_record(store::publish_effect_record_request{
+  const auto content   = succeeded ? *result.result_json_
+                                   : std::format(R"json({{"schema_version":1,"outcome":"interrupted","error_class":"{}"}})json",
+                                                 result.error_class_.empty() ? std::string_view("cancelled")
+                                                                             : std::string_view(result.error_class_));
+  auto       published = repository.publish_effect_record(store::publish_effect_record_request{
       .id_                               = std::move(record_id),
       .activity_id_                      = claim.activity_.id_,
       .attempt_id_                       = claim.attempt_.id_,
@@ -191,7 +193,15 @@ auto document_late_outcome(store::activity_repository& repository, const store::
       .process_identity_                 = std::nullopt,
       .staged_object_key_                = std::nullopt,
       .published_at_                     = observed_at,
-  }));
+  });
+  if (!published) {
+    // Recovery then decides by the effect class alone, as for an attempt that left no evidence.
+    activity_log.warn("late outcome evidence not recorded", {{"run_id", claim.activity_.run_id_},
+                                                             {"activity_id", claim.activity_.id_},
+                                                             {"attempt_id", claim.attempt_.id_},
+                                                             {"succeeded", succeeded},
+                                                             {"error", published.error().message()}});
+  }
 }
 
 auto expected_control_fence(store::activity_repository& repository, const store::activity_claim& claim,
@@ -531,8 +541,11 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
             .lease_expires_at_ = _clock(),
         });
         !released) {
-      log::warn("could not release the lease of abandoned activity {}: {}", state->claim_.activity_.id_,
-                released.error().message());
+      activity_log.warn("activity lease not released", {{"run_id", state->claim_.activity_.run_id_},
+                                                        {"activity_id", state->claim_.activity_.id_},
+                                                        {"attempt_id", state->claim_.attempt_.id_},
+                                                        {"reason", "abandoned"},
+                                                        {"error", released.error().message()}});
     }
     co_return;
   }
@@ -556,8 +569,11 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
               .lease_expires_at_ = _clock(),
           });
           !released) {
-        log::warn("could not release the lease of interrupted activity {}: {}", state->claim_.activity_.id_,
-                  released.error().message());
+        activity_log.warn("activity lease not released", {{"run_id", state->claim_.activity_.run_id_},
+                                                          {"activity_id", state->claim_.activity_.id_},
+                                                          {"attempt_id", state->claim_.attempt_.id_},
+                                                          {"reason", "interrupted"},
+                                                          {"error", released.error().message()}});
       }
     }
     co_return;

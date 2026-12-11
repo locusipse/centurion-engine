@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 import std;
+import centurion.engine.log;
 import centurion.engine.telemetry;
 
 namespace telemetry = centurion::engine::telemetry;
@@ -361,4 +362,105 @@ TEST_CASE("identities: a UUID is its own trace id, and a step's span id derives 
   CHECK(step != telemetry::span_id_of("run", 4));
   CHECK(step != telemetry::span_id_of("other", 3));
   CHECK(telemetry::span_id_of("run", 0) != step);
+}
+
+namespace {
+
+// Installs the log bridge, with nothing beside it, at the trace level for one test, and restores the defaults.
+class bridged_logs {
+public:
+  bridged_logs() {
+    centurion::engine::log::set_level(centurion::engine::log::level::trace);
+    centurion::engine::log::set_sink(telemetry::log_sink({}));
+  }
+  bridged_logs(bridged_logs const&)                    = delete;
+  auto operator=(bridged_logs const&) -> bridged_logs& = delete;
+  ~bridged_logs() {
+    centurion::engine::log::set_sink({});
+    centurion::engine::log::set_level(centurion::engine::log::level::info);
+  }
+};
+
+auto text_of(telemetry::attribute const& item) -> std::string {
+  return std::get<std::string>(item.value_);
+}
+
+} // namespace
+
+TEST_CASE("a run's trace context is its root's trace and its own span", "[telemetry]") {
+  auto const context = telemetry::run_trace("01980000-0000-7000-8000-0000000000ab", "child-run");
+  CHECK(context.trace_id_ == telemetry::trace_id_of("01980000-0000-7000-8000-0000000000ab"));
+  CHECK(context.span_id_ == telemetry::span_id_of("child-run", 0));
+}
+
+TEST_CASE("a log record becomes an OTLP log record: severity, body, component and fields, trace and span", "[telemetry]") {
+  namespace logging = centurion::engine::log;
+  std::array const fields{logging::field{"run_id", "r-1"}, logging::field{"sequence", 7}, logging::field{"held", true}};
+  auto const       context = telemetry::run_trace("root", "r-1");
+  auto const       now     = std::chrono::system_clock::now();
+  auto const       item    = telemetry::to_log_record(logging::record{.level_     = logging::level::warn,
+                                                                      .message_   = "lease not renewed",
+                                                                      .time_      = now,
+                                                                      .component_ = "engine.workflow",
+                                                                      .fields_    = fields,
+                                                                      .trace_     = context});
+  CHECK(item.time_ == now);
+  CHECK(item.severity_ == telemetry::severity::warn);
+  CHECK(item.body_ == "lease not renewed");
+  REQUIRE(item.attributes_.size() == 4);
+  CHECK(item.attributes_[0].key_ == "component");
+  CHECK(text_of(item.attributes_[0]) == "engine.workflow");
+  CHECK(item.attributes_[1].key_ == "run_id");
+  CHECK(text_of(item.attributes_[1]) == "r-1");
+  CHECK(std::get<std::int64_t>(item.attributes_[2].value_) == 7);
+  CHECK(std::get<bool>(item.attributes_[3].value_));
+  CHECK(item.trace_id_ == context.trace_id_);
+  CHECK(item.span_id_ == context.span_id_);
+
+  auto const bare = telemetry::to_log_record(logging::record{.level_     = logging::level::critical,
+                                                             .message_   = "formatted 1",
+                                                             .time_      = now,
+                                                             .component_ = {},
+                                                             .fields_    = {},
+                                                             .trace_     = std::nullopt});
+  CHECK(bare.severity_ == telemetry::severity::critical);
+  CHECK(bare.attributes_.empty());
+  CHECK_FALSE(bare.trace_id_.has_value());
+  CHECK_FALSE(bare.span_id_.has_value());
+}
+
+TEST_CASE("the log sink sends records to the installed pipeline and to the sink beside it", "[telemetry]") {
+  namespace logging                 = centurion::engine::log;
+  auto                     recorded = std::make_shared<recording_exporter::log>();
+  auto                     active   = std::make_shared<telemetry::pipeline>(std::make_unique<recording_exporter>(recorded));
+  std::vector<std::string> beside;
+  logging::set_level(logging::level::trace);
+  logging::set_sink(telemetry::log_sink([&](logging::record const& entry) { beside.emplace_back(entry.message_); }));
+
+  logging::logger{"engine.test"}.info("before install");
+  telemetry::install(active);
+  {
+    logging::scoped_trace const inside{telemetry::run_trace("root", "r-1")};
+    logging::logger{"engine.test"}.info("inside a span", {{"run_id", "r-1"}});
+  }
+  telemetry::install({});
+  REQUIRE(active->flush(std::chrono::seconds{5}));
+  logging::set_sink({});
+  logging::set_level(logging::level::info);
+
+  CHECK(beside == std::vector<std::string>{"before install", "inside a span"});
+  std::scoped_lock const lock{recorded->mutex_};
+  REQUIRE(recorded->logs_.size() == 1);
+  REQUIRE(recorded->logs_.front().size() == 1);
+  auto const& item = recorded->logs_.front().front();
+  CHECK(item.body_ == "inside a span");
+  CHECK(item.trace_id_ == telemetry::trace_id_of("root"));
+  CHECK(item.span_id_ == telemetry::span_id_of("r-1", 0));
+}
+
+TEST_CASE("with nothing installed, the log sink sends nothing", "[telemetry]") {
+  telemetry::install({});
+  bridged_logs const bridge;
+  centurion::engine::log::logger{"engine.test"}.warn("no pipeline");
+  CHECK_FALSE(telemetry::installed());
 }

@@ -33,6 +33,8 @@ import std;
 namespace centurion::engine::extension {
 namespace {
 
+constexpr log::logger extension_log{"engine.extension"};
+
 auto refused(std::string error_class, std::string message) -> activity::execution_result {
   return activity::execution_result{
       .status_        = activity::execution_status::failed,
@@ -492,8 +494,12 @@ auto registry::adapt(std::string qualified_name) const -> std::expected<activity
     if (observed >= descriptor.max_concurrent_attempts_) {
       // The claim already waits for a free slot (ADR-0017), so for one worker this can't happen: the stored count it
       // checks is never lower than this one. Two workers sharing a registry could get here; the attempt is refused.
-      centurion::engine::log::warn("extension {} refused an attempt over its limit of {} after the claim", qualified_name,
-                                   descriptor.max_concurrent_attempts_);
+      extension_log.warn("attempt refused over the extension's limit after the claim",
+                         {{"run_id", context.claim_.activity_.run_id_},
+                          {"activity_id", context.claim_.activity_.id_},
+                          {"attempt_id", context.claim_.attempt_.id_},
+                          {"extension", qualified_name},
+                          {"limit", descriptor.max_concurrent_attempts_}});
       co_return capacity_exhausted();
     }
     struct instance_guard {

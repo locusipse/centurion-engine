@@ -61,12 +61,37 @@ The tests in `src/libs/json/json.t.cpp` are the contract.
 
 ## `centurion.engine.log`
 
-Replaces `etc.log` for the engine: `trace` to `critical` with
-`std::format` strings, a minimum level (`info` by default), and a
-replaceable sink. A consumer calls `set_sink` to route engine messages into
-its own logging; without one, messages go to stderr through Quill's
-background thread, which starts on the first message the default sink
-receives. Messages below the minimum level are never formatted.
+Replaces `etc.log` for the engine: `trace` to `critical`, a minimum level
+(`info` by default), and a replaceable sink. A consumer calls `set_sink` to
+route engine records into its own logging; without one, records go to stderr
+through Quill's background thread, which starts on the first record the
+default sink receives. Records below the minimum level are never built.
+
+- **Structured records** (ADR-0104, "Structured log records"; the shape is
+  project-standards' `log:record-shape`). A `log::logger` names a
+  component, a dotted name such as `engine.workflow`, and writes records of
+  a fixed message and typed fields: `logger.warn("activity lease not
+  released", {{"run_id", id}, {"error", failure.message()}})`. Field keys
+  are `snake_case`; values are strings, integers or booleans that identify
+  or measure, never a payload, an input, a result or text a user wrote. An
+  identifier is a field named for it: `run_id`, `activity_id`,
+  `attempt_id`.
+- **Trace context.** A record carries the trace and span ids of the span it
+  is written inside: the context named on the logger (`logger.in(...)`,
+  for code that may resume on another thread, such as a coroutine), or else
+  the calling thread's innermost `log::scoped_trace`. The engine's records
+  about a run carry the run's span, `telemetry::run_trace(root, run)`.
+- **The stderr sink** writes `component: message key=value ...`
+  (`stderr_text`); `stderr_sink()` returns it, for a sink that adds a
+  destination and keeps stderr.
+- The `std::format` helpers (`log::info("...", args...)`) remain for a
+  consumer's messages that have no component and fields yet. The engine's
+  own calls all use a component's logger.
+
+The engine's components: `engine.workflow` (admission, evaluation, leases,
+hand-back), `engine.activity` (lease release, late-outcome evidence),
+`engine.extension`, `engine.scheduler` and `engine.runtime` (recovery, the
+scheduler's end, the idle check).
 
 ## `centurion.engine.telemetry`
 
@@ -102,9 +127,17 @@ returns at once and nothing is sent.
   is reported once and nothing is installed, so no socket is opened.
   `centurion-workflow` does this at start ([CLI](../cli.md#telemetry)).
 
+- **The bridge from `centurion.engine.log`.** `telemetry::log_sink()` is a
+  log sink that writes each record to the stderr sink (or the sink it is
+  given) and, when a pipeline is installed, emits it as an OTLP log record:
+  the level as the severity (`trace` to `critical` are the severity numbers
+  1, 5, 9, 13, 17 and 21, and the level's name is the severity text), the
+  message as the body, the component as the attribute `component` followed
+  by the fields, and the record's trace and span ids. A host installs it with
+  `log::set_sink(telemetry::log_sink())` when it installs a pipeline.
+
 The tests in `src/libs/telemetry/` are the contract, against a fake collector
-on loopback. The bridge from `centurion.engine.log` comes next in the same
-change.
+on loopback.
 
 ### The run lifecycle's signals
 

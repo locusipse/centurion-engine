@@ -188,18 +188,21 @@ struct runtime::state {
 
 namespace {
 
+constexpr log::logger runtime_log{"engine.runtime"};
+
 auto settle_recovered_activities(store::activity_repository& activities, const std::function<std::string()>& identifiers,
                                  store::activity_recovery const& recovered) -> void;
 
 auto settle_recovered_activities(store::activity_repository& activities, const std::function<std::string()>& identifiers,
                                  store::activity_recovery const& recovered) -> void {
   if (recovered.retryable_ != 0U || recovered.reconciliation_required_ != 0U) {
-    log::info("activity recovery: {} returned to pending, {} awaiting reconciliation", recovered.retryable_,
-              recovered.reconciliation_required_);
+    runtime_log.info("activities recovered", {{"returned_to_pending", recovered.retryable_},
+                                              {"awaiting_reconciliation", recovered.reconciliation_required_}});
   }
   auto settled_activities = extension::reconcile_recovered_activities(activities, identifiers, utc_now(), 64U);
   if (!settled_activities) {
-    log::warn("extension reconciliation could not read parked activities: {}", settled_activities.error().message());
+    runtime_log.warn("parked activities not read for extension reconciliation",
+                     {{"error", settled_activities.error().message()}});
   }
 }
 
@@ -514,7 +517,8 @@ struct internals {
     });
     if (!result) {
       // Said now, when it happens: `stop()` and a wait return it too, but only when a caller gets there.
-      log::error("the scheduler stopped on an error; no run moves until it is started again: {}", result.error().message());
+      runtime_log.error("scheduler stopped on an error: no run moves until it is started again",
+                        {{"error", result.error().message()}});
       std::scoped_lock lock(s.outcome_mutex);
       s.scheduler_failure = std::format("scheduler: {}", result.error().message());
     }
@@ -542,7 +546,7 @@ struct internals {
     if (reason == busy_reason::none) {
       auto const armed = s.activities->armed_timers();
       if (!armed) {
-        log::warn("the idle check could not count armed timers: {}", armed.error().message());
+        runtime_log.warn("armed timers not counted for the idle check", {{"error", armed.error().message()}});
       }
       if (!armed || *armed != 0U) {
         reason = busy_reason::armed_timer;

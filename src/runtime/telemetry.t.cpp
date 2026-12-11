@@ -6,6 +6,7 @@
 import centurion.engine.activity;
 import centurion.engine.async;
 import centurion.engine.extension;
+import centurion.engine.log;
 import centurion.engine.runtime;
 import centurion.engine.scheduler;
 import centurion.engine.store;
@@ -330,4 +331,53 @@ TEST_CASE("a run continued after a restart emits each step's span once, keyed by
 
   std::error_code ignored;
   std::filesystem::remove_all(directory, ignored);
+}
+
+TEST_CASE("an engine log record about a run names its component and run, and carries the run's span (ADR-0104)",
+          "[runtime][telemetry][log]") {
+  namespace logging = centurion::engine::log;
+  struct kept {
+    std::string                           component_;
+    std::string                           message_;
+    std::optional<std::string>            run_id_;
+    std::optional<logging::trace_context> trace_;
+  };
+  auto records = std::make_shared<std::pair<std::mutex, std::vector<kept>>>();
+  logging::set_sink([records](logging::record const& entry) {
+    auto item = kept{.component_ = std::string{entry.component_},
+                     .message_   = std::string{entry.message_},
+                     .run_id_    = std::nullopt,
+                     .trace_     = entry.trace_};
+    for (auto const& field : entry.fields_) {
+      if (auto const* text = std::get_if<std::string_view>(&field.value_); text != nullptr && field.key_ == "run_id") {
+        item.run_id_ = std::string{*text};
+      }
+    }
+    std::scoped_lock const lock{records->first};
+    records->second.push_back(std::move(item));
+  });
+  struct restore_sink {
+    restore_sink()                                       = default;
+    restore_sink(restore_sink const&)                    = delete;
+    auto operator=(restore_sink const&) -> restore_sink& = delete;
+    ~restore_sink() {
+      logging::set_sink({});
+    }
+  } const restore;
+  host_parts parts;
+  {
+    auto       host    = parts.open(":memory:");
+    auto const run_id  = start(host, R"lua(return workflow.complete("done"))lua");
+    auto const settled = host.run_until_settled(run_id, std::chrono::seconds{20});
+    REQUIRE(settled.has_value());
+    REQUIRE(host.stop().has_value());
+
+    std::scoped_lock const lock{records->first};
+    auto const             admitted =
+        std::ranges::find_if(records->second, [](kept const& item) { return item.message_ == "pending run admitted"; });
+    REQUIRE(admitted != records->second.end());
+    CHECK(admitted->component_ == "engine.workflow");
+    CHECK(admitted->run_id_ == run_id);
+    CHECK(admitted->trace_ == telemetry::run_trace(run_id, run_id));
+  }
 }
