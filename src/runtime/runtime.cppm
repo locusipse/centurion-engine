@@ -185,6 +185,21 @@ export struct served_activities {
   std::vector<std::string>            contracts_;  ///< The contract rows it resolves.
 };
 
+/// Why a runtime is not idle, as its scheduler's thread last found it between passes (ADR-0026).
+export enum class busy_reason {
+  none,        ///< Idle: nothing runnable, claimed or running, no armed timer and no posted work.
+  active_work, ///< Work it serves is runnable, claimed or running, a pass just moved a run, work was posted, or no pass
+               ///< has reported since the scheduler started.
+  armed_timer, ///< A durable timer is armed (`workflow.sleep`, a retry backoff), however far off it is due.
+};
+
+/// A runtime's idleness (ADR-0026): the scheduler's side of a daemon's idle check.
+export struct idle_state {
+  busy_reason reason_{busy_reason::active_work}; ///< Why it is not idle, or `none`.
+  /// While idle, when it last became idle; idle passes since then keep it.
+  std::optional<std::chrono::steady_clock::time_point> since_{};
+};
+
 /// One process's engine: a database, its repositories, the evaluators, the workers and, once started,
 /// the scheduler's loop on a thread executor. Move-only; destruction stops it.
 export class runtime {
@@ -236,6 +251,13 @@ public:
   /// on that thread. It must not throw.
   /// @param job The work, such as starting a run or applying a control.
   auto post(std::function<void()> job) -> void;
+
+  /// Returns whether this runtime is idle (ADR-0026), as its scheduler's thread found it after the last pass: the pass
+  /// started and ran nothing, moved no run, and left no armed durable timer, and no work was posted since. Runs that
+  /// wait on outside input (an interaction, a signal, a resume, a reconciliation for their owner) don't keep it busy,
+  /// nor do activities no handler here serves. Safe from any thread.
+  /// @return The state; `active_work` while the scheduler is not running.
+  [[nodiscard]] auto idle() const -> idle_state;
 
   /// Returns whether the scheduler is running.
   /// @return Whether started and not stopped.

@@ -159,6 +159,8 @@ struct runtime::state {
   std::mutex                        jobs_mutex;
   std::deque<std::function<void()>> jobs;
   bool                              jobs_accepted{};
+  // The idle check's state (ADR-0026), under `jobs_mutex`: a post makes it busy at once.
+  idle_state idleness;
   // What `run_until_settled` watches: the latest pass, and whether the loop has ended.
   std::mutex                            watch_mutex;
   std::condition_variable               watch_cv;
@@ -474,7 +476,8 @@ struct internals {
     auto result = co_await s.scheduler->run(s.options.scheduling_, [&s](scheduler::pass_report const& report) {
       // Between passes, on the scheduler's thread: the only thread that uses the connection while it runs.
       // Posted work runs first, so the readings below see what it did.
-      run_jobs(s);
+      auto const ran = run_jobs(s);
+      record_idleness(s, report, ran);
       auto ids = std::vector<std::string>{};
       {
         std::scoped_lock lock(s.watch_mutex);
@@ -528,8 +531,36 @@ struct internals {
     s.watch_cv.notify_all();
   }
 
+  // The idle check (ADR-0026), on the scheduler's thread after a pass and the posted work it ran. A pass that moved
+  // anything, or work run after it, makes the runtime busy until a later pass finds nothing to do.
+  static auto record_idleness(runtime::state& s, scheduler::pass_report const& report, std::size_t jobs_ran) -> void {
+    auto const quiet  = jobs_ran == 0U && report.idle() && report.timers_fired_ == 0U && report.admitted_ == 0U &&
+                        report.leases_recovered_ == 0U && report.evaluations_recovered_ == 0U &&
+                        report.interactions_expired_ == 0U;
+    auto       reason = quiet ? busy_reason::none : busy_reason::active_work;
+    if (reason == busy_reason::none) {
+      auto const armed = s.activities->armed_timers();
+      if (!armed) {
+        log::warn("the idle check could not count armed timers: {}", armed.error().message());
+      }
+      if (!armed || *armed != 0U) {
+        reason = busy_reason::armed_timer;
+      }
+    }
+    std::scoped_lock lock(s.jobs_mutex);
+    // Work posted since `run_jobs` took the queue is not in this pass's report.
+    if (!s.jobs.empty()) {
+      reason = busy_reason::active_work;
+    }
+    if (reason != busy_reason::none) {
+      s.idleness = idle_state{.reason_ = reason, .since_ = std::nullopt};
+    } else if (!s.idleness.since_) {
+      s.idleness = idle_state{.reason_ = busy_reason::none, .since_ = std::chrono::steady_clock::now()};
+    }
+  }
+
   // Runs the posted work queued so far, in the order it was posted.
-  static auto run_jobs(runtime::state& s) -> void {
+  static auto run_jobs(runtime::state& s) -> std::size_t {
     auto taken = std::deque<std::function<void()>>{};
     {
       std::scoped_lock lock(s.jobs_mutex);
@@ -538,6 +569,7 @@ struct internals {
     for (auto& job : taken) {
       job();
     }
+    return taken.size();
   }
 
   // What an idle process's unsettled run waits on, in one line.
@@ -830,6 +862,7 @@ auto runtime::start() -> std::expected<void, error> {
   {
     std::scoped_lock lock(s.jobs_mutex);
     s.jobs_accepted = true;
+    s.idleness      = idle_state{};
   }
   s.scope = std::make_unique<async::task_scope>(*s.executor);
   if (!s.scope->spawn(internals::run_scheduler(s))) {
@@ -869,12 +902,22 @@ auto runtime::post(std::function<void()> job) -> void {
     std::scoped_lock lock(s.jobs_mutex);
     if (s.jobs_accepted) {
       s.jobs.push_back(std::move(job));
+      s.idleness = idle_state{};
       // Under the lock: the loop can't end, and the scheduler can't go away, until it is released.
       s.scheduler->wake();
       return;
     }
   }
   job();
+}
+
+auto runtime::idle() const -> idle_state {
+  auto&            s = *_state;
+  std::scoped_lock lock(s.jobs_mutex);
+  if (!s.jobs_accepted) {
+    return idle_state{};
+  }
+  return s.idleness;
 }
 
 auto runtime::running() const noexcept -> bool {

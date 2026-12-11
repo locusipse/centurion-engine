@@ -23,6 +23,38 @@ extern "C" auto request_stop(int) -> void {
   stop_requested.store(true);
 }
 
+// Parses an idle cooldown: a whole number with a unit, `ms`, `s`, `m` or `h`, or `0`.
+auto parse_cooldown(std::string_view text) -> std::optional<std::chrono::milliseconds> {
+  auto count               = std::int64_t{};
+  auto const [end, status] = std::from_chars(text.data(), text.data() + text.size(), count);
+  if (status != std::errc{} || count < 0) {
+    return std::nullopt;
+  }
+  auto const unit = text.substr(static_cast<std::size_t>(end - text.data()));
+  auto const in   = [count](std::int64_t scale) -> std::optional<std::chrono::milliseconds> {
+    if (count > std::numeric_limits<std::int64_t>::max() / scale) {
+      return std::nullopt;
+    }
+    return std::chrono::milliseconds{count * scale};
+  };
+  if (unit == "ms") {
+    return in(1);
+  }
+  if (unit == "s") {
+    return in(1'000);
+  }
+  if (unit == "m") {
+    return in(60'000);
+  }
+  if (unit == "h") {
+    return in(3'600'000);
+  }
+  if (unit.empty() && count == 0) {
+    return std::chrono::milliseconds::zero();
+  }
+  return std::nullopt;
+}
+
 // ---------------------------------------------------------------------------
 // handlers
 
@@ -39,6 +71,14 @@ auto serve(cli::arguments const& args, context& invocation) -> exit_code {
       return exit_code::usage;
     }
     options.max_frame_bytes_ = bytes;
+  }
+  if (auto cooldown = args.value("idle-exit")) {
+    auto parsed = parse_cooldown(*cooldown);
+    if (!parsed) {
+      invocation.err_ << std::format("error: --idle-exit is not a duration such as 0, 500ms, 60s or 5m: {}\n", *cooldown);
+      return exit_code::usage;
+    }
+    options.idle_exit_ = *parsed;
   }
   // One daemon per database (ADR-0014): take the lock before opening anything.
   auto const database = invocation.options_.database_.path_;
@@ -90,12 +130,29 @@ auto serve(cli::arguments const& args, context& invocation) -> exit_code {
     static_cast<void>(host->stop());
     return fail(invocation, listening.error().message());
   }
-  invocation.err_ << std::format("serving {} on {}; interrupt to stop\n", database.string(), listening->socket().string());
-  while (!stop_requested.load()) {
-    std::this_thread::sleep_for(std::chrono::milliseconds{100});
+  auto const idle_exit = options.idle_exit_;
+  invocation.err_ << std::format("serving {} on {}; {}\n", database.string(), listening->socket().string(),
+                                 idle_exit ? std::format("retiring after {} idle, or when interrupted", *idle_exit)
+                                           : std::string{"interrupt to stop"});
+  while (!stop_requested.load() && !listening->wait_retiring(std::chrono::milliseconds{100})) {
+  }
+  // ADR-0026, "Retiring and stopping": an interrupt goes through the same sequence as an idle retirement. Stop
+  // accepting and refuse new requests as retiring; drain the scheduler, bounded; then exit, which releases the lock.
+  invocation.err_ << (stop_requested.load() ? "stopping\n" : "retiring: idle\n");
+  invocation.err_.flush();
+  listening->retire();
+  // The I/O thread takes steps 1 and 2 at once; the drain waits for them, so no request reaches a stopping runtime.
+  static_cast<void>(listening->wait_retiring(std::chrono::seconds{1}));
+  auto drained = std::async(std::launch::async, [&host] { return host->stop(); });
+  if (drained.wait_for(transport::retire_drain_deadline) != std::future_status::ready) {
+    // Work still running is abandoned: its leases expire, and the next daemon's recovery takes it over.
+    invocation.err_ << std::format("error: the scheduler did not drain within {}; exiting with work abandoned\n",
+                                   transport::retire_drain_deadline);
+    invocation.err_.flush();
+    std::_Exit(static_cast<int>(exit_code::failure));
   }
   listening->stop();
-  if (auto stopped = host->stop(); !stopped) {
+  if (auto stopped = drained.get(); !stopped) {
     return fail(invocation, stopped.error());
   }
   return exit_code::ok;
@@ -106,11 +163,15 @@ auto serve(cli::arguments const& args, context& invocation) -> exit_code {
 auto add_serve_commands(cli::application& application, runtime::runtime_options const& base) -> std::expected<void, std::string> {
   return application.add(cli::command{
       .path_    = {"serve"},
-      .help_    = "take the daemon lock, recover, then run workflows and serve the socket until interrupted",
+      .help_    = "take the daemon lock, recover, then run workflows and serve the socket until interrupted or, with "
+                  "--idle-exit, idle",
       .options_ = {{.name_ = "socket", .help_ = "socket path (default: <database>.sock)"},
                    {.name_ = "max-frame-bytes", .help_ = "largest protocol frame, at most 64 MiB", .default_ = "8388608"},
                    {.name_ = "remote-contracts",
-                    .help_ = "JSON file of activity contracts remote workers may serve (docs/protocol.md)"}},
+                    .help_ = "JSON file of activity contracts remote workers may serve (docs/protocol.md)"},
+                   {.name_ = "idle-exit",
+                    .help_ = "retire once idle for this long, such as 0, 500ms, 60s or 5m (default: never, a long-running "
+                             "daemon)"}},
       .handler_ = bind(base, serve)});
 }
 

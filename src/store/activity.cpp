@@ -3053,6 +3053,42 @@ SELECT min(deadline) FROM (
   return std::optional{from_milliseconds(sqlite3_column_int64(query.get(), 0))};
 }
 
+auto activity_repository::armed_timers() const -> std::expected<std::size_t, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read timers from a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  // The filters are `next_deadline`'s for the same timers, so a timer counted here is one a pass will fire.
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT
+  (SELECT count(*)
+   FROM durable_timers
+   WHERE status = 'pending'
+     AND EXISTS (
+       SELECT 1
+       FROM activities
+       INNER JOIN workflow_runs ON workflow_runs.id = activities.run_id
+       WHERE activities.id = durable_timers.activity_id
+         AND workflow_runs.control_intent IS NULL
+         AND workflow_runs.cancellation_generation = activities.cancellation_generation
+     ))
+  +
+  (SELECT count(*)
+   FROM durable_timers
+   INNER JOIN workflow_runs ON workflow_runs.id = durable_timers.run_id
+   WHERE durable_timers.timer_type = 'workflow_sleep' AND durable_timers.status = 'pending'
+     AND workflow_runs.status = 'waiting_timer' AND workflow_runs.control_intent IS NULL)
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (sqlite3_step(query.get()) != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "count the armed timers"));
+  }
+  return static_cast<std::size_t>(sqlite3_column_int64(query.get(), 0));
+}
+
 auto activity_repository::recover_expired(timestamp now) -> std::expected<activity_recovery, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot recover activities in a closed database"));

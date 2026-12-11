@@ -100,3 +100,48 @@ workflow.complete("{}")
   REQUIRE(until.has_value());
   CHECK(until->verdict_ == wf::replay_verdict::diverged);
 }
+
+TEST_CASE("a runtime is idle only when a pass finds nothing to do, and an armed timer keeps it busy (ADR-0026)",
+          "[runtime][timer][idle]") {
+  auto host = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = ":memory:"}});
+  REQUIRE(host.has_value());
+  CHECK(host->idle().reason_ == rt::busy_reason::active_work); // no scheduler, no pass
+  REQUIRE(host->start().has_value());
+  auto const until = [&](rt::busy_reason reason) {
+    auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (host->idle().reason_ == reason) {
+        return true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    return false;
+  };
+  REQUIRE(until(rt::busy_reason::none));
+  auto const first = host->idle().since_;
+  REQUIRE(first.has_value());
+  std::this_thread::sleep_for(std::chrono::milliseconds{50});
+  CHECK(host->idle().since_ == first); // idle passes keep when it became idle
+
+  // Posted work makes it busy at once; the sleep it starts keeps it busy, however far off.
+  auto started = std::promise<std::string>{};
+  host->post([&] {
+    auto run = rt::start_script_run(*host, rt::script_start{.source_         = R"lua(
+workflow.sleep("week", 604800000)
+return workflow.complete("{}")
+)lua",
+                                                            .name_           = "sleeper",
+                                                            .engine_version_ = "lua-5.5-v8",
+                                                            .input_json_     = "{}",
+                                                            .principal_      = "local"});
+    started.set_value(run ? run->id_ : std::string{});
+  });
+  CHECK(host->idle().reason_ != rt::busy_reason::none);
+  auto const run_id = started.get_future().get();
+  REQUIRE_FALSE(run_id.empty());
+  REQUIRE(until(rt::busy_reason::armed_timer));
+  CHECK_FALSE(host->idle().since_.has_value());
+
+  REQUIRE(host->stop().has_value());
+  CHECK(host->idle().reason_ == rt::busy_reason::active_work);
+}

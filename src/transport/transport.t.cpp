@@ -143,7 +143,10 @@ struct served_daemon {
   // Acts as another process would: its own connection to the same file, never the daemon's.
   std::optional<rt::runtime> caller_{};
 
-  explicit served_daemon(transport::serve_options options = {}, std::shared_ptr<extension::registry> extensions = {}) {
+  // @p before runs once the daemon's runtime has started and before its server does, so a daemon that retires when
+  // idle starts with the work it is given there.
+  explicit served_daemon(transport::serve_options options = {}, std::shared_ptr<extension::registry> extensions = {},
+                         std::function<void(served_daemon&)> const& before = {}) {
     auto locked = transport::daemon_lock::acquire(space_.database());
     REQUIRE(locked.has_value());
     lock_.emplace(std::move(*locked));
@@ -152,13 +155,16 @@ struct served_daemon {
     host_.emplace(std::move(*opened));
     REQUIRE(host_->recover().has_value());
     REQUIRE(host_->start().has_value());
-    auto started = transport::server::start(*host_, *lock_, std::move(options));
-    REQUIRE(started.has_value());
-    server_.emplace(std::move(*started));
     // The caller only starts runs and reads; it never starts a scheduler, so it never claims.
     auto other = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = space_.database()}, .extensions_ = extensions});
     REQUIRE(other.has_value());
     caller_.emplace(std::move(*other));
+    if (before) {
+      before(*this);
+    }
+    auto started = transport::server::start(*host_, *lock_, std::move(options));
+    REQUIRE(started.has_value());
+    server_.emplace(std::move(*started));
   }
   served_daemon(served_daemon const&)                    = delete;
   auto operator=(served_daemon const&) -> served_daemon& = delete;
@@ -1611,4 +1617,163 @@ TEST_CASE("withholding direct actions binds socket callers only: an in-process r
                                                           .request_key_  = "in-process-signal"});
   REQUIRE(signalled.has_value());
   served.wait_until(waiting, store::run_status::completed);
+}
+
+// ---------------------------------------------------------------------------
+// idle retirement (ADR-0026)
+
+namespace {
+
+auto idle_after(std::chrono::milliseconds cooldown, std::vector<transport::consumer_operation> operations = {})
+    -> transport::serve_options {
+  auto options          = served_with(std::move(operations));
+  options.idle_exit_    = cooldown;
+  options.read_threads_ = 2;
+  return options;
+}
+
+auto retiring_refusal(wire::response const& response) -> bool {
+  return !response.outcome_.has_value() && response.outcome_.error().code_ == wire::status::unavailable &&
+         response.outcome_.error().details_json_ == R"({"reason":"retiring"})";
+}
+
+} // namespace
+
+TEST_CASE("an idle daemon with an idle exit retires after the cooldown: socket removed, streams ended, requests refused",
+          "[transport][idle]") {
+  // A run parked on a signal, a follower of it and an open consumer stream don't keep the daemon up.
+  auto       fixture = consumer_fixture{};
+  auto       parked  = std::string{};
+  auto const begun   = std::chrono::steady_clock::now();
+  auto       served  = served_daemon{idle_after(1s, fixture.operations()), {}, [&parked](served_daemon& daemon) {
+                                parked = daemon.start(waits_for_signal, principal("owner"));
+                                daemon.wait_until(parked, store::run_status::waiting_signal);
+                                     }};
+  auto const socket  = served.server_->socket();
+  REQUIRE(std::filesystem::exists(socket));
+  auto caller = client{socket};
+  caller.hello("owner");
+  caller.send(wire::request{.id_ = 1, .op_ = "run.follow", .args_json_ = std::format(R"({{"run_id":"{}"}})", parked)});
+  caller.send(wire::request{.id_ = 2, .op_ = "mediavault.ticks", .args_json_ = R"({"count":0})"});
+
+  REQUIRE(served.server_->wait_retiring(10s));
+  CHECK(std::chrono::steady_clock::now() - begun >= 1s);
+  CHECK_FALSE(std::filesystem::exists(socket));
+  CHECK(served.host_->idle().reason_ == rt::busy_reason::none);
+
+  // Step 2: each open stream ends shutdown with its cursor; the follower's names the last event it sent.
+  auto ends = std::map<std::uint64_t, wire::stream_end>{};
+  while (ends.size() < 2) {
+    auto message = caller.next();
+    REQUIRE(message.has_value());
+    if (auto const* end = std::get_if<wire::stream_end>(&*message)) {
+      ends.emplace(end->id_, *end);
+    }
+  }
+  CHECK(ends.at(1).reason_ == wire::end_reason::shutdown);
+  CHECK(ends.at(1).cursor_ > 0);
+  CHECK(ends.at(2).reason_ == wire::end_reason::shutdown);
+  CHECK(ends.at(2).cursor_ == 0);
+
+  // A request on an open connection is answered, not lost: unavailable, retiring. Reads and writes alike.
+  CHECK(retiring_refusal(caller.call(3, "run.list")));
+  CHECK(retiring_refusal(
+      caller.call(4, "run.signal", std::format(R"({{"run_id":"{}","name":"go","payload":{{}},"request_key":"k"}})", parked))));
+  CHECK(retiring_refusal(caller.call(5, "mediavault.status", std::format(R"({{"run_id":"{}"}})", parked))));
+
+  // Nothing was done to the parked run: it is durable, and the next daemon recovers it.
+  auto const run = served.caller_->workflows().run(parked);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((*run)->status_ == store::run_status::waiting_signal);
+}
+
+TEST_CASE("a daemon without an idle exit never retires by itself, and retire() retires it", "[transport][idle]") {
+  CHECK_FALSE(transport::serve_options{}.idle_exit_.has_value());
+  CHECK(transport::default_idle_exit == 60s);
+  CHECK(transport::retire_drain_deadline == 10s);
+  auto served = served_daemon{};
+  auto caller = client{served.server_->socket()};
+  caller.hello("owner");
+  CHECK_FALSE(served.server_->wait_retiring(1s));
+  CHECK(std::filesystem::exists(served.server_->socket()));
+
+  // An explicit stop goes through the same sequence, whatever the idle state.
+  served.server_->retire();
+  REQUIRE(served.server_->wait_retiring(5s));
+  CHECK(served.server_->retiring());
+  CHECK_FALSE(std::filesystem::exists(served.server_->socket()));
+  CHECK(retiring_refusal(caller.call(1, "run.list")));
+  served.server_->retire(); // idempotent
+}
+
+TEST_CASE("a sleeping run keeps its daemon up however far off its timer is, and a waking one does too", "[transport][idle]") {
+  auto sleeping = std::string{};
+  auto served   = served_daemon{idle_after(0ms), {}, [&sleeping](served_daemon& daemon) {
+                                sleeping = daemon.start(R"lua(
+workflow.sleep("week", 604800000)
+return workflow.complete("{}")
+)lua",
+                                                        principal("owner"));
+                                daemon.wait_until(sleeping, store::run_status::waiting_timer);
+                                }};
+  CHECK_FALSE(served.server_->wait_retiring(1500ms));
+  CHECK(served.host_->idle().reason_ == rt::busy_reason::armed_timer);
+  CHECK(std::filesystem::exists(served.server_->socket()));
+
+  // Once the run no longer waits on the timer (cancelled here), nothing keeps the daemon up: with a cooldown of zero it
+  // retires as soon as it is idle.
+  auto caller = client{served.server_->socket()};
+  caller.hello("owner");
+  auto cancelled = caller.call(1, "run.cancel", std::format(R"({{"run_id":"{}","request_key":"stop"}})", sleeping));
+  INFO(std::string{cancelled.outcome_.has_value() ? *cancelled.outcome_ : cancelled.outcome_.error().message_});
+  REQUIRE(cancelled.outcome_.has_value());
+  REQUIRE(served.server_->wait_retiring(10s));
+}
+
+TEST_CASE("a request in flight keeps the daemon up, and the cooldown runs from when it is answered", "[transport][idle]") {
+  auto release  = std::make_shared<std::atomic_bool>(false);
+  auto answered = std::make_shared<std::atomic<std::chrono::steady_clock::time_point>>();
+  auto ops      = std::vector<transport::consumer_operation>{};
+  ops.push_back(read_op("mediavault.slow", [release, answered](transport::operation_context const&, std::string_view) {
+    while (!release->load()) {
+      std::this_thread::sleep_for(10ms);
+    }
+    answered->store(std::chrono::steady_clock::now());
+    return std::expected<std::string, wire::failure>{"{}"};
+  }));
+  auto served = served_daemon{idle_after(1s, std::move(ops))};
+  auto caller = client{served.server_->socket()};
+  caller.hello("owner");
+  caller.send(wire::request{.id_ = 1, .op_ = "mediavault.slow", .args_json_ = "{}"});
+  // Held past the cooldown, it keeps the daemon up.
+  CHECK_FALSE(served.server_->wait_retiring(2500ms));
+  release->store(true);
+  auto response = caller.next();
+  REQUIRE(response.has_value());
+  REQUIRE(std::holds_alternative<wire::response>(*response));
+  CHECK(std::get<wire::response>(*response).outcome_.has_value());
+  REQUIRE(served.server_->wait_retiring(10s));
+  CHECK(std::chrono::steady_clock::now() - answered->load() >= 1s);
+}
+
+TEST_CASE("work keeps the daemon up, and the cooldown restarts once it is done", "[transport][idle]") {
+  auto served = served_daemon{idle_after(1s)};
+  auto caller = client{served.server_->socket()};
+  caller.hello("owner");
+  // Started over the socket, the run is posted work and then a runnable evaluation: the daemon is busy, so the
+  // cooldown starts again only after the run completes.
+  constexpr auto napper = "workflow.sleep(\"nap\", 300)\nreturn workflow.complete(\"{}\")";
+  auto started = caller.call(1, "run.start_script",
+                             std::format(R"({{"name":"napper","source":{},"engine_version":"lua-5.5-v9","request_key":"nap"}})",
+                                         json::writer{}.value(napper).finish().value()));
+  INFO(std::string{started.outcome_.has_value() ? *started.outcome_ : started.outcome_.error().message_});
+  REQUIRE(started.outcome_.has_value());
+  auto const quoted = field(*started.outcome_, "/run/id");
+  auto const run_id = quoted.substr(1, quoted.size() - 2);
+  REQUIRE(served.server_->wait_retiring(10s));
+  auto const run = served.caller_->workflows().run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((*run)->status_ == store::run_status::completed);
 }

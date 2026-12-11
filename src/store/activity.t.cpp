@@ -1186,6 +1186,45 @@ TEST_CASE("the next deadline follows leases and live retry timers", "[store][act
   CHECK(activities.next_deadline().value() == std::nullopt);
 }
 
+TEST_CASE("armed timers count a live retry timer, and not one of a paused run or a cancelled activity",
+          "[store][activity][deadline]") {
+  centurion::engine::store::testing::memory_database workspace("armed");
+  auto                                               connection = open_activity_database(workspace.database_path());
+  migrate_activity_database(connection);
+  centurion::engine::store::workflow_repository workflows(connection);
+  centurion::engine::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  CHECK(activities.armed_timers().value() == 0U);
+  auto run = create_running_run(workflows, "019a0000-0000-7000-8000-000000000310", "019a0000-0000-7000-8000-000000000311",
+                                "019a0000-0000-7000-8000-000000000312", "019a0000-0000-7000-8000-000000000313",
+                                "019a0000-0000-7000-8000-000000000390");
+  REQUIRE(activities
+              .schedule(schedule_request(run, "019a0000-0000-7000-8000-000000000320", "019a0000-0000-7000-8000-000000000321",
+                                         "armed", centurion::engine::store::activity_effect::idempotent, '8', 10))
+              .has_value());
+  // A pending activity is work, not a timer.
+  CHECK(activities.armed_timers().value() == 0U);
+  auto claimed = activities.claim_next(claim_request("019a0000-0000-7000-8000-000000000322", "worker-armed", 20, 60));
+  REQUIRE(claimed.has_value());
+  REQUIRE(claimed->has_value());
+  auto failed = activities.fail(
+      fail_request(**claimed, "019a0000-0000-7000-8000-000000000323", 40, "019a0000-0000-7000-8000-000000000324", 80));
+  REQUIRE(failed.has_value());
+  REQUIRE(failed->status_ == centurion::engine::store::activity_status::waiting_retry);
+  CHECK(activities.armed_timers().value() == 1U);
+
+  auto const set_intent = [&connection](std::string_view sql) {
+    REQUIRE(sqlite3_exec(connection.native_handle(), std::string(sql).c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+  };
+  set_intent("UPDATE workflow_runs SET control_intent = 'pause', control_origin_run_id = id, control_requested_at = 45");
+  CHECK(activities.armed_timers().value() == 0U);
+  set_intent("UPDATE workflow_runs SET control_intent = NULL, control_origin_run_id = NULL, control_requested_at = NULL");
+  CHECK(activities.armed_timers().value() == 1U);
+
+  REQUIRE(activities.cancel(cancel_request(failed->id_, "019a0000-0000-7000-8000-000000000325", 50)).has_value());
+  CHECK(activities.armed_timers().value() == 0U);
+}
+
 TEST_CASE("a running activity's result checkpoint is idempotent and fenced", "[store][activity][checkpoint]") {
   using centurion::engine::store::error_code;
 
