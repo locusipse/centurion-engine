@@ -1,6 +1,7 @@
 /// @file
 /// @brief The engine daemon's C++ client (ADR-0014): connect to a daemon's socket, handshake, call operations, follow
-/// runs, and serve activities as a remote worker, over the protocol in docs/protocol.md.
+/// runs, serve activities as a remote worker, and start a daemon on demand and hold it (ADR-0026), over the protocol in
+/// docs/protocol.md.
 ///
 /// A `connection` is blocking and sends one request at a time, which is all a command-line caller needs. Results are
 /// the operations' JSON, as protocol.md describes them; a refused operation is an error whose code is the protocol's.
@@ -105,6 +106,91 @@ public:
   auto follow(std::string_view run_id, std::uint64_t after_sequence, bool until_settled,
               std::function<bool(std::string_view event_json)> const& on_event,
               std::chrono::milliseconds timeout = std::chrono::minutes{10}) -> std::expected<follow_end, error>;
+};
+
+/// The idle cooldown a client gives the daemon it starts when its caller names none (ADR-0026): 60 seconds, the same
+/// as `transport::default_idle_exit`.
+export inline constexpr std::chrono::milliseconds default_idle_exit{std::chrono::seconds{60}};
+
+/// How long a client waits for the daemon it starts to answer `hello` (ADR-0026, `--daemon-wait`): 10 seconds.
+export inline constexpr std::chrono::milliseconds default_daemon_wait{std::chrono::seconds{10}};
+
+/// Returns the socket a daemon over @p database listens on: `<database>.sock`, as `transport::socket_path` gives it.
+/// @param database The database file.
+/// @return The socket's path.
+export [[nodiscard]] auto daemon_socket(std::filesystem::path const& database) -> std::filesystem::path;
+
+/// Returns the log a daemon started on demand writes to: `<database>.serve.log` (ADR-0026).
+/// @param database The database file.
+/// @return The log's path.
+export [[nodiscard]] auto daemon_log(std::filesystem::path const& database) -> std::filesystem::path;
+
+/// How to join a database's daemon, starting one when none serves it (ADR-0026, `--daemon auto`).
+export struct start_options {
+  std::filesystem::path database_; ///< The database the daemon serves.
+  /// The daemon command: the program, then the words after the global options, such as
+  /// `{"/usr/local/bin/centurion-workflow", "serve"}`. The client runs it as `<program> --database <database> <words>
+  /// --idle-exit <cooldown>ms`; a bare program name is looked up on `PATH`.
+  std::vector<std::string>   command_;
+  std::chrono::milliseconds  idle_exit_{default_idle_exit}; ///< The started daemon's cooldown (`--idle-exit`).
+  std::chrono::milliseconds  wait_{default_daemon_wait};    ///< How long to wait for a `welcome` (`--daemon-wait`).
+  std::optional<std::string> server_{};    ///< The `welcome.server` to require, such as `centurion 0.2.0`; none checks none.
+  std::optional<std::string> contracts_{}; ///< The `welcome.contracts` to require (`transport::contracts_digest`).
+  connect_options            connect_{};   ///< The scope and the client's name.
+};
+
+/// Joins the daemon that serves `options.database_`, starting one on demand when none does (ADR-0026, "Starting on
+/// demand"). The kernel's daemon lock decides who serves: when no process holds it and no daemon accepts, the client
+/// runs the daemon command detached (in its own session, standard input from `/dev/null`, output appended to
+/// `daemon_log`), and the daemon takes the lock. Clients that race may each start one; all but the one that takes the
+/// lock exit at once, and every client joins the winner. The client never takes the lock and never touches the socket
+/// file. A daemon that is retiring has closed its socket, so the client waits for its lock to go and starts the next.
+///
+/// The client then checks the daemon is compatible: when `options.server_` or `options.contracts_` is given, the
+/// daemon's `welcome` must carry the same. A mismatch is never a reason to replace the daemon.
+/// @param options The database, the daemon command and the checks.
+/// @return The connection; `invalid` for an empty command; `unavailable` when the command cannot run, or when no daemon
+///         answered within `options.wait_`, naming the log; `conflict` for an incompatible daemon, saying how to stop
+///         it; or another connection error.
+export [[nodiscard]] auto start_or_join(start_options const& options) -> std::expected<connection, error>;
+
+/// A hold on a daemon (`daemon.hold`, ADR-0026): while it lives the daemon does not retire when idle. It owns the
+/// connection it was taken on, so it lives no longer than that connection, and destroying it releases the hold
+/// (`daemon.release`) and closes the connection. A client that knows a person is looking takes one; a follower that
+/// only watches takes none. Move-only.
+export class hold {
+  connection  _connection;
+  std::string _id;
+
+  hold(connection held_on, std::string id) noexcept;
+
+public:
+  /// Takes a hold on @p held_on, which the hold then owns.
+  /// @param held_on A connection to the daemon; best a connection of its own, since calls on it are one at a time.
+  /// @param reason Why, which the daemon only reports (`daemon.status`), at most 256 bytes.
+  /// @return The hold; `resource_exhausted` past 64 holds on the connection; `unavailable` from a retiring daemon;
+  ///         `unsupported` on a read-only socket; or a connection error. On an error the connection is closed.
+  [[nodiscard]] static auto take(connection held_on, std::string_view reason) -> std::expected<hold, error>;
+
+  /// Releases the hold and closes its connection.
+  ~hold();
+  /// Moves a hold.
+  /// @param other The hold to move from.
+  hold(hold&& other) noexcept;
+  /// Moves a hold, releasing the one this held.
+  /// @param other The hold to move from.
+  /// @return This hold.
+  auto operator=(hold&& other) noexcept -> hold&;
+  hold(hold const&)                    = delete;
+  auto operator=(hold const&) -> hold& = delete;
+
+  /// Returns the hold's id, as `daemon.status` lists it.
+  /// @return The id, such as `hold-1`; empty for a hold moved from.
+  [[nodiscard]] auto id() const noexcept -> std::string const&;
+
+  /// Releases the hold now (`daemon.release`). The connection stays open; later calls do nothing.
+  /// @return Nothing, or the daemon's refusal, or a connection error.
+  auto release() -> std::expected<void, error>;
 };
 
 /// The attempt a worker holds, as its claim named it. Every call about the attempt carries it.

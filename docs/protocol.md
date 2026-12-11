@@ -155,6 +155,36 @@ cooldown runs again from when the last hold goes.
 [`daemon.stop`](#daemonstop) takes the same steps at once, whatever the idle
 state and whatever holds there are.
 
+## Starting a daemon on demand
+
+A client may start the daemon itself when none serves the database
+([ADR-0026](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0026-on-demand-daemon-and-idle-retirement.md#starting-on-demand)).
+`client::start_or_join` in `centurion.engine.client` does it this way, and
+a client in another language follows the same steps:
+
+1. Connect to `<database>.sock` and handshake. A `welcome` means the daemon
+   is ready: it binds the socket only after taking the lock, opening the
+   database and recovering.
+2. When nothing accepts and no process holds the lock
+   (`<database>.serve.lock`, probed with a non-blocking shared `flock` and
+   dropped at once), run the daemon command detached, in its own session,
+   with standard input from `/dev/null` and output appended to
+   `<database>.serve.log`: `<program> --database <database> <words>
+   --idle-exit <cooldown>`. Clients that race may each start one. The one
+   that takes the lock serves; the others exit at once.
+3. Try again until the deadline (10 seconds by default, `--daemon-wait`),
+   then fail with `unavailable`, naming the log. A daemon that is retiring
+   has removed its socket but still holds the lock, so the client waits for
+   the lock to go and starts the next one.
+
+The client never takes the lock and never removes the socket file. Before
+it uses a daemon it started or found, a client that knows its own binary
+and contracts compares them with `welcome`'s `server` and `contracts`, and
+refuses a mismatch with `conflict`, telling the user to stop that daemon.
+A client that knows a person is looking keeps the daemon up with a
+[hold](#daemonhold-and-daemonrelease); `client::hold` owns the connection it
+holds on, and releases the hold when destroyed.
+
 ## Evolution
 
 - Within protocol 1, either side may add fields to the messages it sends. A
