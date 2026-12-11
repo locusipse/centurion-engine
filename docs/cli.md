@@ -454,6 +454,26 @@ Read-only commands always read the file directly, as the same principal. A
 daemon started with `--socket` elsewhere isn't found: client mode uses the
 default socket.
 
+## Telemetry
+
+`centurion-workflow`, including `serve`, exports OpenTelemetry when its
+environment asks for it (ADR-0104, proposed in change P-82; the module is in
+[libraries](libs/README.md#centurionenginetelemetry)):
+
+| Variable | Meaning |
+|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | the collector's OTLP/HTTP base URL, such as `http://localhost:4318`; unset, nothing is sent and no socket is opened |
+| `OTEL_SDK_DISABLED` | `true` turns telemetry off whatever the endpoint |
+| `OTEL_SERVICE_NAME` | the resource's `service.name`; `centurion-workflow` by default |
+| `CENTURION_OTLP_ALLOW_REMOTE` | `1` allows a host that is not loopback; there is no TLS, so without it such an endpoint is refused |
+
+A refused endpoint (`https`, a host that is not loopback, or a malformed URL)
+prints one `telemetry:` line on stderr and the command runs without
+telemetry. A consumer's binary installs the exporter the same way, with its
+own service name:
+`telemetry::install_from(telemetry::process_environment(), "<service>")`,
+then shuts the returned pipeline down before it exits.
+
 ## Exit codes
 
 | Code | Meaning |

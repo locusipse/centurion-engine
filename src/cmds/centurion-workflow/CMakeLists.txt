@@ -10,6 +10,7 @@ centurion_engine_add_executable(centurion_workflow
     centurion_engine::cli
     centurion_engine::commands
     centurion_engine::runtime
+    centurion_engine::telemetry
   TEST_DEPS
     SQLite::SQLite3
     centurion_engine::client

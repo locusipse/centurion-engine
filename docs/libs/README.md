@@ -68,6 +68,45 @@ its own logging; without one, messages go to stderr through Quill's
 background thread, which starts on the first message the default sink
 receives. Messages below the minimum level are never formatted.
 
+## `centurion.engine.telemetry`
+
+New (ADR-0104, proposed in change P-82; the engine's ADRs are listed in the
+[ADR index](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md)).
+Spans, metric points (counters, up-down counters, histograms) and log
+records, a replaceable `exporter` that receives batches of each, and a
+`pipeline` that batches them on one background thread. Engine code calls
+`emit` unconditionally; with no pipeline installed, the default, `emit`
+returns at once and nothing is sent.
+
+- **Batching:** a signal's batch goes when 512 items wait or 1 s after its
+  first item. Each signal queues at most 2,048 items; when full, the oldest
+  is dropped and counted as the counter `engine.telemetry.dropped`. A send
+  times out after 2 s and is not retried; shutdown flushes for at most 1 s.
+  `submit` takes a short lock and never waits on the exporter.
+- **The OTLP exporter** (`make_otlp_http_json`) writes OTLP's JSON encoding
+  through `centurion.engine.json` (Glaze) and posts it with a hand-written
+  HTTP/1.1 client over a plain TCP socket: `POST <base>/v1/traces`,
+  `/v1/metrics` and `/v1/logs`, `Content-Type: application/json`. Sums and
+  histograms are cumulative; it keeps at most 2,048 series. Its failures go
+  to its diagnostic (stderr by default) at most once a minute, never back
+  into telemetry. No package is added ([dependencies](../dependencies.md)).
+- **No TLS, so loopback only by default.** `parse_endpoint` refuses an
+  `https` endpoint, and a host that is not `localhost`, `127.0.0.0/8` or
+  `::1` unless remote export is allowed; the exporter connects only to
+  loopback addresses unless allowed.
+- **The library reads no environment.** A host calls `install_from` with a
+  lookup (`process_environment()` for its own): telemetry is on when
+  `OTEL_EXPORTER_OTLP_ENDPOINT` is set and `OTEL_SDK_DISABLED` is not
+  `true`; `OTEL_SERVICE_NAME` overrides the host's service name;
+  `CENTURION_OTLP_ALLOW_REMOTE=1` allows a remote host. A refused endpoint
+  is reported once and nothing is installed, so no socket is opened.
+  `centurion-workflow` does this at start ([CLI](../cli.md#telemetry)).
+
+The tests in `src/libs/telemetry/` are the contract, against a fake collector
+on loopback. The engine emits no signals yet: the run lifecycle's spans and
+metrics, and the bridge from `centurion.engine.log`, come next in the same
+change.
+
 ## `centurion.engine.wire`
 
 New, for the daemon ([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md)). It

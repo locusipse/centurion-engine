@@ -35,6 +35,11 @@ and gRPC listeners use that executor. The engine's `async` keeps the
 `std`-thread executors and the coroutine primitives and leaves
 `io_executor` (and libuv) in Centurion.
 
+**No OpenTelemetry SDK, HTTP client or protobuf.** `centurion.engine.telemetry`
+posts OTLP's JSON encoding over HTTP/1.1 with a first-party client on a plain
+TCP socket, and encodes it through `centurion.engine.json`; nothing new is
+vendored (ADR-0104, proposed in change P-82).
+
 ## Planned packages
 
 Each extraction phase vendors only the packages its modules use
