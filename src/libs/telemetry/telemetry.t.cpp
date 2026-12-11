@@ -346,3 +346,19 @@ TEST_CASE("install_from: a remote endpoint is installed with CENTURION_OTLP_ALLO
   telemetry::install({});
   active->shutdown();
 }
+
+TEST_CASE("identities: a UUID is its own trace id, and a step's span id derives from (identity, sequence)", "[telemetry]") {
+  auto const trace = telemetry::trace_id_of("01980000-0000-7000-8000-0000000000ab");
+  CHECK(trace == telemetry::trace_id{0x01, 0x98, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0xab});
+  // Not a UUID: hashed, and the same in every call.
+  CHECK(telemetry::trace_id_of("run-1") == telemetry::trace_id_of("run-1"));
+  CHECK(telemetry::trace_id_of("run-1") != telemetry::trace_id_of("run-2"));
+
+  // SHA-256("run\n3") begins 828aad88c0d99b89; the span id is its first 8 bytes, the same after a restart.
+  auto const step = telemetry::span_id_of("run", 3);
+  CHECK(step == telemetry::span_id{0x82, 0x8a, 0xad, 0x88, 0xc0, 0xd9, 0x9b, 0x89});
+  CHECK(step == telemetry::span_id_of("run", 3));
+  CHECK(step != telemetry::span_id_of("run", 4));
+  CHECK(step != telemetry::span_id_of("other", 3));
+  CHECK(telemetry::span_id_of("run", 0) != step);
+}

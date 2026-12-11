@@ -6,4 +6,4 @@ centurion_engine_add_module(store_sqlite
   INTERFACES sqlite.cppm
   SOURCES sqlite.cpp
   DEPS centurion_engine::error SQLite::SQLite3
-  PRIVATE_DEPS centurion_engine::crypto)
+  PRIVATE_DEPS centurion_engine::crypto centurion_engine::telemetry)

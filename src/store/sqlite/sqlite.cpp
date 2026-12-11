@@ -8,6 +8,7 @@ module centurion.engine.store.sqlite;
 
 import std;
 import centurion.engine.crypto;
+import centurion.engine.telemetry;
 
 namespace centurion::engine::store::sqlite {
 
@@ -376,11 +377,146 @@ auto constraint_error(sqlite3* connection, std::string_view context) -> error {
   }
 }
 
+// ---------------------------------------------------------------------------
+// after_commit and the store's telemetry (ADR-0104)
+
+namespace {
+
+using commit_steady = std::chrono::steady_clock;
+
+// What one connection holds between a transaction's start and its end.
+struct commit_state {
+  std::vector<std::function<void()>>       pending_;  // actions to run when the outermost transaction commits
+  std::optional<commit_steady::time_point> began_;    // when a watched transaction began
+  bool                                     hooked_{}; // the rollback hook is installed
+};
+
+auto commit_states_mutex() -> std::mutex& {
+  static std::mutex value;
+  return value;
+}
+
+auto commit_states() -> std::unordered_map<sqlite3*, commit_state>& {
+  static std::unordered_map<sqlite3*, commit_state> value;
+  return value;
+}
+
+auto milliseconds_since(commit_steady::time_point since) -> double {
+  return std::chrono::duration<double, std::milli>(commit_steady::now() - since).count();
+}
+
+auto record_transaction(commit_steady::time_point began, std::string_view outcome) -> void {
+  telemetry::emit(telemetry::metric_point{.name_       = "engine.store.transaction.duration",
+                                          .unit_       = "ms",
+                                          .instrument_ = telemetry::instrument::histogram,
+                                          .value_      = milliseconds_since(began),
+                                          .attributes_ = {{.key_ = "outcome", .value_ = std::string{outcome}}},
+                                          .time_       = std::chrono::system_clock::now()});
+}
+
+// SQLite calls this for every rollback of a transaction, explicit or automatic; not for a savepoint's.
+auto on_rollback(void* connection) -> void {
+  auto began = std::optional<commit_steady::time_point>{};
+  {
+    std::scoped_lock const lock{commit_states_mutex()};
+    auto const             found = commit_states().find(static_cast<sqlite3*>(connection));
+    if (found == commit_states().end()) {
+      return;
+    }
+    found->second.pending_.clear();
+    began = std::exchange(found->second.began_, std::nullopt);
+  }
+  if (began) {
+    record_transaction(*began, "rollback");
+  }
+}
+
+// Under the lock: the connection's state, with the rollback hook installed.
+auto hooked_state(sqlite3* connection) -> commit_state& {
+  auto& state = commit_states()[connection];
+  if (!state.hooked_) {
+    sqlite3_rollback_hook(connection, on_rollback, connection);
+    state.hooked_ = true;
+  }
+  return state;
+}
+
+auto transaction_began(sqlite3* connection, commit_steady::time_point started) -> void {
+  {
+    std::scoped_lock const lock{commit_states_mutex()};
+    hooked_state(connection).began_ = commit_steady::now();
+  }
+  telemetry::emit(telemetry::metric_point{.name_       = "engine.store.busy_wait",
+                                          .unit_       = "ms",
+                                          .instrument_ = telemetry::instrument::histogram,
+                                          .value_      = milliseconds_since(started),
+                                          .attributes_ = {},
+                                          .time_       = std::chrono::system_clock::now()});
+}
+
+// The outermost transaction ended and was not rolled back: it committed.
+auto transaction_ended(sqlite3* connection) -> void {
+  auto ready = std::vector<std::function<void()>>{};
+  auto began = std::optional<commit_steady::time_point>{};
+  {
+    std::scoped_lock const lock{commit_states_mutex()};
+    auto const             found = commit_states().find(connection);
+    if (found == commit_states().end()) {
+      return;
+    }
+    ready = std::exchange(found->second.pending_, {});
+    began = std::exchange(found->second.began_, std::nullopt);
+  }
+  for (auto& action : ready) {
+    action();
+  }
+  if (began) {
+    record_transaction(*began, "commit");
+  }
+}
+
+auto pending_count(sqlite3* connection) -> std::size_t {
+  std::scoped_lock const lock{commit_states_mutex()};
+  auto const             found = commit_states().find(connection);
+  return found == commit_states().end() ? 0 : found->second.pending_.size();
+}
+
+auto discard_pending_after(sqlite3* connection, std::size_t mark) -> void {
+  std::scoped_lock const lock{commit_states_mutex()};
+  if (auto const found = commit_states().find(connection);
+      found != commit_states().end() && found->second.pending_.size() > mark) {
+    found->second.pending_.resize(mark);
+  }
+}
+
+auto forget_connection(sqlite3* connection) -> void {
+  std::scoped_lock const lock{commit_states_mutex()};
+  commit_states().erase(connection);
+}
+
+} // namespace
+
+auto after_commit(sqlite3* connection, std::function<void()> action) -> void {
+  if (sqlite3_get_autocommit(connection) != 0) {
+    action();
+    return;
+  }
+  std::scoped_lock const lock{commit_states_mutex()};
+  hooked_state(connection).pending_.push_back(std::move(action));
+}
+
 auto execute_sql(sqlite3* connection, std::string_view sql, std::string_view context) -> std::expected<void, error> {
   std::string const terminated_sql(sql);
+  auto const        watched = telemetry::installed() && sqlite3_get_autocommit(connection) != 0;
+  auto const        started = watched ? commit_steady::now() : commit_steady::time_point{};
   char*             message = nullptr;
   auto const        result  = sqlite3_exec(connection, terminated_sql.c_str(), nullptr, nullptr, &message);
   if (result == SQLITE_OK) {
+    if (sqlite3_get_autocommit(connection) != 0) {
+      transaction_ended(connection);
+    } else if (watched) {
+      transaction_began(connection, started);
+    }
     return {};
   }
   std::string diagnostic = message == nullptr ? sqlite3_errmsg(connection) : message;
@@ -530,6 +666,7 @@ writer_transaction::~writer_transaction() {
   if (_savepoint.empty()) {
     rollback(_connection);
   } else {
+    discard_pending_after(_connection, _mark);
     static_cast<void>(execute_sql(_connection, std::format("ROLLBACK TO {}", _savepoint), "rollback nested transaction"));
     static_cast<void>(execute_sql(_connection, std::format("RELEASE {}", _savepoint), "release rolled back transaction"));
   }
@@ -539,6 +676,7 @@ auto writer_transaction::begin(std::string_view context) -> std::expected<void, 
   static std::atomic_uint64_t next_savepoint{};
   if (sqlite3_get_autocommit(_connection) == 0) {
     _savepoint = std::format("engine_nested_{}", next_savepoint.fetch_add(1U, std::memory_order_relaxed));
+    _mark      = pending_count(_connection);
   }
   auto result =
       execute_sql(_connection, _savepoint.empty() ? "BEGIN IMMEDIATE" : std::format("SAVEPOINT {}", _savepoint), context);
@@ -571,6 +709,7 @@ struct database::impl {
   auto operator=(impl const&) -> impl& = delete;
   ~impl() {
     if (connection != nullptr) {
+      forget_connection(connection);
       sqlite3_close_v2(connection);
     }
   }
@@ -638,6 +777,7 @@ auto database::close() -> std::expected<void, error> {
   if (!is_open()) {
     return {};
   }
+  forget_connection(_impl->connection);
   if (sqlite3_close(_impl->connection) != SQLITE_OK) {
     return std::unexpected(sqlite_error(_impl->connection, "close database"));
   }

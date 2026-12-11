@@ -59,6 +59,9 @@ auto read_run_row(sqlite3_stmt* row) -> std::expected<workflow_run, error>;
 auto initial_run_projection(sqlite3* connection, std::string_view id) -> std::expected<std::optional<workflow_run>, error>;
 auto read_event_row(sqlite3_stmt* row) -> std::expected<workflow_event, error>;
 auto insert_event(sqlite3* connection, const workflow_event& event) -> std::expected<void, error>;
+// With telemetry installed, makes the run lifecycle's spans and metrics from @p event, just appended on @p
+// connection, and queues them to be emitted once its transaction commits (ADR-0104; telemetry.cpp).
+auto observe_event(sqlite3* connection, const workflow_event& event) -> void;
 auto effect_name(activity_effect effect) noexcept -> std::string_view;
 auto parse_effect(std::string_view value) -> std::expected<activity_effect, error>;
 auto activity_status_name(activity_status status) noexcept -> std::string_view;
@@ -593,6 +596,7 @@ INSERT INTO workflow_events (
   if (sqlite3_step(value) != SQLITE_DONE) {
     return std::unexpected(constraint_error(connection, "insert workflow event"));
   }
+  observe_event(connection, event);
   return {};
 }
 

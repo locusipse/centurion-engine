@@ -7,6 +7,7 @@ module;
 module centurion.engine.telemetry;
 
 import std;
+import centurion.engine.crypto;
 
 namespace centurion::engine::telemetry {
 
@@ -319,6 +320,61 @@ auto emit(log_record item) -> void {
   if (auto const target = current()) {
     target->submit(std::move(item));
   }
+}
+
+namespace {
+
+// The value of one hex digit, or none.
+auto hex_digit(char digit) noexcept -> std::optional<std::uint8_t> {
+  if (digit >= '0' && digit <= '9') {
+    return static_cast<std::uint8_t>(digit - '0');
+  }
+  if (digit >= 'a' && digit <= 'f') {
+    return static_cast<std::uint8_t>(digit - 'a' + 10);
+  }
+  if (digit >= 'A' && digit <= 'F') {
+    return static_cast<std::uint8_t>(digit - 'A' + 10);
+  }
+  return std::nullopt;
+}
+
+// Fills @p into from the leading bytes of @p hex, which holds at least twice as many hex digits.
+template <std::size_t Size> auto from_hex(std::string_view hex, std::array<std::uint8_t, Size>& into) -> bool {
+  if (hex.size() < Size * 2) {
+    return false;
+  }
+  for (std::size_t index = 0; index < Size; ++index) {
+    auto const high = hex_digit(hex[index * 2]);
+    auto const low  = hex_digit(hex[(index * 2) + 1]);
+    if (!high || !low) {
+      return false;
+    }
+    into.at(index) = static_cast<std::uint8_t>((*high << 4U) | *low);
+  }
+  return true;
+}
+
+} // namespace
+
+auto trace_id_of(std::string_view identity) -> trace_id {
+  auto digits = std::string{};
+  for (auto const character : identity) {
+    if (character != '-') {
+      digits.push_back(character);
+    }
+  }
+  auto id = trace_id{};
+  if (digits.size() == 32 && from_hex(digits, id)) {
+    return id;
+  }
+  static_cast<void>(from_hex(crypto::sha256_hex(identity), id));
+  return id;
+}
+
+auto span_id_of(std::string_view identity, std::uint64_t sequence) -> span_id {
+  auto id = span_id{};
+  static_cast<void>(from_hex(crypto::sha256_hex(std::format("{}\n{}", identity, sequence)), id));
+  return id;
 }
 
 auto settings_from(environment const& lookup, std::string_view default_service_name)

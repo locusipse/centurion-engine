@@ -14,6 +14,7 @@ import centurion.engine.extension;
 import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
+import centurion.engine.telemetry;
 import centurion.engine.transport;
 import centurion.engine.wire;
 
@@ -2011,4 +2012,115 @@ TEST_CASE("daemon.stop retires a long-running, held daemon from any scope of its
   REQUIRE(run.has_value());
   REQUIRE(run->has_value());
   CHECK((*run)->status_ == store::run_status::waiting_signal);
+}
+
+namespace {
+
+namespace telemetry = centurion::engine::telemetry;
+
+// Keeps the spans and metric points a pipeline sends it.
+struct telemetry_record {
+  std::mutex                           mutex_;
+  std::vector<telemetry::span>         spans_;
+  std::vector<telemetry::metric_point> metrics_;
+};
+
+class telemetry_recorder final : public telemetry::exporter {
+  std::shared_ptr<telemetry_record> _into;
+
+public:
+  explicit telemetry_recorder(std::shared_ptr<telemetry_record> into) : _into(std::move(into)) {
+  }
+  auto export_spans(std::span<telemetry::span const> batch, std::chrono::steady_clock::time_point /*deadline*/) -> bool override {
+    std::scoped_lock const lock{_into->mutex_};
+    _into->spans_.insert(_into->spans_.end(), batch.begin(), batch.end());
+    return true;
+  }
+  auto export_metrics(std::span<telemetry::metric_point const> batch, std::chrono::steady_clock::time_point /*deadline*/)
+      -> bool override {
+    std::scoped_lock const lock{_into->mutex_};
+    _into->metrics_.insert(_into->metrics_.end(), batch.begin(), batch.end());
+    return true;
+  }
+  auto export_logs(std::span<telemetry::log_record const> /*batch*/, std::chrono::steady_clock::time_point /*deadline*/)
+      -> bool override {
+    return true;
+  }
+};
+
+auto attribute_text(telemetry::attributes const& attributes, std::string_view key) -> std::string {
+  for (auto const& attribute : attributes) {
+    if (attribute.key_ == key) {
+      if (auto const* value = std::get_if<std::string>(&attribute.value_)) {
+        return *value;
+      }
+    }
+  }
+  return {};
+}
+
+} // namespace
+
+TEST_CASE("each daemon request ends a daemon.request span and its duration, by operation and error code (ADR-0104)",
+          "[transport][telemetry]") {
+  auto recorded = std::make_shared<telemetry_record>();
+  auto pipeline = std::make_shared<telemetry::pipeline>(std::make_unique<telemetry_recorder>(recorded));
+  telemetry::install(pipeline);
+  {
+    auto       served = served_daemon{};
+    auto const run    = served.start(waits_for_signal, principal("alice"));
+    served.wait_until(run, store::run_status::waiting_signal);
+    {
+      auto alice = client{served.server_->socket()};
+      alice.hello("alice");
+      REQUIRE(alice.call(1, "run.list").outcome_.has_value());
+      auto const missing = alice.call(2, "run.get", R"({"run_id":"01a248f8-b455-7ae6-9b02-f01a5a8a1e7d"})");
+      REQUIRE_FALSE(missing.outcome_.has_value());
+      // A follow's span ends with its stream.
+      alice.send(wire::request{.id_ = 3, .op_ = "run.follow", .args_json_ = std::format(R"({{"run_id":"{}"}})", run)});
+      while (auto message = alice.next(1s)) {
+        REQUIRE(std::holds_alternative<wire::event>(*message));
+      }
+      alice.send(wire::cancel{.id_ = 3});
+      auto ended = alice.next();
+      REQUIRE(ended.has_value());
+      REQUIRE(std::holds_alternative<wire::stream_end>(*ended));
+    }
+    REQUIRE(pipeline->flush(5s));
+  }
+  REQUIRE(pipeline->flush(5s));
+  telemetry::install({});
+  pipeline->shutdown();
+
+  std::scoped_lock const lock{recorded->mutex_};
+  auto const             request_span = [&](std::string_view op) {
+    return std::ranges::find_if(recorded->spans_, [op](telemetry::span const& item) {
+      return item.name_ == "daemon.request" && attribute_text(item.attributes_, "operation") == op;
+    });
+  };
+  auto const listed = request_span("run.list");
+  REQUIRE(listed != recorded->spans_.end());
+  CHECK(listed->kind_ == telemetry::span_kind::server);
+  CHECK(attribute_text(listed->attributes_, "error_code") == "ok");
+  auto const got = request_span("run.get");
+  REQUIRE(got != recorded->spans_.end());
+  CHECK(attribute_text(got->attributes_, "error_code") == "not_found");
+  CHECK(got->status_ == telemetry::span_status::error);
+  CHECK(request_span("run.follow") != recorded->spans_.end());
+
+  auto const metric = [&](std::string_view name) {
+    return std::ranges::count_if(recorded->metrics_,
+                                 [name](telemetry::metric_point const& point) { return point.name_ == name; });
+  };
+  CHECK(metric("engine.daemon.request.duration") >= 3);
+  CHECK(metric("engine.follow.lag") >= 1);
+  // The connection opened and closed.
+  auto net = 0.0;
+  for (auto const& point : recorded->metrics_) {
+    if (point.name_ == "engine.daemon.connections") {
+      net += point.value_;
+    }
+  }
+  CHECK(metric("engine.daemon.connections") >= 2);
+  CHECK(net == 0.0);
 }

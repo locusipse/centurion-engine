@@ -224,6 +224,20 @@ export auto emit(metric_point item) -> void;
 /// @param item The record.
 export auto emit(log_record item) -> void;
 
+/// Returns the trace id a durable identity names: the 16 bytes of a UUID written as 32 hex digits (dashes ignored),
+/// such as a root run's UUIDv7, or the first 16 bytes of SHA-256 over @p identity when it is not one.
+/// @param identity The identity, such as a root run id.
+/// @return The trace id; the same for the same identity in every process.
+export [[nodiscard]] auto trace_id_of(std::string_view identity) -> trace_id;
+
+/// Returns the span id of the step that the record at @p sequence of @p identity closes: the first 8 bytes of SHA-256
+/// over the identity, a newline and the sequence in decimal (ADR-0104, "Emitted once"). A span is emitted only when
+/// its record commits, so the same step has the same id after a restart and is never emitted twice.
+/// @param identity The identity, such as a run id.
+/// @param sequence The closing record's sequence; 0 names the identity's own span, such as a run's.
+/// @return The span id.
+export [[nodiscard]] auto span_id_of(std::string_view identity, std::uint64_t sequence) -> span_id;
+
 /// Where an OTLP/HTTP exporter posts: `http://host[:port][/base]`.
 export struct endpoint {
   std::string   host_{};      ///< The host name or address, without brackets.

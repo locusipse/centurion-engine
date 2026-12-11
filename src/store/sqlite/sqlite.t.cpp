@@ -352,6 +352,54 @@ TEST_CASE("a writer transaction inside another becomes a savepoint", "[sqlite][t
   CHECK(query_text(raw, "select count(*) from t where v = 4") == "0");
 }
 
+TEST_CASE("after_commit runs an action once its outermost transaction commits, and drops it on a rollback",
+          "[sqlite][transaction][telemetry]") {
+  auto  connection = open_database(":memory:");
+  auto* raw        = connection.native_handle();
+  REQUIRE(sqlite::execute_sql(raw, "create table t (v integer)", "create").has_value());
+  auto ran = std::vector<std::string>{};
+  auto run = [&ran](std::string name) { return [&ran, name = std::move(name)] { ran.push_back(name); }; };
+
+  // No transaction open: at once.
+  sqlite::after_commit(raw, run("now"));
+  CHECK(ran == std::vector<std::string>{"now"});
+
+  // Inside a transaction: only after the outermost commit, not when a savepoint is released.
+  {
+    sqlite::writer_transaction outer(raw);
+    REQUIRE(outer.begin("outer").has_value());
+    sqlite::after_commit(raw, run("outer"));
+    {
+      sqlite::writer_transaction inner(raw);
+      REQUIRE(inner.begin("inner").has_value());
+      sqlite::after_commit(raw, run("kept"));
+      REQUIRE(inner.commit("inner").has_value());
+    }
+    {
+      sqlite::writer_transaction inner(raw);
+      REQUIRE(inner.begin("inner").has_value());
+      sqlite::after_commit(raw, run("rolled back with its savepoint"));
+      // Destroyed without commit: its action goes with its work.
+    }
+    CHECK(ran.size() == 1U);
+    REQUIRE(outer.commit("outer").has_value());
+  }
+  CHECK(ran == std::vector<std::string>{"now", "outer", "kept"});
+
+  // A rolled back transaction runs nothing, explicitly or when abandoned, and a later commit doesn't revive it.
+  REQUIRE(sqlite::execute_sql(raw, "BEGIN IMMEDIATE", "begin").has_value());
+  sqlite::after_commit(raw, run("explicit rollback"));
+  sqlite::rollback(raw);
+  {
+    sqlite::writer_transaction abandoned(raw);
+    REQUIRE(abandoned.begin("abandoned").has_value());
+    sqlite::after_commit(raw, run("abandoned"));
+  }
+  REQUIRE(sqlite::execute_sql(raw, "BEGIN IMMEDIATE", "begin").has_value());
+  REQUIRE(sqlite::execute_sql(raw, "COMMIT", "commit").has_value());
+  CHECK(ran == std::vector<std::string>{"now", "outer", "kept"});
+}
+
 TEST_CASE("constraint failures are classified", "[sqlite][helpers]") {
   auto  connection = open_database(":memory:");
   auto* raw        = connection.native_handle();

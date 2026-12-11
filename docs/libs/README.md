@@ -103,9 +103,52 @@ returns at once and nothing is sent.
   `centurion-workflow` does this at start ([CLI](../cli.md#telemetry)).
 
 The tests in `src/libs/telemetry/` are the contract, against a fake collector
-on loopback. The engine emits no signals yet: the run lifecycle's spans and
-metrics, and the bridge from `centurion.engine.log`, come next in the same
+on loopback. The bridge from `centurion.engine.log` comes next in the same
 change.
+
+### The run lifecycle's signals
+
+Emitted once, at the commit point, never from replay (ADR-0104, "Emitted
+once"). Every workflow event goes through the store's `insert_event`; with
+telemetry installed, it makes that event's spans and metric points there
+(`src/store/telemetry.cpp`) and hands them to
+`store::sqlite::after_commit`, which runs them after the outermost
+transaction on the connection commits and drops them on a rollback,
+including a rolled back savepoint. Workflow evaluation appends nothing, so a
+replay emits nothing; a committed event is never appended again, so a
+restart cannot emit a step twice.
+
+- **Identity.** A trace is a root run: its id is the root run's UUID
+  (`telemetry::trace_id_of`). A span closed by an event has the id
+  `span_id_of(run, sequence)`, the first 8 bytes of SHA-256 over the run id,
+  a newline and the sequence. A run's own span has `span_id_of(run, 0)`: its
+  evaluations, its attempts and its children name it as their parent before
+  it closes, so it cannot be keyed by its closing event.
+- **Spans.** `run`, from the run's creation to its terminal event
+  (`workflow.completed`, `.failed`, `.cancelled`, `.nondeterministic`); a
+  child run's is a child of its parent's `run` span in the root's trace, and
+  a detached run's links to the run that started it. `evaluation`, from a
+  `workflow.running` dispatch to the next event of the run that is not a
+  liveness record, with `events_replayed` and the closing event as
+  `outcome`. `activity.attempt`, from the attempt's start to the event that
+  ends it (`activity.completed`, `.failed`, `.retry_scheduled`,
+  `.reconciliation_required`, `.cancelled`), with the contract and its
+  version. `daemon.request`, from a request's arrival to its answer or its
+  stream's end, with `operation` and `error_code` (`ok` when it succeeded).
+- **Metrics** (milliseconds unless named): `engine.run.pickup_delay` (from
+  the event that made a run runnable to its dispatch),
+  `engine.evaluation.duration`, `engine.evaluation.events_replayed`
+  (events), `engine.activity.duration` (by `contract` and `outcome`),
+  `engine.store.transaction.duration` (by `outcome`, `commit` or
+  `rollback`) and `engine.store.busy_wait` (how long beginning a transaction
+  took), `engine.daemon.request.duration` (by `operation` and `error_code`),
+  `engine.daemon.connections` (up-down) and `engine.follow.lag` (events a
+  follow step was behind the run when it read).
+- **Attributes** carry ids, names, counts, outcomes and error codes, never a
+  run's input or result, a payload or an answer.
+- **Not yet:** `capability.call` spans (the effect log's rows are not workflow
+  events, so they need their own commit point), and a `daemon.request` span's
+  link to the run it starts or acts on.
 
 ## `centurion.engine.wire`
 

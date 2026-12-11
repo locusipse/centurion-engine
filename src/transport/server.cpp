@@ -22,6 +22,7 @@ import centurion.engine.json;
 import centurion.engine.notify;
 import centurion.engine.runtime;
 import centurion.engine.store;
+import centurion.engine.telemetry;
 import centurion.engine.version;
 import centurion.engine.wire;
 import :hub;
@@ -1275,6 +1276,16 @@ auto follow_once(reader& from, std::string_view run_id, std::uint64_t cursor, bo
   }
   // The run was read before its events, so a run read as settled has nothing after the events read here.
   step.settled_ = until_settled && !step.more_ && runtime::settled((*run)->status_);
+  // How far this step's reader is behind the run, in events, when it was read (ADR-0104).
+  if (telemetry::installed()) {
+    auto const behind = (*run)->last_event_sequence_ > step.cursor_ ? (*run)->last_event_sequence_ - step.cursor_ : 0U;
+    telemetry::emit(telemetry::metric_point{.name_       = "engine.follow.lag",
+                                            .unit_       = "{event}",
+                                            .instrument_ = telemetry::instrument::histogram,
+                                            .value_      = static_cast<double>(behind),
+                                            .attributes_ = {},
+                                            .time_       = std::chrono::system_clock::now()});
+  }
   return step;
 }
 
@@ -1576,6 +1587,13 @@ struct server::state {
     store::timestamp since_{};
   };
 
+  // When a request arrived and what it asked for, for its `daemon.request` span (ADR-0104).
+  struct request_timing {
+    std::string                           op_;
+    std::chrono::system_clock::time_point start_;
+    std::chrono::steady_clock::time_point started_;
+  };
+
   struct session {
     int                                      descriptor_{-1};
     wire::frame_reader                       reader_;
@@ -1589,6 +1607,7 @@ struct server::state {
     std::map<std::uint64_t, consumer_stream> consumer_streams_; // by request id
     ::uid_t                                  uid_{};            // the peer's, from its credentials at accept
     std::map<std::string, hold>              holds_;            // by hold id; released when the session closes
+    std::map<std::uint64_t, request_timing>  timings_;          // by request id, while telemetry is installed
   };
 
   // What a pool job hands back to the I/O thread.
@@ -1713,7 +1732,59 @@ struct server::state {
   // -------------------------------------------------------------------------
   // the I/O thread
 
+  // A request's answer, or the end of the stream it opened, ends its span: the operation, how long it took and its error
+  // code, never its arguments or result.
+  static auto finish_request(session& to, std::uint64_t request, std::optional<wire::status> failed) -> void {
+    auto found = to.timings_.find(request);
+    if (found == to.timings_.end()) {
+      return;
+    }
+    auto const timing = std::move(found->second);
+    to.timings_.erase(found);
+    auto const code = failed ? std::string{wire::to_string(*failed)} : std::string{"ok"};
+    auto const key  = crypto::random_hex_token();
+    telemetry::emit(telemetry::span{
+        .trace_id_       = telemetry::trace_id_of(key),
+        .span_id_        = telemetry::span_id_of(key, 0),
+        .parent_span_id_ = std::nullopt,
+        .name_           = "daemon.request",
+        .kind_           = telemetry::span_kind::server,
+        .start_          = timing.start_,
+        .end_            = std::chrono::system_clock::now(),
+        .status_         = failed ? telemetry::span_status::error : telemetry::span_status::unset,
+        .attributes_     = {{.key_ = "operation", .value_ = timing.op_}, {.key_ = "error_code", .value_ = code}},
+        .links_          = {},
+    });
+    telemetry::emit(telemetry::metric_point{
+        .name_       = "engine.daemon.request.duration",
+        .unit_       = "ms",
+        .instrument_ = telemetry::instrument::histogram,
+        .value_      = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - timing.started_).count(),
+        .attributes_ = {{.key_ = "operation", .value_ = timing.op_}, {.key_ = "error_code", .value_ = code}},
+        .time_       = std::chrono::system_clock::now(),
+    });
+  }
+
+  static auto connections_changed(double by) -> void {
+    if (telemetry::installed()) {
+      telemetry::emit(telemetry::metric_point{.name_       = "engine.daemon.connections",
+                                              .unit_       = "{connection}",
+                                              .instrument_ = telemetry::instrument::up_down_counter,
+                                              .value_      = by,
+                                              .attributes_ = {},
+                                              .time_       = std::chrono::system_clock::now()});
+    }
+  }
+
   auto send(session& to, wire::server_message const& message) -> void {
+    if (!to.timings_.empty()) {
+      if (auto const* answer = std::get_if<wire::response>(&message)) {
+        finish_request(to, answer->id_,
+                       answer->outcome_ ? std::nullopt : std::optional<wire::status>{answer->outcome_.error().code_});
+      } else if (auto const* ended = std::get_if<wire::stream_end>(&message)) {
+        finish_request(to, ended->id_, std::nullopt);
+      }
+    }
     auto body = wire::encode(message);
     if (!body) {
       body = wire::encode(
@@ -1782,6 +1853,11 @@ struct server::state {
     if (to.open_.contains(message.id_) || to.followers_.contains(message.id_) || to.consumer_streams_.contains(message.id_)) {
       answer(invalid(std::format("request id {} is already open", message.id_)));
       return;
+    }
+    if (telemetry::installed()) {
+      to.timings_.insert_or_assign(message.id_, request_timing{.op_      = message.op_,
+                                                               .start_   = std::chrono::system_clock::now(),
+                                                               .started_ = std::chrono::steady_clock::now()});
     }
     if (to.open_.size() + to.followers_.size() + to.consumer_streams_.size() >= options_.max_in_flight_) {
       answer(failure{.code_         = wire::status::resource_exhausted,
@@ -2535,6 +2611,7 @@ struct server::state {
       return;
     }
     ::close(found->second.descriptor_);
+    connections_changed(-1.0);
     auto const held = !found->second.holds_.empty();
     sessions_.erase(found); // destroys the followers' notifier subscriptions, here on the I/O thread
     // A hold lives no longer than its connection (ADR-0026): closing releases every hold it took.
@@ -2574,7 +2651,9 @@ struct server::state {
                                                  .streams_          = 0,
                                                  .consumer_streams_ = {},
                                                  .uid_              = *uid,
-                                                 .holds_            = {}});
+                                                 .holds_            = {},
+                                                 .timings_          = {}});
+      connections_changed(1.0);
     }
   }
 
