@@ -120,6 +120,13 @@ struct server_encoder {
     out_.key("max_frame_bytes").value(value.limits_.max_frame_bytes_);
     out_.key("max_in_flight").value(value.limits_.max_in_flight_);
     out_.end_object();
+    // Added within protocol 1 (ADR-0026); left out when empty, as a daemon before them sent neither.
+    if (!value.server_.empty()) {
+      out_.key("server").value(value.server_);
+    }
+    if (!value.contracts_.empty()) {
+      out_.key("contracts").value(value.contracts_);
+    }
   }
   auto operator()(response const& value) const -> void {
     out_.key("type").value("response").key("id").value(value.id_);
@@ -452,7 +459,9 @@ auto parse_server_message(std::string_view body) -> std::expected<server_message
                           .engine_    = std::move(*engine),
                           .principal_ = std::move(*principal),
                           .ops_       = {},
-                          .limits_    = {}};
+                          .limits_    = {},
+                          .server_    = {},
+                          .contracts_ = {}};
     for (auto const op : *ops) {
       auto name = op.get<std::string>();
       if (!name) {
@@ -468,6 +477,13 @@ auto parse_server_message(std::string_view body) -> std::expected<server_message
       }
       result.limits_ = {.max_frame_bytes_ = *frame_bytes, .max_in_flight_ = *in_flight};
     }
+    auto server    = read_or<std::string>(root, "server", {});
+    auto contracts = read_or<std::string>(root, "contracts", {});
+    if (!server || !contracts) {
+      return std::unexpected(!server ? server.error() : contracts.error());
+    }
+    result.server_    = std::move(*server);
+    result.contracts_ = std::move(*contracts);
     return result;
   }
   if (frame->type_ == "response") {

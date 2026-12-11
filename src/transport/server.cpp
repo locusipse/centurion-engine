@@ -36,12 +36,22 @@ constexpr std::array operation_names{
     std::string_view{"run.follow"},         std::string_view{"run.pause"},        std::string_view{"run.resume"},
     std::string_view{"run.cancel"},         std::string_view{"run.signal"},       std::string_view{"interaction.list"},
     std::string_view{"interaction.answer"}, std::string_view{"activity.pending"}, std::string_view{"run.effects"},
+    std::string_view{"daemon.status"},      std::string_view{"daemon.stop"},      std::string_view{"daemon.hold"},
+    std::string_view{"daemon.release"},
 };
 
 constexpr std::array read_operation_names{
     std::string_view{"bundle.list"},      std::string_view{"bundle.get"},  std::string_view{"run.get"},
     std::string_view{"run.list"},         std::string_view{"run.follow"},  std::string_view{"interaction.list"},
-    std::string_view{"activity.pending"}, std::string_view{"run.effects"},
+    std::string_view{"activity.pending"}, std::string_view{"run.effects"}, std::string_view{"daemon.status"},
+};
+
+// The daemon's own operations (ADR-0026), answered on the I/O thread from its state, never from the store.
+constexpr std::array daemon_operation_names{
+    std::string_view{"daemon.status"},
+    std::string_view{"daemon.stop"},
+    std::string_view{"daemon.hold"},
+    std::string_view{"daemon.release"},
 };
 
 // The engine's direct actions on a run, which a daemon may withhold from socket callers (ADR-0099).
@@ -1409,6 +1419,19 @@ auto served_operations() -> std::span<std::string_view const> {
   return operation_names;
 }
 
+auto contracts_digest(std::span<std::string const> qualified_names) -> std::string {
+  auto names = std::vector<std::string_view>{qualified_names.begin(), qualified_names.end()};
+  std::ranges::sort(names);
+  auto const repeated = std::ranges::unique(names);
+  names.erase(repeated.begin(), repeated.end());
+  auto lines = std::string{};
+  for (auto const name : names) {
+    lines += name;
+    lines += '\n';
+  }
+  return crypto::sha256_hex(lines);
+}
+
 // ---------------------------------------------------------------------------
 // the consumer operation context (ADR-0098)
 
@@ -1547,6 +1570,12 @@ struct server::state {
     std::uint64_t                generation_{}; // tells this stream's jobs from an earlier stream's under a reused id
   };
 
+  // A hold a connection took (ADR-0026, "Holds"): the daemon stays up while it lasts.
+  struct hold {
+    std::string      reason_;
+    store::timestamp since_{};
+  };
+
   struct session {
     int                                      descriptor_{-1};
     wire::frame_reader                       reader_;
@@ -1558,6 +1587,8 @@ struct server::state {
     std::map<std::uint64_t, follower>        followers_; // by request id
     std::uint64_t                            streams_{}; // streams opened, followers and a consumer's, for their generations
     std::map<std::uint64_t, consumer_stream> consumer_streams_; // by request id
+    ::uid_t                                  uid_{};            // the peer's, from its credentials at accept
+    std::map<std::string, hold>              holds_;            // by hold id; released when the session closes
   };
 
   // What a pool job hands back to the I/O thread.
@@ -1594,6 +1625,9 @@ struct server::state {
   std::shared_ptr<detail::hub>                                  hub_;       // remote workers, or none
   std::map<std::string, consumer_operation const*, std::less<>> consumers_; // into `options_.operations_`, by name
   std::string                                                   engine_version_;
+  std::string                                                   server_name_; // `welcome.server`
+  std::string                                                   contracts_;   // `welcome.contracts`
+  std::chrono::steady_clock::time_point                         started_{std::chrono::steady_clock::now()};
   int                                                           listener_{-1};
   std::array<int, 2>                                            wake_{-1, -1};
   std::atomic_bool                                              stopping_{false};
@@ -1602,9 +1636,13 @@ struct server::state {
   std::atomic_bool        retiring_{false};
   mutable std::mutex      retire_mutex_;
   std::condition_variable retired_;
-  bool                    listener_closed_{}; // I/O thread; read by `stop` after joining it
+  bool                    listener_closed_{};     // I/O thread; read by `stop` after joining it
+  std::atomic_bool        stop_requested_{false}; // a client sent `daemon.stop`
   // Since when no request has been in flight, for the idle check; I/O thread only.
   std::optional<std::chrono::steady_clock::time_point> quiet_since_;
+  // When the last hold was released, from which the cooldown runs again; I/O thread only.
+  std::optional<std::chrono::steady_clock::time_point> unheld_since_;
+  std::uint64_t                                        next_hold_{1};
   std::thread                                          io_;
   std::vector<std::thread>                             pool_;
 
@@ -1693,7 +1731,7 @@ struct server::state {
     to.closing_ = true;
   }
 
-  auto handshake(std::uint64_t, session& to, wire::client_message const& message, ::uid_t uid) -> void {
+  auto handshake(std::uint64_t, session& to, wire::client_message const& message) -> void {
     auto const* hello = std::get_if<wire::hello>(&message);
     if (hello == nullptr) {
       refuse(to, wire::status::protocol, "the first frame must be hello");
@@ -1710,7 +1748,7 @@ struct server::state {
     }
     // The daemon's own uid, the only one admitted, is principals by scope (ADR-0027): `--principal alice` in-process is
     // the same owner. Another uid would be `unix:<uid>:<scope>`.
-    to.principal_ = uid == ::geteuid() ? hello->scope_ : std::format("unix:{}:{}", uid, hello->scope_);
+    to.principal_ = to.uid_ == ::geteuid() ? hello->scope_ : std::format("unix:{}:{}", to.uid_, hello->scope_);
     to.greeted_   = true;
     auto names    = options_.read_only_ ? std::span<std::string_view const>{read_operation_names} : served_operations();
     auto ops      = std::vector<std::string>{};
@@ -1728,12 +1766,13 @@ struct server::state {
         ops.push_back(operation.name_);
       }
     }
-    send(to,
-         wire::welcome{.protocol_  = *chosen,
-                       .engine_    = engine_version_,
-                       .principal_ = to.principal_,
-                       .ops_       = std::move(ops),
-                       .limits_    = {.max_frame_bytes_ = options_.max_frame_bytes_, .max_in_flight_ = options_.max_in_flight_}});
+    send(to, wire::welcome{.protocol_  = *chosen,
+                           .engine_    = engine_version_,
+                           .principal_ = to.principal_,
+                           .ops_       = std::move(ops),
+                           .limits_ = {.max_frame_bytes_ = options_.max_frame_bytes_, .max_in_flight_ = options_.max_in_flight_},
+                           .server_ = server_name_,
+                           .contracts_ = contracts_});
   }
 
   auto request(std::uint64_t id, session& to, wire::request const& message) -> void {
@@ -1776,6 +1815,18 @@ struct server::state {
       answer(failure{.code_         = wire::status::unsupported,
                      .message_      = std::format("this daemon does not serve {}", op),
                      .details_json_ = "{}"});
+      return;
+    }
+    if (std::ranges::contains(daemon_operation_names, op)) {
+      auto outcome = daemon_request(to, message);
+      auto stops   = op == "daemon.stop" && outcome.has_value();
+      send(to, wire::response{.id_ = message.id_, .outcome_ = std::move(outcome)});
+      // ADR-0026, "Retiring and stopping": an explicit stop goes through the retire sequence, whatever the idle state
+      // and whatever holds there are. From here every new request, on any connection, is refused as retiring.
+      if (stops) {
+        stop_requested_.store(true);
+        retire_now();
+      }
       return;
     }
     if (op == "run.follow") {
@@ -2413,7 +2464,6 @@ struct server::state {
       }
       break;
     }
-    auto const uid = ::geteuid();
     while (!to.closing_) {
       auto body = to.reader_.next();
       if (!body) {
@@ -2429,7 +2479,7 @@ struct server::state {
         return;
       }
       if (!to.greeted_) {
-        handshake(id, to, *message, uid);
+        handshake(id, to, *message);
         continue;
       }
       if (auto const* asked = std::get_if<wire::request>(&*message)) {
@@ -2485,7 +2535,12 @@ struct server::state {
       return;
     }
     ::close(found->second.descriptor_);
+    auto const held = !found->second.holds_.empty();
     sessions_.erase(found); // destroys the followers' notifier subscriptions, here on the I/O thread
+    // A hold lives no longer than its connection (ADR-0026): closing releases every hold it took.
+    if (held) {
+      released_hold();
+    }
     if (hub_) {
       hub_->disconnect(id); // what a worker held is lost at once (ADR-0014)
     }
@@ -2517,7 +2572,9 @@ struct server::state {
                                                  .open_             = {},
                                                  .followers_        = {},
                                                  .streams_          = 0,
-                                                 .consumer_streams_ = {}});
+                                                 .consumer_streams_ = {},
+                                                 .uid_              = *uid,
+                                                 .holds_            = {}});
     }
   }
 
@@ -2607,14 +2664,21 @@ struct server::state {
     retired_.notify_all();
   }
 
-  // The idle conjunction, the server's side: no request in flight, and the runtime idle (`runtime::idle`), both for
-  // the whole cooldown. Retires when it holds; otherwise returns when to look again, or none when there is no need.
-  auto check_idle() -> std::optional<std::chrono::steady_clock::time_point> {
-    if (!options_.idle_exit_ || retiring_.load()) {
-      return std::nullopt;
+  // Why the daemon is not retiring now (ADR-0026), the first conjunct of the idle check that fails, and while it waits
+  // out its cooldown, when that ends. Keeps `quiet_since_` as the check does.
+  struct stay {
+    std::string_view                                     reason_; // `none` once the cooldown has passed
+    std::optional<std::chrono::steady_clock::time_point> due_{};  // while `within_cooldown`
+  };
+
+  auto stay_reason(std::chrono::steady_clock::time_point now) -> stay {
+    if (retiring_.load()) {
+      return {.reason_ = "retiring"};
     }
-    auto const now  = std::chrono::steady_clock::now();
-    auto       open = std::size_t{};
+    if (!options_.idle_exit_) {
+      return {.reason_ = "long_running"};
+    }
+    auto open = std::size_t{};
     for (auto const& [id, to] : sessions_) {
       open += to.open_.size();
     }
@@ -2626,22 +2690,173 @@ struct server::state {
     // A worker's claim that waits for work is an idle connection, not a request in flight.
     if (writing || open > (hub_ ? hub_->waiting_claims() : 0U)) {
       quiet_since_.reset();
-      return now + idle_recheck;
+      return {.reason_ = "request_in_flight"};
     }
     if (!quiet_since_) {
       quiet_since_ = now;
     }
     auto const engine = host_->idle();
+    if (engine.reason_ == runtime::busy_reason::armed_timer) {
+      return {.reason_ = "armed_timer"};
+    }
     if (engine.reason_ != runtime::busy_reason::none || !engine.since_) {
-      return now + idle_recheck;
+      return {.reason_ = "active_work"};
+    }
+    if (holds() != 0) {
+      return {.reason_ = "held"};
     }
     // The cooldown runs from when the last conjunct turned true.
-    auto const due = std::max(*engine.since_, *quiet_since_) + *options_.idle_exit_;
+    auto from = std::max(*engine.since_, *quiet_since_);
+    if (unheld_since_) {
+      from = std::max(from, *unheld_since_);
+    }
+    auto const due = from + *options_.idle_exit_;
     if (now >= due) {
+      return {.reason_ = "none"};
+    }
+    return {.reason_ = "within_cooldown", .due_ = due};
+  }
+
+  // The idle conjunction: no request in flight, the runtime idle (`runtime::idle`) and no hold, all for the whole
+  // cooldown. Retires when it holds; otherwise returns when to look again, or none when there is no need.
+  auto check_idle() -> std::optional<std::chrono::steady_clock::time_point> {
+    if (!options_.idle_exit_ || retiring_.load()) {
+      return std::nullopt;
+    }
+    auto const now     = std::chrono::steady_clock::now();
+    auto const staying = stay_reason(now);
+    if (staying.reason_ == "none") {
       retire_now();
       return std::nullopt;
     }
-    return std::min(due, now + idle_recheck);
+    if (staying.due_) {
+      return std::min(*staying.due_, now + idle_recheck);
+    }
+    return now + idle_recheck;
+  }
+
+  // -------------------------------------------------------------------------
+  // the daemon's own operations (ADR-0026), on the I/O thread
+
+  auto holds() const -> std::size_t {
+    auto count = std::size_t{};
+    for (auto const& [id, to] : sessions_) {
+      count += to.holds_.size();
+    }
+    return count;
+  }
+
+  // A hold went away; when it was the last, the cooldown starts from now, like any other conjunct turning true.
+  auto released_hold() -> void {
+    if (holds() == 0) {
+      unheld_since_ = std::chrono::steady_clock::now();
+    }
+  }
+
+  auto daemon_status() -> std::expected<std::string, failure> {
+    auto const now     = std::chrono::steady_clock::now();
+    auto const staying = stay_reason(now);
+    auto const millis  = [](auto duration) {
+      return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(duration).count());
+    };
+    auto out = json::writer{};
+    out.begin_object();
+    out.key("server").value(server_name_).key("engine").value(engine_version_).key("contracts").value(contracts_);
+    out.key("pid").value(static_cast<std::int64_t>(::getpid()));
+    out.key("mode").value(options_.idle_exit_ ? "on_demand" : "long_running");
+    out.key("idle_exit_ms");
+    if (options_.idle_exit_) {
+      out.value(millis(*options_.idle_exit_));
+    } else {
+      out.null();
+    }
+    out.key("uptime_ms").value(millis(now - started_));
+    out.key("reason").value(staying.reason_);
+    if (staying.due_) {
+      out.key("retires_in_ms").value(millis(*staying.due_ - now));
+    }
+    out.key("connections").value(static_cast<std::uint64_t>(sessions_.size()));
+    // Every connection's holds, oldest first.
+    auto listed = std::vector<std::tuple<store::timestamp, std::string_view, std::string_view, hold const*>>{};
+    for (auto const& [id, to] : sessions_) {
+      for (auto const& [hold_id, held] : to.holds_) {
+        listed.emplace_back(held.since_, hold_id, to.principal_, &held);
+      }
+    }
+    std::ranges::sort(listed, {}, [](auto const& entry) { return std::pair{std::get<0>(entry), std::get<1>(entry)}; });
+    out.key("holds").begin_array();
+    for (auto const& [since, hold_id, holder, held] : listed) {
+      out.begin_object().key("id").value(hold_id).key("reason").value(held->reason_);
+      out.key("principal").value(holder).key("since").value(timestamp_text(since)).end_object();
+    }
+    out.end_array().end_object();
+    return finished(out);
+  }
+
+  auto daemon_request(session& to, wire::request const& message) -> std::expected<std::string, failure> {
+    auto const& op = message.op_;
+    if (op == "daemon.status") {
+      if (auto args = arguments::parse(message.args_json_, {}); !args) {
+        return std::unexpected(args.error());
+      }
+      return daemon_status();
+    }
+    // Stopping and holding spend the owner's resources: only the daemon's own uid may, whatever its scope. Every peer
+    // admitted today has that uid (ADR-0014); this keeps the rule should another uid ever be admitted.
+    if (to.uid_ != ::geteuid()) {
+      return std::unexpected(failure{.code_         = wire::status::unsupported,
+                                     .message_      = std::format("only the daemon's own uid may call {}", op),
+                                     .details_json_ = "{}"});
+    }
+    if (op == "daemon.stop") {
+      if (auto args = arguments::parse(message.args_json_, {}); !args) {
+        return std::unexpected(args.error());
+      }
+      // The caller retires the daemon once this answer is queued, so the caller hears it before any `end` frame.
+      return std::string{R"({"retiring":true})"};
+    }
+    if (op == "daemon.hold") {
+      auto args = arguments::parse(message.args_json_, {"reason"});
+      if (!args) {
+        return std::unexpected(args.error());
+      }
+      auto reason = args->text("reason", false);
+      if (!reason) {
+        return std::unexpected(reason.error());
+      }
+      auto text = reason->value_or(std::string{});
+      if (text.size() > max_hold_reason_bytes) {
+        return std::unexpected(invalid(std::format("arg \"reason\" is longer than {} bytes", max_hold_reason_bytes)));
+      }
+      if (to.holds_.size() >= max_holds_per_connection) {
+        return std::unexpected(
+            failure{.code_         = wire::status::resource_exhausted,
+                    .message_      = std::format("a connection may take at most {} holds", max_holds_per_connection),
+                    .details_json_ = "{}"});
+      }
+      auto hold_id = std::format("hold-{}", next_hold_++);
+      to.holds_.emplace(hold_id, hold{.reason_ = std::move(text), .since_ = runtime::utc_now()});
+      auto out = json::writer{};
+      out.begin_object().key("hold_id").value(hold_id).end_object();
+      return finished(out);
+    }
+    // daemon.release
+    auto args = arguments::parse(message.args_json_, {"hold_id"});
+    if (!args) {
+      return std::unexpected(args.error());
+    }
+    auto hold_id = args->text("hold_id", true);
+    if (!hold_id) {
+      return std::unexpected(hold_id.error());
+    }
+    // A connection releases only its own holds; another's is not found, as an unknown one is.
+    auto const found = to.holds_.find(**hold_id);
+    if (found == to.holds_.end()) {
+      return std::unexpected(not_found_message(std::format("hold {} is not held by this connection", **hold_id)));
+    }
+    to.holds_.erase(found);
+    released_hold();
+    return std::string{R"({"released":true})"};
   }
 
   auto io_thread() -> void {
@@ -2797,6 +3012,8 @@ auto server::start(runtime::runtime& host, daemon_lock const& lock, serve_option
     s->consumers_.emplace(operation.name_, &operation);
   }
   s->engine_version_ = version::to_string(version::current);
+  s->server_name_    = s->options_.server_.empty() ? std::format("centurion-engine {}", s->engine_version_) : s->options_.server_;
+  s->contracts_      = contracts_digest(host.contract_names());
   auto listener      = listen_at(s->socket_);
   if (!listener) {
     return std::unexpected(std::move(listener.error()));
@@ -2828,6 +3045,10 @@ auto server::retire() -> void {
   }
   _state->retire_requested_.store(true);
   _state->wake();
+}
+
+auto server::stop_requested() const noexcept -> bool {
+  return _state && _state->stop_requested_.load();
 }
 
 auto server::retiring() const noexcept -> bool {

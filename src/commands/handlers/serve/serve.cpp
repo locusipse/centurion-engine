@@ -138,7 +138,9 @@ auto serve(cli::arguments const& args, context& invocation) -> exit_code {
   }
   // ADR-0026, "Retiring and stopping": an interrupt goes through the same sequence as an idle retirement. Stop
   // accepting and refuse new requests as retiring; drain the scheduler, bounded; then exit, which releases the lock.
-  invocation.err_ << (stop_requested.load() ? "stopping\n" : "retiring: idle\n");
+  invocation.err_ << (stop_requested.load()         ? "stopping\n"
+                      : listening->stop_requested() ? "stopping: daemon.stop\n"
+                                                    : "retiring: idle\n");
   invocation.err_.flush();
   listening->retire();
   // The I/O thread takes steps 1 and 2 at once; the drain waits for them, so no request reaches a stopping runtime.

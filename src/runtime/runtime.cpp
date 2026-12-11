@@ -150,6 +150,7 @@ struct runtime::state {
   std::unique_ptr<activity::activity_worker>     activity_worker;
   std::string                                    default_engine_version;
   std::vector<std::string>                       resolvable_contracts;
+  std::vector<std::string>                       contract_names; // the extension contracts served, sorted
   std::unique_ptr<async::thread_executor>        executor;
   std::unique_ptr<scheduler::scheduler>          scheduler;
   std::unique_ptr<async::task_scope>             scope;
@@ -727,7 +728,9 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
       }
       resolvable_contracts->push_back(contract_id);
       s.resolvable_contracts.push_back(contract_id);
+      s.contract_names.push_back(qualified_name);
     }
+    std::ranges::sort(s.contract_names);
     recorded_contract_ids = *contract_ids;
     for (auto const api : {lua::host_api::durable_v3, lua::host_api::durable_v4}) {
       if (auto registered = register_lua(api, lua::make_evaluator(api, lua::make_contract_resolver(extensions, *contract_ids)));
@@ -1177,6 +1180,10 @@ auto runtime::pending_activities(std::optional<std::string_view> run_id)
     return std::unexpected(error(error_code::store, std::string(groups.error().message())));
   }
   return std::move(*groups);
+}
+
+auto runtime::contract_names() const -> std::span<std::string const> {
+  return _state->contract_names;
 }
 
 auto runtime::served() const -> served_activities {
