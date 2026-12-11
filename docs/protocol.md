@@ -120,6 +120,15 @@ A client reads a code it doesn't know as `internal`.
   `invalid`, so a typo is never silently ignored.
 - A new operation is additive. A client discovers it from `ops` in
   `welcome`.
+- A daemon may serve fewer operations than protocol 1 defines. One started
+  with `serve_options::direct_actions_` false withholds `interaction.answer`
+  and `run.signal`: they are left out of `ops`, and both answer
+  `unsupported` to every caller, whatever its scope, before any store work.
+  A consumer that does this serves its own operations as the route to them
+  ([Consumer operations](#consumer-operations);
+  [ADR-0099](https://github.com/locusipse/products/blob/main/centurion/adrs/0099-a-daemon-may-withhold-direct-actions.md)).
+  Within one uid this is a route rule, not an authority: a process that opens
+  the database itself still answers and signals.
 - Anything else is protocol 2, offered alongside 1 for at least one release.
 
 ## Operations

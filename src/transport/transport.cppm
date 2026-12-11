@@ -235,9 +235,14 @@ export struct serve_options {
   bool                      read_only_{false}; ///< Serve queries and run following only. Incompatible with a worker hub.
   std::vector<consumer_operation>
       operations_{}; ///< A consumer's own operations (ADR-0098), listed in `welcome` after the engine's.
+  /// Serve `interaction.answer` and `run.signal` to socket callers (ADR-0099). When false, both are left out of
+  /// `welcome` and answer `unsupported` to every caller, whatever its scope, before any store work; a consumer
+  /// mutation still reaches them as its caller through `operation_context`.
+  bool direct_actions_{true};
 };
 
-/// The protocol 1 operations this server serves.
+/// The protocol 1 operations a server serves with the default options. One started with
+/// `serve_options::direct_actions_` false leaves out `interaction.answer` and `run.signal` (ADR-0099).
 /// @return The names, as `welcome` lists them.
 export [[nodiscard]] auto served_operations() -> std::span<std::string_view const>;
 

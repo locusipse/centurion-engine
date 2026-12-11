@@ -9,6 +9,7 @@
 
 import std;
 import centurion.engine.async;
+import centurion.engine.crypto;
 import centurion.engine.extension;
 import centurion.engine.json;
 import centurion.engine.runtime;
@@ -25,6 +26,7 @@ namespace wire      = centurion::engine::wire;
 namespace json      = centurion::engine::json;
 namespace extension = centurion::engine::extension;
 namespace async     = centurion::engine::async;
+namespace crypto    = centurion::engine::crypto;
 
 using namespace std::chrono_literals;
 
@@ -1478,4 +1480,135 @@ TEST_CASE("a consumer stream sends its events, ends terminal, cancelled or shutd
   REQUIRE(std::holds_alternative<wire::stream_end>(*stopped));
   CHECK(std::get<wire::stream_end>(*stopped).reason_ == wire::end_reason::shutdown);
   CHECK(std::get<wire::stream_end>(*stopped).id_ == 2);
+}
+
+// ---------------------------------------------------------------------------
+// withheld direct actions (ADR-0099)
+
+TEST_CASE("a daemon serves interaction.answer and run.signal directly unless told not to", "[transport][withheld]") {
+  CHECK(transport::serve_options{}.direct_actions_);
+  auto served = served_daemon{};
+  auto caller = client{served.server_->socket()};
+  auto ops    = caller.hello("owner").ops_;
+  CHECK(std::ranges::contains(ops, "interaction.answer"));
+  CHECK(std::ranges::contains(ops, "run.signal"));
+}
+
+TEST_CASE("a daemon without direct actions withholds answers and signals from every scope, before any store work",
+          "[transport][withheld]") {
+  auto fixture            = consumer_fixture{};
+  auto options            = served_with(fixture.operations());
+  options.direct_actions_ = false;
+  auto       served       = served_daemon{std::move(options)};
+  auto const asked        = served.start(asks_approval, principal("owner"));
+  auto const waiting      = served.start(waits_for_signal, principal("owner"));
+  served.wait_until(asked, store::run_status::waiting_user);
+  served.wait_until(waiting, store::run_status::waiting_signal);
+
+  // `welcome` leaves out exactly the two, and still lists the rest and the consumer's operations.
+  auto owner = client{served.server_->socket()};
+  auto ops   = owner.hello("owner").ops_;
+  CHECK_FALSE(std::ranges::contains(ops, "interaction.answer"));
+  CHECK_FALSE(std::ranges::contains(ops, "run.signal"));
+  CHECK(ops.size() == transport::served_operations().size() - 2 + 5);
+  for (auto const* kept : {"interaction.list", "run.pause", "run.cancel", "run.start_script", "mediavault.approve"}) {
+    CHECK(std::ranges::contains(ops, kept));
+  }
+  auto const interaction = field(*owner.call(1, "interaction.list").outcome_, "/interactions/0/id");
+
+  // Every scope is refused the same, the run's owner too: no scope name is privileged.
+  auto id = std::uint64_t{10};
+  for (auto const* scope : {"owner", "default", "centuriond"}) {
+    auto other = client{served.server_->socket()};
+    other.hello(scope);
+    auto answered = other.call(++id, "interaction.answer",
+                               std::format(R"({{"interaction_id":{},"answer":"approve","request_key":"a1"}})", interaction));
+    REQUIRE_FALSE(answered.outcome_.has_value());
+    CHECK(answered.outcome_.error().code_ == wire::status::unsupported);
+    auto signalled = other.call(++id, "run.signal", signal_args(waiting, "go", "s1"));
+    REQUIRE_FALSE(signalled.outcome_.has_value());
+    CHECK(signalled.outcome_.error().code_ == wire::status::unsupported);
+  }
+  // Refused before validation as well: bad args are still unsupported, not invalid.
+  auto garbled = owner.call(2, "run.signal", "{\"nope\":1}");
+  REQUIRE_FALSE(garbled.outcome_.has_value());
+  CHECK(garbled.outcome_.error().code_ == wire::status::unsupported);
+
+  // Nothing was written: the runs still wait, and the refused key is new to the request ledger.
+  CHECK(field(*owner.call(3, "run.get", std::format(R"({{"run_id":"{}"}})", asked)).outcome_, "/run/status") ==
+        R"("waiting_user")");
+  auto later = served.caller_->signal(rt::signal_send{.run_id_       = waiting,
+                                                      .name_         = "later",
+                                                      .payload_json_ = "{}",
+                                                      .principal_    = principal("owner"),
+                                                      .lineage_ref_  = std::nullopt,
+                                                      .request_key_  = "s1"});
+  REQUIRE(later.has_value());
+  CHECK_FALSE(later->replayed_);
+
+  // A consumer mutation is the route: it answers and signals as its caller, so a stranger's run is not_found.
+  auto stranger = client{served.server_->socket()};
+  stranger.hello("stranger");
+  auto stolen = stranger.call(1, "mediavault.approve", std::format(R"({{"interaction_id":{},"request_key":"a1"}})", interaction));
+  REQUIRE_FALSE(stolen.outcome_.has_value());
+  CHECK(stolen.outcome_.error().code_ == wire::status::not_found);
+  auto nudged = stranger.call(2, "mediavault.rescan", std::format(R"({{"run_id":"{}","request_key":"r1"}})", waiting));
+  REQUIRE_FALSE(nudged.outcome_.has_value());
+  CHECK(nudged.outcome_.error().code_ == wire::status::not_found);
+  auto approved = owner.call(4, "mediavault.approve", std::format(R"({{"interaction_id":{},"request_key":"a1"}})", interaction));
+  REQUIRE(approved.outcome_.has_value());
+  CHECK(field(*approved.outcome_, "/outcome") == R"("answered")");
+  served.wait_until(asked, store::run_status::completed);
+  auto rescanned = owner.call(5, "mediavault.rescan", std::format(R"({{"run_id":"{}","request_key":"r1"}})", waiting));
+  REQUIRE(rescanned.outcome_.has_value());
+  CHECK(field(*rescanned.outcome_, "/outcome") == R"("delivered")");
+  served.wait_until(waiting, store::run_status::completed);
+}
+
+TEST_CASE("withholding direct actions binds socket callers only: an in-process runtime still answers and signals",
+          "[transport][withheld]") {
+  // ADR-0099 is a route rule, not an authority: a process of the daemon's uid that opens the database itself (here,
+  // `caller_`, its own runtime over the same file) answers and signals as before. Consumers name this as their gap.
+  auto options            = transport::serve_options{};
+  options.direct_actions_ = false;
+  auto       served       = served_daemon{std::move(options)};
+  auto const owner        = principal("owner");
+  auto const asked        = served.start(asks_approval, owner);
+  auto const waiting      = served.start(waits_for_signal, owner);
+  served.wait_until(asked, store::run_status::waiting_user);
+  served.wait_until(waiting, store::run_status::waiting_signal);
+
+  auto reader = client{served.server_->socket()};
+  reader.hello("owner");
+  auto listed = reader.call(1, "interaction.list");
+  REQUIRE(listed.outcome_.has_value());
+  auto quoted = field(*listed.outcome_, "/interactions/0/id");
+  REQUIRE(quoted.size() > 2);
+  auto const id       = quoted.substr(1, quoted.size() - 2);
+  auto const response = std::string{R"("approve")"};
+  auto const digest   = crypto::sha256_hex(response);
+  auto       answered = served.caller_->interactions().answer(store::interaction_answer_request{
+      .lineage_ref_           = std::nullopt,
+      .interaction_id_        = id,
+      .response_json_         = response,
+      .response_sha256_       = digest,
+      .expected_run_sequence_ = std::nullopt,
+      .event_id_              = served.caller_->new_identifier(),
+      .correlation_id_        = id,
+      .answered_at_           = rt::utc_now(),
+      .request_ = store::request_identity{.scope_            = owner,
+                                          .key_              = "in-process-answer",
+                                          .operation_digest_ = crypto::sha256_hex(std::format("answer\n{}\n\n{}", id, digest))},
+  });
+  REQUIRE(answered.has_value());
+  served.wait_until(asked, store::run_status::completed);
+
+  auto signalled = served.caller_->signal(rt::signal_send{.run_id_       = waiting,
+                                                          .name_         = "go",
+                                                          .payload_json_ = "{}",
+                                                          .principal_    = owner,
+                                                          .lineage_ref_  = std::nullopt,
+                                                          .request_key_  = "in-process-signal"});
+  REQUIRE(signalled.has_value());
+  served.wait_until(waiting, store::run_status::completed);
 }
