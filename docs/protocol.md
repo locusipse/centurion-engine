@@ -53,8 +53,20 @@ The first client frame must be `hello`:
 The daemon answers with the highest version both speak:
 
 ```json
-{"type":"welcome","protocol":1,"engine":"0.1.0","principal":"app","ops":["bundle.list","bundle.get","run.start_bundle","run.start_script","run.get","run.list","run.follow","run.pause","run.resume","run.cancel","run.signal","interaction.list","interaction.answer","activity.pending","run.effects"],"limits":{"max_frame_bytes":8388608,"max_in_flight":64}}
+{"type":"welcome","protocol":1,"engine":"0.1.0","principal":"app","ops":["bundle.list","bundle.get","run.start_bundle","run.start_script","run.get","run.list","run.follow","run.pause","run.resume","run.cancel","run.signal","interaction.list","interaction.answer","activity.pending","run.effects","daemon.status","daemon.stop","daemon.hold","daemon.release"],"limits":{"max_frame_bytes":8388608,"max_in_flight":64},"server":"mediavault 3.2.0","contracts":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
 ```
+
+`server` and `contracts` were added within protocol 1
+([ADR-0026](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0026-on-demand-daemon-and-idle-retirement.md#joining-a-compatible-daemon)),
+so a daemon from before them sends neither:
+
+| Field | Meaning |
+|---|---|
+| `server` | the daemon binary's name and version, such as `centurion 0.2.0`; `centurion-engine` and the engine's version unless the program that serves it names itself (`serve_options::server_`) |
+| `contracts` | a digest of the activity contracts the daemon serves, in process and through remote workers: SHA-256, as 64 lowercase hexadecimal digits, over the distinct qualified names (`namespace.name@version`) in byte order, each followed by a newline (`\n`). A daemon that serves none sends the digest of the empty string, `e3b0c442…b855` |
+
+A client that starts daemons on demand compares both with its own before it
+joins one; a client that only joins checks the protocol.
 
 Or, when no version is shared, it sends this and closes:
 
@@ -137,6 +149,11 @@ the timer fires. An interrupt (SIGINT, SIGTERM) goes through the same steps:
 A client that gets `retiring` waits for the lock to be released, then
 starts a new daemon or works in-process. Runs are durable, so nothing is
 lost: the next daemon recovers them.
+
+A [hold](#daemonhold-and-daemonrelease) keeps an idle daemon up, and the
+cooldown runs again from when the last hold goes.
+[`daemon.stop`](#daemonstop) takes the same steps at once, whatever the idle
+state and whatever holds there are.
 
 ## Evolution
 
@@ -483,6 +500,78 @@ an expired lease: an effect safe to repeat is retried, and an unsafe one
 waits for reconciliation. An attempt the daemon had picked for a claim but
 not yet sent goes to the next claim instead. One race remains: a claim
 answer in flight when the connection closes is lost with it.
+
+### The daemon's own operations
+
+`daemon.status`, `daemon.stop`, `daemon.hold` and `daemon.release`
+([ADR-0026](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0026-on-demand-daemon-and-idle-retirement.md))
+are answered from the daemon's state, not the store, and take no request
+key. A read-only socket serves `daemon.status` only; the other three are
+`unsupported` there. Stopping and holding spend the owner's resources, so
+only the daemon's own uid may call them, whatever the caller's scope. Every
+peer the daemon admits has that uid ([Connecting](#connecting)), so today
+any connected client may.
+
+#### `daemon.status`
+
+No args. Result:
+
+```json
+{"server":"centurion-engine 0.1.0","engine":"0.1.0","contracts":"e3b0…b855","pid":4242,
+ "mode":"on_demand","idle_exit_ms":60000,"uptime_ms":81234,"reason":"held","connections":2,
+ "holds":[{"id":"hold-1","reason":"explorer: 2 browser connections","principal":"local","since":"2026-12-11T10:02:03.123Z"}]}
+```
+
+`mode` is `on_demand` for a daemon started with `--idle-exit`, else
+`long_running`, whose `idle_exit_ms` is null. `reason` says why the daemon
+is not retiring now, the first of these that holds:
+
+| `reason` | Meaning |
+|---|---|
+| `long_running` | it has no idle exit, and runs until stopped |
+| `request_in_flight` | a request is open on some connection |
+| `active_work` | work it serves is runnable, claimed or running, or was just posted |
+| `armed_timer` | a durable timer is armed (`workflow.sleep`, a retry backoff) |
+| `held` | a client holds it |
+| `within_cooldown` | it is idle, and retires in `retires_in_ms` unless that changes |
+
+`holds` lists every connection's holds, oldest first. `principal` is the
+holder's, from its handshake.
+
+#### `daemon.stop`
+
+No args. Result: `{"retiring": true}`, sent before anything else the stop
+causes. The daemon then [retires](#retiring) at once, held or not and busy or
+not: open streams end `shutdown`, and every new request, a second stop too,
+is `unavailable` with `{"reason": "retiring"}`. Work still running after the
+drain is abandoned to the next daemon's recovery.
+
+#### `daemon.hold` and `daemon.release`
+
+`daemon.hold` takes a hold on the connection that sends it, so the daemon
+does not retire while the hold lasts.
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `reason` | no | at most 256 bytes, which the daemon only reports, such as `explorer: 2 browser connections` |
+
+Result: `{"hold_id": "hold-1"}`. A connection may take up to 64 holds; one
+more is `resource_exhausted`.
+
+`daemon.release` releases one:
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `hold_id` | yes | a hold this connection took |
+
+Result: `{"released": true}`. A hold this connection doesn't hold, released
+or another connection's, is `not_found`.
+
+A hold lives no longer than its connection: when the connection closes, for
+any reason, every hold it took is released. When the last hold goes, the
+daemon's cooldown starts again from then. Holds don't stop a `daemon.stop`.
+A client that only wants to see a daemon, such as a follower in a terminal,
+takes no hold.
 
 ## Consumer operations
 

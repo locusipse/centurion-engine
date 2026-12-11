@@ -48,7 +48,10 @@ TEST_CASE("server messages encode to the golden frames", "[wire]") {
                               .engine_    = "0.1.0",
                               .principal_ = "unix:501:app",
                               .ops_       = {"run.get", "run.list", "run.follow", "activity.pending"},
-                              .limits_    = {}}) == golden("welcome.json"));
+                              .limits_    = {},
+                              .server_    = "mediavault 3.2.0",
+                              .contracts_ = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}) ==
+        golden("welcome.json"));
   CHECK(encoded(wire::response{.id_ = 7, .outcome_ = R"({"runs":[],"next":null})"}) == golden("response-result.json"));
   CHECK(encoded(wire::response{.id_      = 8,
                                .outcome_ = std::unexpected(wire::failure{.code_         = wire::status::not_found,
@@ -92,6 +95,22 @@ TEST_CASE("decoded messages carry their fields", "[wire]") {
   auto const& response = std::get<wire::response>(*failed);
   REQUIRE_FALSE(response.outcome_.has_value());
   CHECK(response.outcome_.error().code_ == wire::status::not_found);
+}
+
+TEST_CASE("a welcome names its server and contracts, and one from an older daemon decodes without them", "[wire]") {
+  auto current = wire::parse_server_message(golden("welcome.json"));
+  REQUIRE(current.has_value());
+  CHECK(std::get<wire::welcome>(*current).server_ == "mediavault 3.2.0");
+  CHECK(std::get<wire::welcome>(*current).contracts_ == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  auto older = wire::parse_server_message(R"({"type":"welcome","protocol":1,"engine":"0.1.0","principal":"app","ops":[]})");
+  REQUIRE(older.has_value());
+  CHECK(std::get<wire::welcome>(*older).server_.empty());
+  CHECK(std::get<wire::welcome>(*older).contracts_.empty());
+  CHECK(
+      encoded(*older) ==
+      R"({"type":"welcome","protocol":1,"engine":"0.1.0","principal":"app","ops":[],"limits":{"max_frame_bytes":8388608,"max_in_flight":64}})");
+  auto wrong = wire::parse_server_message(R"({"type":"welcome","protocol":1,"principal":"app","ops":[],"server":7})");
+  CHECK_FALSE(wrong.has_value());
 }
 
 TEST_CASE("a hello without a scope gets the default one, and an invalid scope is refused", "[wire]") {

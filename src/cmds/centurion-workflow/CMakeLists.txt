@@ -12,6 +12,7 @@ centurion_engine_add_executable(centurion_workflow
     centurion_engine::runtime
   TEST_DEPS
     SQLite::SQLite3
+    centurion_engine::client
     centurion_engine::scheduler
     centurion_engine::store
     centurion_engine::transport

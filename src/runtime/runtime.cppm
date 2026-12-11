@@ -337,6 +337,12 @@ public:
   /// @return The registrations and the contracts they resolve.
   [[nodiscard]] auto served() const -> served_activities;
 
+  /// Returns the activity contracts this runtime serves from its extensions (`runtime_options::extensions_`), in process
+  /// or through a remote worker's proxy: each authorized contract's qualified name, `namespace.name@version`. It is
+  /// fixed once the runtime is open. A daemon digests it for `welcome` (ADR-0026).
+  /// @return The names, sorted; empty without extensions.
+  [[nodiscard]] auto contract_names() const -> std::span<std::string const>;
+
   /// Returns the run notifier. Every history event this runtime commits is published on it as `(run_id, sequence)`,
   /// on the committing thread, which is the scheduler's while it runs. Subscribers must not block (ADR-0014: the
   /// transport wakes its followers from it).

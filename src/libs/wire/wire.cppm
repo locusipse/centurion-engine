@@ -121,6 +121,11 @@ export struct welcome {
   std::string              principal_;                  ///< Who the server says the client is.
   std::vector<std::string> ops_;                        ///< The operations this server serves.
   connection_limits        limits_{};                   ///< The connection's limits.
+  /// The daemon binary's name and version, such as `centurion 0.2.0` (ADR-0026); empty from a daemon that sends none.
+  std::string server_{};
+  /// A digest of the activity contracts the daemon serves (ADR-0026), 64 lowercase hexadecimal digits; empty from a
+  /// daemon that sends none.
+  std::string contracts_{};
 };
 
 /// One operation.

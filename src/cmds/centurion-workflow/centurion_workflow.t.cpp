@@ -5,6 +5,7 @@
 #include <sqlite3.h>
 #include <unistd.h>
 
+import centurion.engine.client;
 import centurion.engine.cmd.centurion_workflow.application;
 import centurion.engine.commands;
 import centurion.engine.runtime;
@@ -342,6 +343,32 @@ TEST_CASE("serve --idle-exit retires an idle daemon, removing its socket and rel
     CHECK(refused.code_ == static_cast<int>(cmdlib::exit_code::usage));
     CHECK(refused.err_.starts_with("error: --idle-exit is not a duration"));
   }
+}
+
+TEST_CASE("serve stops when a client sends daemon.stop, releasing its lock (ADR-0026)", "[cli][serve][idle]") {
+  workspace  space;
+  auto       served = std::async(std::launch::async, [&space] { return invoke(space, {"serve"}); });
+  auto const socket = centurion::engine::transport::socket_path(space.path("engine.db"));
+  auto       caller = std::optional<centurion::engine::client::connection>{};
+  auto const until  = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+  while (!caller && std::chrono::steady_clock::now() < until) {
+    if (auto opened = centurion::engine::client::connection::open(socket)) {
+      caller.emplace(std::move(*opened));
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    }
+  }
+  REQUIRE(caller.has_value());
+  CHECK(caller->welcome().server_.starts_with("centurion-engine "));
+  auto const stopped = caller->call("daemon.stop");
+  REQUIRE(stopped.has_value());
+  CHECK(*stopped == R"({"retiring":true})");
+  REQUIRE(served.wait_for(std::chrono::seconds{20}) == std::future_status::ready);
+  auto const exited = served.get();
+  CHECK(exited.code_ == static_cast<int>(cmdlib::exit_code::ok));
+  CHECK(exited.err_.ends_with("stopping: daemon.stop\n"));
+  CHECK_FALSE(std::filesystem::exists(socket));
+  CHECK_FALSE(centurion::engine::transport::served_by(space.path("engine.db")).has_value());
 }
 
 TEST_CASE("while a daemon serves the database, starts go through it, and --local is refused (ADR-0014)", "[cli][client]") {

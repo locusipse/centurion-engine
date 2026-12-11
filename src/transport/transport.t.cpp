@@ -264,11 +264,13 @@ TEST_CASE("a read-only socket serves scoped queries and refuses writes", "[trans
   auto const args  = std::format(R"({{"run_id":"{}"}})", id);
   auto       owner = client{served.server_->socket()};
   CHECK(owner.hello("owner").ops_ == std::vector<std::string>{"bundle.list", "bundle.get", "run.get", "run.list", "run.follow",
-                                                              "interaction.list", "activity.pending", "run.effects"});
+                                                              "interaction.list", "activity.pending", "run.effects",
+                                                              "daemon.status"});
   CHECK(owner.call(1, "run.get", args).outcome_.has_value());
   auto request = std::uint64_t{2};
-  for (auto const* op : {"run.start_bundle", "run.start_script", "run.pause", "run.resume", "run.cancel", "run.signal",
-                         "interaction.answer", "worker.register", "activity.complete"}) {
+  for (auto const* op :
+       {"run.start_bundle", "run.start_script", "run.pause", "run.resume", "run.cancel", "run.signal", "interaction.answer",
+        "worker.register", "activity.complete", "daemon.stop", "daemon.hold", "daemon.release"}) {
     auto response = owner.call(request++, op, args);
     REQUIRE_FALSE(response.outcome_.has_value());
     CHECK(response.outcome_.error().code_ == wire::status::unsupported);
@@ -332,8 +334,12 @@ TEST_CASE("the handshake answers welcome, or an error and a close", "[transport]
   CHECK(welcome.principal_ == principal("app"));
   CHECK(welcome.ops_ == std::vector<std::string>{"bundle.list", "bundle.get", "run.start_bundle", "run.start_script", "run.get",
                                                  "run.list", "run.follow", "run.pause", "run.resume", "run.cancel", "run.signal",
-                                                 "interaction.list", "interaction.answer", "activity.pending", "run.effects"});
+                                                 "interaction.list", "interaction.answer", "activity.pending", "run.effects",
+                                                 "daemon.status", "daemon.stop", "daemon.hold", "daemon.release"});
   CHECK(welcome.limits_.max_frame_bytes_ == wire::default_max_frame_bytes);
+  // ADR-0026: the daemon names itself and digests the contracts it serves, here none.
+  CHECK(welcome.server_ == std::format("centurion-engine {}", welcome.engine_));
+  CHECK(welcome.contracts_ == crypto::sha256_hex(""));
 
   auto future = client{socket};
   future.send(wire::hello{.protocols_ = {7}, .client_ = "later", .scope_ = "default"});
@@ -1776,4 +1782,233 @@ TEST_CASE("work keeps the daemon up, and the cooldown restarts once it is done",
   REQUIRE(run.has_value());
   REQUIRE(run->has_value());
   CHECK((*run)->status_ == store::run_status::completed);
+}
+
+// ---------------------------------------------------------------------------
+// the daemon's own operations and welcome fields (ADR-0026)
+
+namespace {
+
+auto status_of(client& caller, std::uint64_t id) -> std::string {
+  auto status = caller.call(id, "daemon.status");
+  INFO(std::string{status.outcome_.has_value() ? *status.outcome_ : status.outcome_.error().message_});
+  REQUIRE(status.outcome_.has_value());
+  return *status.outcome_;
+}
+
+auto hold_on(client& caller, std::uint64_t id, std::string_view reason) -> std::string {
+  auto held = caller.call(id, "daemon.hold", std::format(R"({{"reason":"{}"}})", reason));
+  INFO(std::string{held.outcome_.has_value() ? *held.outcome_ : held.outcome_.error().message_});
+  REQUIRE(held.outcome_.has_value());
+  auto const quoted = field(*held.outcome_, "/hold_id");
+  return quoted.substr(1, quoted.size() - 2);
+}
+
+auto refused_with(wire::response const& response, wire::status code) -> bool {
+  return !response.outcome_.has_value() && response.outcome_.error().code_ == code;
+}
+
+} // namespace
+
+TEST_CASE("the contracts digest is SHA-256 over the sorted, distinct qualified names, one per line", "[transport][daemon]") {
+  CHECK(transport::contracts_digest({}) == crypto::sha256_hex(""));
+  auto const names = std::vector<std::string>{"media.probe@2", "a.b@1", "media.probe@2"};
+  CHECK(transport::contracts_digest(names) == crypto::sha256_hex("a.b@1\nmedia.probe@2\n"));
+  auto const reordered = std::vector<std::string>{"a.b@1", "media.probe@2"};
+  CHECK(transport::contracts_digest(reordered) == transport::contracts_digest(names));
+  CHECK(transport::contracts_digest(std::vector<std::string>{"a.b@2"}) !=
+        transport::contracts_digest(std::vector<std::string>{"a.b@1"}));
+}
+
+TEST_CASE("welcome names the daemon's server and digests the contracts it serves, its workers' too", "[transport][daemon]") {
+  auto served = worker_daemon{};
+  CHECK(std::ranges::equal(served.daemon_->host_->contract_names(), std::vector<std::string>{"test.remote@1"}));
+  auto caller  = client{served.socket()};
+  auto welcome = caller.hello("app");
+  CHECK(welcome.contracts_ == crypto::sha256_hex("test.remote@1\n"));
+  CHECK(welcome.server_ == std::format("centurion-engine {}", welcome.engine_));
+
+  // A consumer binary names itself.
+  auto options    = transport::serve_options{};
+  options.server_ = "mediavault 3.2.0";
+  auto named      = served_daemon{std::move(options)};
+  auto other      = client{named.server_->socket()};
+  CHECK(other.hello("app").server_ == "mediavault 3.2.0");
+  CHECK(field(status_of(other, 1), "/server") == R"("mediavault 3.2.0")");
+}
+
+TEST_CASE("daemon.status reports the mode, cooldown, uptime, holds and why the daemon is not retiring", "[transport][daemon]") {
+  {
+    auto served = served_daemon{};
+    auto caller = client{served.server_->socket()};
+    caller.hello("owner");
+    auto const status = status_of(caller, 1);
+    CHECK(field(status, "/mode") == R"("long_running")");
+    CHECK(field(status, "/idle_exit_ms") == "null");
+    CHECK(field(status, "/reason") == R"("long_running")");
+    CHECK(field(status, "/pid") == std::to_string(::getpid()));
+    CHECK(field(status, "/connections") == "1");
+    CHECK(field(status, "/holds") == "[]");
+    CHECK(field(status, "/contracts") == std::format(R"("{}")", crypto::sha256_hex("")));
+    CHECK(std::stoull(field(status, "/uptime_ms")) < 60'000);
+    // Its args are closed, as every operation's are.
+    CHECK(refused_with(caller.call(2, "daemon.status", R"({"verbose":true})"), wire::status::invalid));
+    CHECK(refused_with(caller.call(3, "daemon.restart"), wire::status::invalid));
+  }
+  {
+    // Idle, it waits out its cooldown, and says how long is left.
+    auto served = served_daemon{idle_after(60s)};
+    auto caller = client{served.server_->socket()};
+    caller.hello("owner");
+    auto status   = std::string{};
+    auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (std::chrono::steady_clock::now() < deadline) {
+      status = status_of(caller, 1);
+      if (field(status, "/reason") == R"("within_cooldown")") {
+        break;
+      }
+      std::this_thread::sleep_for(20ms);
+    }
+    CHECK(field(status, "/mode") == R"("on_demand")");
+    CHECK(field(status, "/idle_exit_ms") == "60000");
+    REQUIRE(field(status, "/reason") == R"("within_cooldown")");
+    auto const left = std::stoull(field(status, "/retires_in_ms"));
+    CHECK(left > 50'000);
+    CHECK(left <= 60'000);
+  }
+  {
+    // A sleeping run keeps it up: an armed timer.
+    auto served = served_daemon{idle_after(0ms), {}, [](served_daemon& daemon) {
+                                  auto const sleeping = daemon.start(R"lua(
+workflow.sleep("week", 604800000)
+return workflow.complete("{}")
+)lua",
+                                                                     principal("owner"));
+                                  daemon.wait_until(sleeping, store::run_status::waiting_timer);
+                                }};
+    auto caller = client{served.server_->socket()};
+    caller.hello("owner");
+    auto status   = std::string{};
+    auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (std::chrono::steady_clock::now() < deadline) {
+      status = status_of(caller, 1);
+      if (field(status, "/reason") == R"("armed_timer")") {
+        break;
+      }
+      std::this_thread::sleep_for(20ms);
+    }
+    CHECK(field(status, "/reason") == R"("armed_timer")");
+  }
+}
+
+TEST_CASE("a hold keeps an idle daemon up, is listed, and the cooldown runs again from its release", "[transport][daemon]") {
+  auto served = served_daemon{idle_after(500ms)};
+  auto viewer = client{served.server_->socket()};
+  viewer.hello("explorer");
+  auto const first  = hold_on(viewer, 1, "explorer: 2 browser connections");
+  auto const second = hold_on(viewer, 2, "explorer: a request");
+  CHECK(first != second);
+  CHECK_FALSE(served.server_->wait_retiring(1500ms));
+
+  auto const status = status_of(viewer, 3);
+  CHECK(field(status, "/reason") == R"("held")");
+  CHECK(field(status, "/holds/0/id") == std::format(R"("{}")", first));
+  CHECK(field(status, "/holds/0/reason") == R"("explorer: 2 browser connections")");
+  CHECK(field(status, "/holds/0/principal") == std::format(R"("{}")", principal("explorer")));
+  CHECK(field(status, "/holds/0/since").ends_with(R"(Z")"));
+  CHECK(field(status, "/holds/1/id") == std::format(R"("{}")", second));
+
+  // Releasing one of two keeps it held; releasing the last starts the full cooldown from then.
+  CHECK(viewer.call(4, "daemon.release", std::format(R"({{"hold_id":"{}"}})", first)).outcome_ == R"({"released":true})");
+  CHECK_FALSE(served.server_->wait_retiring(1s));
+  CHECK(field(status_of(viewer, 5), "/reason") == R"("held")");
+  auto const released = std::chrono::steady_clock::now();
+  CHECK(viewer.call(6, "daemon.release", std::format(R"({{"hold_id":"{}"}})", second)).outcome_ == R"({"released":true})");
+  REQUIRE(served.server_->wait_retiring(10s));
+  CHECK(std::chrono::steady_clock::now() - released >= 500ms);
+  CHECK_FALSE(served.server_->stop_requested());
+  // A retiring daemon refuses a new hold as it refuses any request.
+  CHECK(retiring_refusal(viewer.call(7, "daemon.hold", R"({"reason":"late"})")));
+}
+
+TEST_CASE("a hold lives no longer than its connection", "[transport][daemon]") {
+  auto served = served_daemon{idle_after(300ms)};
+  auto other  = client{served.server_->socket()};
+  other.hello("owner");
+  {
+    auto viewer = client{served.server_->socket()};
+    viewer.hello("explorer");
+    hold_on(viewer, 1, "one");
+    hold_on(viewer, 2, "two");
+    CHECK_FALSE(served.server_->wait_retiring(1s));
+    CHECK(field(status_of(other, 1), "/holds/1/reason") == R"("two")");
+  }
+  // The viewer closed without releasing: both holds go with it, and the daemon retires a cooldown later.
+  auto const closed = std::chrono::steady_clock::now();
+  REQUIRE(served.server_->wait_retiring(10s));
+  CHECK(std::chrono::steady_clock::now() - closed >= 300ms);
+}
+
+TEST_CASE("a connection releases only its own holds, and holds' args are checked", "[transport][daemon]") {
+  auto served = served_daemon{idle_after(60s)};
+  auto viewer = client{served.server_->socket()};
+  viewer.hello("explorer");
+  auto other = client{served.server_->socket()};
+  other.hello("explorer"); // the same principal on another connection still holds nothing there
+  auto const held = hold_on(viewer, 1, "mine");
+  CHECK(refused_with(other.call(1, "daemon.release", std::format(R"({{"hold_id":"{}"}})", held)), wire::status::not_found));
+  CHECK(refused_with(viewer.call(2, "daemon.release", R"({"hold_id":"hold-999"})"), wire::status::not_found));
+  CHECK(refused_with(viewer.call(3, "daemon.release", "{}"), wire::status::invalid));
+  CHECK(refused_with(viewer.call(4, "daemon.hold", R"({"why":"x"})"), wire::status::invalid));
+  CHECK(refused_with(
+      viewer.call(5, "daemon.hold", std::format(R"({{"reason":"{}"}})", std::string(transport::max_hold_reason_bytes + 1, 'r'))),
+      wire::status::invalid));
+  CHECK(field(status_of(other, 2), "/holds/0/id") == std::format(R"("{}")", held));
+  // A reason is optional; a connection's holds are bounded.
+  auto request = std::uint64_t{10};
+  for (std::size_t taken = 1; taken < transport::max_holds_per_connection; ++taken) {
+    REQUIRE(viewer.call(request++, "daemon.hold").outcome_.has_value());
+  }
+  CHECK(refused_with(viewer.call(request++, "daemon.hold"), wire::status::resource_exhausted));
+  CHECK(viewer.call(request, "daemon.release", std::format(R"({{"hold_id":"{}"}})", held)).outcome_.has_value());
+}
+
+TEST_CASE("daemon.stop retires a long-running, held daemon from any scope of its uid, and answers before it retires",
+          "[transport][daemon]") {
+  auto       served = served_daemon{};
+  auto const parked = served.start(waits_for_signal, principal("owner"));
+  served.wait_until(parked, store::run_status::waiting_signal);
+  auto viewer = client{served.server_->socket()};
+  viewer.hello("owner");
+  hold_on(viewer, 1, "explorer: 1 browser connection");
+  viewer.send(wire::request{.id_ = 2, .op_ = "run.follow", .args_json_ = std::format(R"({{"run_id":"{}"}})", parked)});
+
+  // Stopping is the uid's, not a scope's: a caller with scope `default`, which owns nothing here, may stop it.
+  auto stopper = client{served.server_->socket()};
+  stopper.hello("default");
+  CHECK(refused_with(stopper.call(1, "daemon.stop", R"({"force":true})"), wire::status::invalid));
+  CHECK_FALSE(served.server_->retiring());
+  CHECK(stopper.call(2, "daemon.stop").outcome_ == R"({"retiring":true})");
+  REQUIRE(served.server_->wait_retiring(5s));
+  CHECK(served.server_->stop_requested());
+  CHECK_FALSE(std::filesystem::exists(served.server_->socket()));
+
+  // The holder's follow ends shutdown, and every new request is refused as retiring, a second stop too.
+  auto ended = false;
+  while (!ended) {
+    auto message = viewer.next();
+    REQUIRE(message.has_value());
+    if (auto const* end = std::get_if<wire::stream_end>(&*message)) {
+      CHECK(end->id_ == 2);
+      CHECK(end->reason_ == wire::end_reason::shutdown);
+      ended = true;
+    }
+  }
+  CHECK(retiring_refusal(viewer.call(3, "daemon.status")));
+  CHECK(retiring_refusal(stopper.call(3, "daemon.stop")));
+  // The parked run is untouched; the next daemon recovers it.
+  auto const run = served.caller_->workflows().run(parked);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((*run)->status_ == store::run_status::waiting_signal);
 }

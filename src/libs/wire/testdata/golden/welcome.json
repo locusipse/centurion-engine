@@ -1,1 +1,1 @@
-{"type":"welcome","protocol":1,"engine":"0.1.0","principal":"unix:501:app","ops":["run.get","run.list","run.follow","activity.pending"],"limits":{"max_frame_bytes":8388608,"max_in_flight":64}}
+{"type":"welcome","protocol":1,"engine":"0.1.0","principal":"unix:501:app","ops":["run.get","run.list","run.follow","activity.pending"],"limits":{"max_frame_bytes":8388608,"max_in_flight":64},"server":"mediavault 3.2.0","contracts":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}

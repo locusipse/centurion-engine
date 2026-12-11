@@ -6,7 +6,8 @@
 /// accepts connections from the daemon's own uid only, handshakes, and serves protocol 1 but for the worker operations:
 /// reads, follows, starts, run control and answers. A caller's principal is its scope (ADR-0027), and a principal
 /// sees only the runs it owns. A consumer may add operations of its own (ADR-0098), which run in this process with the
-/// caller's principal.
+/// caller's principal. The daemon's own operations (`daemon.status`, `daemon.stop`, `daemon.hold`, `daemon.release`,
+/// ADR-0026) report it, stop it, and keep it from retiring while a client holds it.
 ///
 /// Threads: one I/O thread accepts, reads and writes frames and never touches the store. Reads run on a small pool,
 /// each thread with its own connection to the database, so the runtime's connection stays the scheduler's
@@ -223,6 +224,19 @@ export struct consumer_operation {
   stream_handler    stream_{};                   ///< A stream's handler.
 };
 
+/// Returns the digest `welcome.contracts` carries (ADR-0026), which a client compares with its own registry's before it
+/// joins a daemon: SHA-256, as 64 lowercase hexadecimal digits, over the distinct qualified names
+/// (`namespace.name@version`) in byte order, each followed by a newline. No contracts digest the empty string.
+/// @param qualified_names The contracts, in any order, such as `runtime::contract_names`.
+/// @return The digest.
+export [[nodiscard]] auto contracts_digest(std::span<std::string const> qualified_names) -> std::string;
+
+/// The most holds one connection may take at once (ADR-0026, "Holds").
+export inline constexpr std::size_t max_holds_per_connection = 64;
+
+/// The longest reason a hold may carry, in bytes.
+export inline constexpr std::size_t max_hold_reason_bytes = 256;
+
 /// The idle cooldown of an on-demand daemon whose command gives none (ADR-0026).
 export inline constexpr std::chrono::milliseconds default_idle_exit{std::chrono::seconds{60}};
 
@@ -247,14 +261,18 @@ export struct serve_options {
   /// mutation still reaches them as its caller through `operation_context`.
   bool direct_actions_{true};
   /// Retire once idle for this long (ADR-0026): `serve --idle-exit`. Idle is a conjunction: the runtime is idle
-  /// (`runtime::idle`), and no request is in flight on any connection; open follows, a consumer's open streams and a
-  /// worker's waiting claim don't count. Zero retires as soon as idle. None: a long-running daemon, which never retires
-  /// by itself.
+  /// (`runtime::idle`), no request is in flight on any connection, and no client holds the daemon (`daemon.hold`); open follows,
+  /// a consumer's open streams and a worker's waiting claim don't count. Zero retires as soon as idle. None: a long-running
+  /// daemon, which never retires by itself.
   std::optional<std::chrono::milliseconds> idle_exit_{};
+  /// The daemon binary's name and version, which `welcome` and `daemon.status` report (ADR-0026), such as
+  /// `centurion 0.2.0`. Empty means `centurion-engine` and the engine's version.
+  std::string server_{};
 };
 
-/// The protocol 1 operations a server serves with the default options. One started with
-/// `serve_options::direct_actions_` false leaves out `interaction.answer` and `run.signal` (ADR-0099).
+/// The protocol 1 operations a server serves with the default options, the daemon's own (`daemon.*`, ADR-0026) last.
+/// One started with `serve_options::direct_actions_` false leaves out `interaction.answer` and `run.signal`
+/// (ADR-0099).
 /// @return The names, as `welcome` lists them.
 export [[nodiscard]] auto served_operations() -> std::span<std::string_view const>;
 
@@ -284,7 +302,12 @@ public:
   /// any thread.
   auto retire() -> void;
 
-  /// Returns whether the server has started retiring, by itself when idle or through `retire`.
+  /// Returns whether a client asked the daemon to stop with `daemon.stop` (ADR-0026). The server then retires as for
+  /// `retire`, and the program that serves it drains its runtime and exits, as after an idle retirement.
+  /// @return Whether a `daemon.stop` was accepted.
+  [[nodiscard]] auto stop_requested() const noexcept -> bool;
+
+  /// Returns whether the server has started retiring, by itself when idle, through `retire` or through `daemon.stop`.
   /// @return Whether the listener is closed and new requests are refused as retiring.
   [[nodiscard]] auto retiring() const noexcept -> bool;
 
