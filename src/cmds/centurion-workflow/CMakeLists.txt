@@ -19,3 +19,9 @@ centurion_engine_add_executable(centurion_workflow
     centurion_engine::workflow
     centurion_engine::crypto
     centurion_engine::json)
+
+# The on-demand tests (on_demand.t.cpp) start the built binary as a daemon (ADR-0026).
+if(TARGET centurion_workflow_tests)
+  add_dependencies(centurion_workflow_tests centurion_workflow)
+  target_compile_definitions(centurion_workflow_tests PRIVATE CENTURION_WORKFLOW_BINARY="$<TARGET_FILE:centurion_workflow>")
+endif()

@@ -264,3 +264,113 @@ TEST_CASE("a worker is refused by a daemon that accepts no remote contracts", "[
   REQUIRE_FALSE(refused.has_value());
   CHECK(refused.error().code() == client::error_code::unsupported);
 }
+
+TEST_CASE("the client's daemon paths and defaults are the transport's (ADR-0026)", "[client][on-demand]") {
+  auto const database = std::filesystem::path{"/tmp/some/engine.db"};
+  CHECK(client::daemon_socket(database) == transport::socket_path(database));
+  CHECK(client::daemon_log(database) == std::filesystem::path{"/tmp/some/engine.db.serve.log"});
+  CHECK(client::default_idle_exit == transport::default_idle_exit);
+  CHECK(client::default_daemon_wait == 10s);
+}
+
+TEST_CASE("start_or_join joins a daemon that serves, starting nothing, and checks it is compatible (ADR-0026)",
+          "[client][on-demand]") {
+  auto served   = served_daemon{transport::serve_options{.server_ = "mediavault 3.2.0"}};
+  auto database = served.directory_ / "engine.db";
+  // A command that can't run proves nothing was started.
+  auto options            = client::start_options{.database_ = database, .command_ = {"/no/such/daemon", "serve"}};
+  options.connect_.scope_ = "app";
+
+  auto joined = client::start_or_join(options);
+  REQUIRE(joined.has_value());
+  CHECK(joined->welcome().server_ == "mediavault 3.2.0");
+  CHECK(joined->welcome().principal_ == "app");
+  CHECK_FALSE(std::filesystem::exists(client::daemon_log(database)));
+
+  options.server_    = "mediavault 3.2.0";
+  options.contracts_ = joined->welcome().contracts_;
+  CHECK(client::start_or_join(options).has_value());
+
+  options.server_   = "mediavault 3.3.0";
+  auto other_server = client::start_or_join(options);
+  REQUIRE_FALSE(other_server.has_value());
+  CHECK(other_server.error().code() == client::error_code::conflict);
+  CHECK(other_server.error().message().find(R"(is "mediavault 3.2.0", not "mediavault 3.3.0")") != std::string::npos);
+  CHECK(other_server.error().message().find("serve stop --database") != std::string::npos);
+
+  options.server_      = "mediavault 3.2.0";
+  options.contracts_   = std::string(64, '0');
+  auto other_contracts = client::start_or_join(options);
+  REQUIRE_FALSE(other_contracts.has_value());
+  CHECK(other_contracts.error().code() == client::error_code::conflict);
+  CHECK(other_contracts.error().message().find("serves contracts") != std::string::npos);
+
+  // The daemon is still the same one: a mismatch never replaces it.
+  CHECK(client::connection::open(served.socket()).has_value());
+}
+
+TEST_CASE("start_or_join reports a daemon command that can't run, and one that never answers (ADR-0026)", "[client][on-demand]") {
+  auto pattern = std::string{"/tmp/cec-XXXXXX"};
+  REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+  auto const directory = std::filesystem::path{pattern};
+  auto const database  = directory / "engine.db";
+
+  auto refused = client::start_or_join({.database_ = database, .command_ = {}});
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == client::error_code::invalid);
+
+  auto missing = client::start_or_join({.database_ = database, .command_ = {"/no/such/daemon", "serve"}});
+  REQUIRE_FALSE(missing.has_value());
+  CHECK(missing.error().code() == client::error_code::unavailable);
+  CHECK(missing.error().message().starts_with("cannot run the daemon command /no/such/daemon:"));
+
+  // `true` runs and exits at once: no daemon ever answers, so the wait ends and the error names the log.
+  auto const begun  = std::chrono::steady_clock::now();
+  auto       silent = client::start_or_join({.database_ = database, .command_ = {"true"}, .wait_ = 300ms});
+  REQUIRE_FALSE(silent.has_value());
+  CHECK(std::chrono::steady_clock::now() - begun >= 300ms);
+  CHECK(silent.error().code() == client::error_code::unavailable);
+  CHECK(silent.error().message().find("within 300ms") != std::string::npos);
+  CHECK(silent.error().message().ends_with(client::daemon_log(database).string()));
+  CHECK(std::filesystem::exists(client::daemon_log(database)));
+
+  auto ignored = std::error_code{};
+  std::filesystem::remove_all(directory, ignored);
+}
+
+TEST_CASE("a hold keeps the daemon held while it lives, and releases on destruction (ADR-0026)", "[client][on-demand]") {
+  auto served  = served_daemon{};
+  auto watcher = client::connection::open(served.socket());
+  REQUIRE(watcher.has_value());
+  auto holds = [&watcher] {
+    auto status = watcher->call("daemon.status");
+    REQUIRE(status.has_value());
+    auto document = json::document::parse(*status);
+    REQUIRE(document.has_value());
+    auto listed = document->at_key("holds").and_then([](json::value found) { return found.get_array(); });
+    REQUIRE(listed.has_value());
+    return listed->size();
+  };
+  {
+    auto opened = client::connection::open(served.socket());
+    REQUIRE(opened.has_value());
+    auto held = client::hold::take(std::move(*opened), "client test: a person is looking");
+    REQUIRE(held.has_value());
+    CHECK(held->id().starts_with("hold-"));
+    CHECK(holds() == 1);
+
+    auto moved = std::move(*held);
+    CHECK(held->id().empty());
+    CHECK(holds() == 1);
+    REQUIRE(moved.release().has_value());
+    CHECK(holds() == 0);
+    CHECK(moved.release().has_value()); // a second release does nothing
+
+    auto again = client::connection::open(served.socket());
+    REQUIRE(again.has_value());
+    auto second = client::hold::take(std::move(*again), "second");
+    REQUIRE(second.has_value());
+    CHECK(holds() == 1);
+  }
+  CHECK(holds() == 0);
+}
