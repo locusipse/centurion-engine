@@ -355,15 +355,17 @@ export struct request_children_request {
 
 /** @brief Values for sending a signal to a run's inbox (ADR-0022). */
 export struct signal_request {
-  std::optional<std::string> lineage_ref_;    /**< Lineage the caller acts through, or empty (ADR-0003). */
-  std::string                run_id_;         /**< The run; the caller must own it. */
-  std::string                name_;           /**< 1 to 128 bytes of letters, digits, `.`, `:`, `_` and `-`. */
-  std::string                payload_json_;   /**< Valid JSON, at most 64 KiB. */
-  std::string                signal_id_;      /**< The new signal's identifier. */
-  std::string                event_id_;       /**< The `signal.received` event's identifier, if it is delivered at once. */
-  std::string                correlation_id_; /**< Cross-run correlation identifier. */
-  timestamp                  sent_at_;        /**< Commit time. */
-  request_identity           request_;        /**< Idempotency identity; its scope is the acting principal (ADR-0002). */
+  std::optional<std::string>   lineage_ref_;    /**< Lineage the caller acts through, or empty (ADR-0003). */
+  std::string                  run_id_;         /**< The run; the caller must own it. */
+  std::string                  name_;           /**< 1 to 128 bytes of letters, digits, `.`, `:`, `_` and `-`. */
+  std::string                  payload_json_;   /**< Valid JSON, at most 64 KiB. */
+  std::string                  signal_id_;      /**< The new signal's identifier. */
+  std::string                  event_id_;       /**< The `signal.received` event's identifier, if it is delivered at once. */
+  std::string                  correlation_id_; /**< Cross-run correlation identifier. */
+  timestamp                    sent_at_;        /**< Commit time. */
+  request_identity             request_;        /**< Idempotency identity; its scope is the acting principal (ADR-0002). */
+  std::optional<std::uint64_t> expected_run_sequence_{}; /**< Send only if the run's last event sequence is still this
+                                                              (ADR-0097); a run that moved is `conflict`. */
 };
 
 /** @brief What a send did: queued in the inbox, or delivered to a run waiting on its name. */

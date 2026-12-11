@@ -259,8 +259,8 @@ TEST_CASE("a read-only socket serves scoped queries and refuses writes", "[trans
                                                               "interaction.list", "activity.pending", "run.effects"});
   CHECK(owner.call(1, "run.get", args).outcome_.has_value());
   auto request = std::uint64_t{2};
-  for (auto const* op : {"run.start_bundle", "run.start_script", "run.pause", "run.resume", "run.cancel", "interaction.answer",
-                         "worker.register", "activity.complete"}) {
+  for (auto const* op : {"run.start_bundle", "run.start_script", "run.pause", "run.resume", "run.cancel", "run.signal",
+                         "interaction.answer", "worker.register", "activity.complete"}) {
     auto response = owner.call(request++, op, args);
     REQUIRE_FALSE(response.outcome_.has_value());
     CHECK(response.outcome_.error().code_ == wire::status::unsupported);
@@ -323,7 +323,7 @@ TEST_CASE("the handshake answers welcome, or an error and a close", "[transport]
   CHECK(welcome.protocol_ == 1);
   CHECK(welcome.principal_ == principal("app"));
   CHECK(welcome.ops_ == std::vector<std::string>{"bundle.list", "bundle.get", "run.start_bundle", "run.start_script", "run.get",
-                                                 "run.list", "run.follow", "run.pause", "run.resume", "run.cancel",
+                                                 "run.list", "run.follow", "run.pause", "run.resume", "run.cancel", "run.signal",
                                                  "interaction.list", "interaction.answer", "activity.pending", "run.effects"});
   CHECK(welcome.limits_.max_frame_bytes_ == wire::default_max_frame_bytes);
 
@@ -699,16 +699,184 @@ TEST_CASE("interactions are listed for their owner and answered over the socket"
       bob.call(3, "interaction.answer", std::format(R"({{"interaction_id":{},"answer":"approve","request_key":"a1"}})", id));
   REQUIRE_FALSE(stolen.outcome_.has_value());
 
-  auto answered =
-      alice.call(3, "interaction.answer", std::format(R"({{"interaction_id":{},"answer":"approve","request_key":"a1"}})", id));
+  // ADR-0097: an answer fenced on a sequence the run has moved past is a conflict naming the current one.
+  auto const current =
+      field(*alice.call(5, "run.get", std::format(R"({{"run_id":"{}"}})", run)).outcome_, "/run/last_event_sequence");
+  auto stale =
+      alice.call(6, "interaction.answer",
+                 std::format(R"({{"interaction_id":{},"answer":"approve","request_key":"a0","expected_sequence":1}})", id));
+  REQUIRE_FALSE(stale.outcome_.has_value());
+  CHECK(stale.outcome_.error().code_ == wire::status::conflict);
+  CHECK(stale.outcome_.error().details_json_ == std::format(R"({{"sequence":{}}})", current));
+
+  auto answered = alice.call(
+      3, "interaction.answer",
+      std::format(R"({{"interaction_id":{},"answer":"approve","request_key":"a1","expected_sequence":{}}})", id, current));
   REQUIRE(answered.outcome_.has_value());
   CHECK(field(*answered.outcome_, "/outcome") == R"("answered")");
   CHECK(field(*answered.outcome_, "/released") == "true");
-  auto replayed =
-      alice.call(4, "interaction.answer", std::format(R"({{"interaction_id":{},"answer":"approve","request_key":"a1"}})", id));
+  auto replayed = alice.call(
+      4, "interaction.answer",
+      std::format(R"({{"interaction_id":{},"answer":"approve","request_key":"a1","expected_sequence":{}}})", id, current));
   REQUIRE(replayed.outcome_.has_value());
   CHECK(field(*replayed.outcome_, "/replayed") == "true");
   served.wait_until(run, store::run_status::completed);
+}
+
+namespace {
+
+auto signal_args(std::string_view run, std::string_view name, std::string_view key, std::string_view extra = "") -> std::string {
+  return std::format(R"({{"run_id":"{}","name":"{}","request_key":"{}"{}}})", run, name, key, extra);
+}
+
+} // namespace
+
+TEST_CASE("run.signal over the socket delivers to a waiting run, queues otherwise, and replays on its key",
+          "[transport][mutations][signal]") {
+  auto       served = served_daemon{};
+  auto const run    = served.start(waits_for_signal, principal("alice"));
+  served.wait_until(run, store::run_status::waiting_signal);
+  auto alice = client{served.server_->socket()};
+  alice.hello("alice");
+
+  // A name the run is not waiting on is queued in its inbox.
+  auto queued = alice.call(1, "run.signal", signal_args(run, "later", "q1"));
+  REQUIRE(queued.outcome_.has_value());
+  CHECK(field(*queued.outcome_, "/outcome") == R"("queued")");
+  CHECK(field(*queued.outcome_, "/ordinal") == "1");
+  CHECK(field(*queued.outcome_, "/replayed") == "false");
+
+  // The name it waits on is delivered at once and wakes it.
+  auto delivered = alice.call(2, "run.signal", signal_args(run, "go", "s1", R"(,"payload":{"ok":true})"));
+  REQUIRE(delivered.outcome_.has_value());
+  CHECK(field(*delivered.outcome_, "/outcome") == R"("delivered")");
+  CHECK(field(*delivered.outcome_, "/ordinal") == "2");
+  CHECK(field(*delivered.outcome_, "/replayed") == "false");
+  auto const signal_id = field(*delivered.outcome_, "/signal_id");
+  served.wait_until(run, store::run_status::completed);
+  CHECK(field(*alice.call(3, "run.get", std::format(R"({{"run_id":"{}"}})", run)).outcome_, "/run/result") == R"({"ok":true})");
+
+  // The same send under the same key replays its first outcome, even after the run ended.
+  auto again = alice.call(4, "run.signal", signal_args(run, "go", "s1", R"(,"payload":{"ok":true})"));
+  REQUIRE(again.outcome_.has_value());
+  CHECK(field(*again.outcome_, "/signal_id") == signal_id);
+  CHECK(field(*again.outcome_, "/outcome") == R"("delivered")");
+  CHECK(field(*again.outcome_, "/replayed") == "true");
+
+  // The key reused for another signal is a conflict, without a reason.
+  auto reused = alice.call(5, "run.signal", signal_args(run, "go", "s1", R"(,"payload":{"ok":false})"));
+  REQUIRE_FALSE(reused.outcome_.has_value());
+  CHECK(reused.outcome_.error().code_ == wire::status::conflict);
+  CHECK(reused.outcome_.error().details_json_ == "{}");
+}
+
+TEST_CASE("run.signal and runtime::signal share a request's digest, so each replays the other's send",
+          "[transport][mutations][signal]") {
+  auto       served = served_daemon{};
+  auto const owner  = principal("alice");
+  auto const run    = served.start(waits_for_signal, owner);
+  served.wait_until(run, store::run_status::waiting_signal);
+  auto alice = client{served.server_->socket()};
+  alice.hello("alice");
+
+  // In-process first, then over the socket.
+  auto first = served.caller_->signal(rt::signal_send{.run_id_       = run,
+                                                      .name_         = "later",
+                                                      .payload_json_ = R"({"n":1})",
+                                                      .principal_    = owner,
+                                                      .lineage_ref_  = std::nullopt,
+                                                      .request_key_  = "k1"});
+  REQUIRE(first.has_value());
+  auto over = alice.call(1, "run.signal", signal_args(run, "later", "k1", R"(,"payload":{"n":1})"));
+  REQUIRE(over.outcome_.has_value());
+  CHECK(field(*over.outcome_, "/signal_id") == std::format("\"{}\"", first->signal_id_));
+  CHECK(field(*over.outcome_, "/replayed") == "true");
+
+  // Over the socket first, then in-process.
+  auto sent = alice.call(2, "run.signal", signal_args(run, "later", "k2", R"(,"payload":{"n":2})"));
+  REQUIRE(sent.outcome_.has_value());
+  auto back = served.caller_->signal(rt::signal_send{.run_id_       = run,
+                                                     .name_         = "later",
+                                                     .payload_json_ = R"({"n":2})",
+                                                     .principal_    = owner,
+                                                     .lineage_ref_  = std::nullopt,
+                                                     .request_key_  = "k2"});
+  REQUIRE(back.has_value());
+  CHECK(back->replayed_);
+  CHECK(field(*sent.outcome_, "/signal_id") == std::format("\"{}\"", back->signal_id_));
+  CHECK(field(*sent.outcome_, "/ordinal") == std::to_string(back->ordinal_));
+}
+
+TEST_CASE("run.signal is refused for a stranger, an ended run, a moved run, a full inbox and bad args",
+          "[transport][mutations][signal]") {
+  auto       served = served_daemon{};
+  auto const owner  = principal("alice");
+  auto const run    = served.start(waits_for_signal, owner);
+  served.wait_until(run, store::run_status::waiting_signal);
+  auto alice = client{served.server_->socket()};
+  alice.hello("alice");
+  auto bob = client{served.server_->socket()};
+  bob.hello("bob");
+
+  auto stranger = bob.call(1, "run.signal", signal_args(run, "go", "b1"));
+  REQUIRE_FALSE(stranger.outcome_.has_value());
+  CHECK(stranger.outcome_.error().code_ == wire::status::not_found);
+  auto missing = alice.call(1, "run.signal", signal_args("no-such-run", "go", "m1"));
+  REQUIRE_FALSE(missing.outcome_.has_value());
+  CHECK(missing.outcome_.error().code_ == wire::status::not_found);
+
+  for (auto const& [id, args, message] : std::array{
+           std::tuple{2, signal_args(run, "no spaces", "i1"), std::string_view{}},
+           std::tuple{3, signal_args(run, "go", "i2", R"(,"lineage":"x")"), std::string_view{R"(unknown arg "lineage")"}},
+           std::tuple{4, std::format(R"({{"run_id":"{}","name":"go"}})", run), std::string_view{R"(missing arg "request_key")"}},
+           std::tuple{5, std::format(R"({{"run_id":"{}","request_key":"i3"}})", run), std::string_view{R"(missing arg "name")"}},
+       }) {
+    auto refused = alice.call(static_cast<std::uint64_t>(id), "run.signal", args);
+    REQUIRE_FALSE(refused.outcome_.has_value());
+    CHECK(refused.outcome_.error().code_ == wire::status::invalid);
+    if (!message.empty()) {
+      CHECK(refused.outcome_.error().message_ == message);
+    }
+  }
+
+  // A fence the run has moved past is a conflict naming the current sequence; the current one is taken.
+  auto const current =
+      field(*alice.call(6, "run.get", std::format(R"({{"run_id":"{}"}})", run)).outcome_, "/run/last_event_sequence");
+  auto stale = alice.call(7, "run.signal", signal_args(run, "later", "f1", R"(,"expected_sequence":1)"));
+  REQUIRE_FALSE(stale.outcome_.has_value());
+  CHECK(stale.outcome_.error().code_ == wire::status::conflict);
+  CHECK(stale.outcome_.error().details_json_ == std::format(R"({{"sequence":{}}})", current));
+  auto fenced = alice.call(8, "run.signal", signal_args(run, "later", "f2", std::format(R"(,"expected_sequence":{})", current)));
+  REQUIRE(fenced.outcome_.has_value());
+  CHECK(field(*fenced.outcome_, "/outcome") == R"("queued")");
+
+  // The inbox holds at most 1,000 unconsumed signals; the next is resource_exhausted, and so is its retry.
+  for (auto sent = 1; sent < 1'000; ++sent) {
+    auto queued = served.caller_->signal(rt::signal_send{.run_id_       = run,
+                                                         .name_         = "later",
+                                                         .payload_json_ = "{}",
+                                                         .principal_    = owner,
+                                                         .lineage_ref_  = std::nullopt,
+                                                         .request_key_  = std::format("fill-{}", sent)});
+    REQUIRE(queued.has_value());
+  }
+  for (auto const id : {9U, 10U}) {
+    auto full = alice.call(id, "run.signal", signal_args(run, "later", "full"));
+    REQUIRE_FALSE(full.outcome_.has_value());
+    CHECK(full.outcome_.error().code_ == wire::status::resource_exhausted);
+  }
+
+  // An ended run takes no signals: a conflict with the reason, so a client can tell it from a reused key; a retry
+  // gets the same refusal.
+  auto cancelled = alice.call(11, "run.cancel", std::format(R"({{"run_id":"{}","request_key":"c1"}})", run));
+  REQUIRE(cancelled.outcome_.has_value());
+  served.wait_until(run, store::run_status::cancelled);
+  for (auto const id : {12U, 13U}) {
+    auto ended = alice.call(id, "run.signal", signal_args(run, "go", "e1"));
+    REQUIRE_FALSE(ended.outcome_.has_value());
+    CHECK(ended.outcome_.error().code_ == wire::status::conflict);
+    CHECK(ended.outcome_.error().details_json_ == R"({"reason":"ended"})");
+  }
 }
 
 // ---------------------------------------------------------------------------

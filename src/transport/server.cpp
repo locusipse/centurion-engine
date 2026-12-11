@@ -31,11 +31,11 @@ namespace centurion::engine::transport {
 namespace {
 
 constexpr std::array operation_names{
-    std::string_view{"bundle.list"},      std::string_view{"bundle.get"},       std::string_view{"run.start_bundle"},
-    std::string_view{"run.start_script"}, std::string_view{"run.get"},          std::string_view{"run.list"},
-    std::string_view{"run.follow"},       std::string_view{"run.pause"},        std::string_view{"run.resume"},
-    std::string_view{"run.cancel"},       std::string_view{"interaction.list"}, std::string_view{"interaction.answer"},
-    std::string_view{"activity.pending"}, std::string_view{"run.effects"},
+    std::string_view{"bundle.list"},        std::string_view{"bundle.get"},       std::string_view{"run.start_bundle"},
+    std::string_view{"run.start_script"},   std::string_view{"run.get"},          std::string_view{"run.list"},
+    std::string_view{"run.follow"},         std::string_view{"run.pause"},        std::string_view{"run.resume"},
+    std::string_view{"run.cancel"},         std::string_view{"run.signal"},       std::string_view{"interaction.list"},
+    std::string_view{"interaction.answer"}, std::string_view{"activity.pending"}, std::string_view{"run.effects"},
 };
 
 constexpr std::array read_operation_names{
@@ -977,16 +977,88 @@ auto control(runtime::runtime& host, std::string_view principal, std::string_vie
   return finished(out);
 }
 
-auto interaction_answer(runtime::runtime& host, std::string_view principal, std::string_view args_json)
+// The store's refusal of a fenced answer or send whose run has moved. The store checks the fence only after the
+// principal's ownership, so the run's sequence is never named to a caller that can't see the run.
+constexpr std::string_view sequence_changed = "workflow run event sequence changed";
+
+// A fenced mutation's conflict names the run's current sequence, so the caller can decide again on what it now sees.
+auto with_current_sequence(runtime::runtime& host, std::string_view run_id, failure failed) -> failure {
+  if (failed.code_ == wire::status::conflict && failed.message_ == sequence_changed) {
+    if (auto run = host.workflows().run(run_id); run && *run) {
+      failed.details_json_ = std::format(R"({{"sequence":{}}})", (**run).last_event_sequence_);
+    }
+  }
+  return failed;
+}
+
+// The store's refusals of a send (ADR-0022), which `runtime::signal` reports as `refused` with the store's message.
+// The message is the one the request ledger keeps, so a retried refusal maps the same way.
+constexpr std::string_view signal_inbox_full = "the run's inbox holds 1,000 unconsumed signals";
+
+auto signal_failure(runtime::error const& failed) -> failure {
+  if (failed.code() != runtime::error_code::refused) {
+    return from_runtime(failed);
+  }
+  auto message = std::string{failed.message()};
+  if (message == signal_inbox_full) {
+    return failure{.code_ = wire::status::resource_exhausted, .message_ = std::move(message), .details_json_ = "{}"};
+  }
+  // ADR-0097: an ended run is a conflict with a reason, so a client can tell it from a reused key.
+  return failure{.code_ = wire::status::conflict, .message_ = std::move(message), .details_json_ = R"({"reason":"ended"})"};
+}
+
+// ADR-0097: the existing send, as the caller's principal under its request key. `runtime::signal` computes the
+// request's digest, so a send retried over the socket replays one first made in-process, and the other way round.
+auto run_signal(runtime::runtime& host, std::string_view principal, std::string_view args_json)
     -> std::expected<std::string, failure> {
-  auto args = arguments::parse(args_json, {"interaction_id", "answer", "request_key"});
+  auto args = arguments::parse(args_json, {"run_id", "name", "payload", "request_key", "expected_sequence"});
   if (!args) {
     return std::unexpected(args.error());
   }
-  auto id     = args->text("interaction_id", true);
-  auto key    = args->request_key();
-  auto answer = args->value("answer", "");
-  for (auto const* failed : {id ? nullptr : &id.error(), key ? nullptr : &key.error(), answer ? nullptr : &answer.error()}) {
+  auto run_id   = args->text("run_id", true);
+  auto name     = args->text("name", true);
+  auto payload  = args->value("payload", "{}");
+  auto key      = args->request_key();
+  auto expected = args->number("expected_sequence", 0);
+  for (auto const* failed :
+       {run_id ? nullptr : &run_id.error(), name ? nullptr : &name.error(), payload ? nullptr : &payload.error(),
+        key ? nullptr : &key.error(), expected ? nullptr : &expected.error()}) {
+    if (failed != nullptr) {
+      return std::unexpected(*failed);
+    }
+  }
+  auto const fenced = args->has("expected_sequence");
+  auto       sent   = host.signal(runtime::signal_send{
+      .run_id_            = **run_id,
+      .name_              = **name,
+      .payload_json_      = *payload,
+      .principal_         = std::string{principal},
+      .lineage_ref_       = std::nullopt,
+      .request_key_       = *key,
+      .expected_sequence_ = fenced ? std::optional{*expected} : std::nullopt,
+  });
+  if (!sent) {
+    auto failed = signal_failure(sent.error());
+    return std::unexpected(with_current_sequence(host, **run_id, std::move(failed)));
+  }
+  auto out = json::writer{};
+  out.begin_object().key("signal_id").value(sent->signal_id_).key("ordinal").value(sent->ordinal_);
+  out.key("outcome").value(sent->delivered_ ? "delivered" : "queued").key("replayed").value(sent->replayed_).end_object();
+  return finished(out);
+}
+
+auto interaction_answer(runtime::runtime& host, std::string_view principal, std::string_view args_json)
+    -> std::expected<std::string, failure> {
+  auto args = arguments::parse(args_json, {"interaction_id", "answer", "request_key", "expected_sequence"});
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto id       = args->text("interaction_id", true);
+  auto key      = args->request_key();
+  auto answer   = args->value("answer", "");
+  auto expected = args->number("expected_sequence", 0);
+  for (auto const* failed : {id ? nullptr : &id.error(), key ? nullptr : &key.error(), answer ? nullptr : &answer.error(),
+                             expected ? nullptr : &expected.error()}) {
     if (failed != nullptr) {
       return std::unexpected(*failed);
     }
@@ -994,13 +1066,15 @@ auto interaction_answer(runtime::runtime& host, std::string_view principal, std:
   if (answer->empty()) {
     return std::unexpected(invalid("missing arg \"answer\""));
   }
+  // ADR-0097: the optional fence is not part of the digest, as for an in-process answer.
+  auto const fenced   = args->has("expected_sequence");
   auto const digest   = crypto::sha256_hex(*answer);
   auto       answered = host.interactions().answer(store::interaction_answer_request{
       .lineage_ref_           = std::nullopt,
       .interaction_id_        = **id,
       .response_json_         = *answer,
       .response_sha256_       = digest,
-      .expected_run_sequence_ = std::nullopt,
+      .expected_run_sequence_ = fenced ? std::optional{*expected} : std::nullopt,
       .event_id_              = host.new_identifier(),
       .correlation_id_        = **id,
       .answered_at_           = runtime::utc_now(),
@@ -1009,7 +1083,11 @@ auto interaction_answer(runtime::runtime& host, std::string_view principal, std:
                                           .operation_digest_ = crypto::sha256_hex(std::format("answer\n{}\n\n{}", **id, digest))},
   });
   if (!answered) {
-    return std::unexpected(from_store(answered.error()));
+    auto failed = from_store(answered.error());
+    if (auto asked = host.interactions().get(**id); asked && *asked) {
+      failed = with_current_sequence(host, (**asked).run_id_, std::move(failed));
+    }
+    return std::unexpected(std::move(failed));
   }
   auto out = json::writer{};
   out.begin_object().key("id").value(answered->value_.id_).key("run_id").value(answered->value_.run_id_);
@@ -1442,6 +1520,8 @@ struct server::state {
       write            = [which](runtime::runtime& host, std::string_view principal, std::string_view args) {
         return control(host, principal, args, which);
       };
+    } else if (op == "run.signal") {
+      write = run_signal;
     } else if (op == "interaction.answer") {
       write = interaction_answer;
     }

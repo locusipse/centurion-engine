@@ -352,6 +352,8 @@ auto workflow_repository::send_signal(const signal_request& request) -> std::exp
     return finish_failure(error_code::not_found, "not_found", "workflow run does not exist");
   if (is_terminal((**head).status_))
     return finish_failure(error_code::invalid_state, "failed_precondition", "workflow run has ended and takes no signals");
+  if (request.expected_run_sequence_ && *request.expected_run_sequence_ != (**head).sequence_)
+    return finish_failure(error_code::conflict, "conflict", "workflow run event sequence changed");
   auto pending = scalar_integer(connection, "SELECT count(*) FROM workflow_signals WHERE run_id = ?1 AND status = 'pending'",
                                 request.run_id_, "count a run's inbox");
   if (!pending)
