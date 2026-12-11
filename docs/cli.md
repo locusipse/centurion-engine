@@ -6,9 +6,10 @@ scheduler itself, and every other command reads or writes the store and exits.
 `serve` is the engine daemon
 ([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md)): it owns the database and
 serves the [protocol](protocol.md) on a socket. While a daemon serves the
-database, `run start` and `script run` go through it ([client
-mode](#client-mode)). Every other command still reads or writes the file,
-which is safe at any time because the database is in WAL mode.
+database, starts, answers, signals and run control go through it ([client
+mode](#client-mode)); `--daemon auto` starts one on demand when none does.
+Every other command still reads or writes the file, which is safe at any
+time because the database is in WAL mode.
 
 The binary lives in `src/cmds/centurion-workflow/` ([layout](#layout)). It
 drives `centurion.engine.runtime`
@@ -22,6 +23,8 @@ of the engine's [spec](https://github.com/locusipse/products/blob/main/centurion
 | `--database PATH` | `$CENTURION_WORKFLOW_DATABASE`, else `centurion-workflow.db` | the SQLite file; it is migrated whenever a runtime opens it |
 | `--principal NAME` | `local` | who is acting: the bundle authorization and run-owner identity |
 | `--json` | off | machine-readable output (one JSON document, or JSON lines for `run history`) |
+| `--daemon MODE` | `join` | how a command reaches the daemon: `never`, `join` or `auto` ([client mode](#client-mode)); anything else exits 2 |
+| `--daemon-wait DURATION` | `10s` | how long to wait for a daemon to answer `hello`: one starting on demand, or one that holds the lock but isn't listening yet (such as `500ms`, `10s` or `1m`; anything else exits 2) |
 
 ## Commands
 
@@ -41,13 +44,15 @@ of the engine's [spec](https://github.com/locusipse/products/blob/main/centurion
 | `run history <id>` | the run's event history |
 | `run effects <id> [--activity ID]` | the run's capability calls from its [effect log](#the-effect-log), oldest first: each with its activity and position, capability, version and implementation, state, rule and timing, and its recorded input, output or failure; `--json` gives them as the protocol's `run.effects` does |
 | `run prune-effects` | drop the payloads each run's retention allows, and say how many calls lost them |
-| `run pause` / `run resume` / `run cancel <id> [--lineage REF] [--key K]` | durable run control, authorized against the run's owners |
-| `run signal <id> <name> [--payload JSON] [--lineage REF] [--key K]` | send a signal to the run's inbox, authorized against the run's owners and idempotent by key; prints the signal, its ordinal, and whether it was `delivered` to a waiting receive or `queued` ([ADR-0022](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0022-signals.md)) |
+| `run pause` / `run resume` / `run cancel <id> [--lineage REF] [--key K]` | durable run control, authorized against the run's owners; through the daemon when one serves the database |
+| `run signal <id> <name> [--payload JSON] [--lineage REF] [--key K]` | send a signal to the run's inbox, authorized against the run's owners and idempotent by key; prints the signal, its ordinal, and whether it was `delivered` to a waiting receive or `queued` ([ADR-0022](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0022-signals.md)); through the daemon when one serves the database |
 | `interaction list [--status S] [--lineage REF]` | the interactions (`workflow.interact`) of runs the principal owns, oldest first: `pending` by default, or `answered`, `expired` or `cancelled`; each with its prompt and what it takes |
-| `interaction answer <id> <answer> [--lineage REF] [--key K]` | answer one: `approve` or `reject`, one of a choice's options, or any text for a question. An answer it doesn't take exits with the usage code. A run waiting on it becomes runnable, and continues at the next scheduler pass |
+| `interaction answer <id> <answer> [--lineage REF] [--key K]` | answer one: `approve` or `reject`, one of a choice's options, or any text for a question. An answer it doesn't take exits with the usage code. A run waiting on it becomes runnable, and continues at the next scheduler pass. Through the daemon when one serves the database |
 | `run replay <id> [--source FILE]` | re-evaluate the run against its frozen source, or against `FILE`, and report any divergence; read-only |
 | `run export <id>` | JSON lines: the run, its definition and source, every event, every activity, and every interaction |
 | `serve [--socket PATH] [--max-frame-bytes N] [--remote-contracts FILE] [--idle-exit COOLDOWN]` | the engine daemon: take the daemon lock (`<database>.serve.lock`; a second `serve` on the same file exits 1 with `conflict: database is served by pid N`), recover, run workflows, and serve the [protocol](protocol.md) on an owner-only socket (`<database>.sock` by default, at most 103 bytes) until interrupted (SIGINT or SIGTERM), stopped by a client's [`daemon.stop`](protocol.md#daemonstop), or, with `--idle-exit`, idle for the whole cooldown (such as `0`, `500ms`, `60s` or `5m`; anything else exits 2) with no client [holding](protocol.md#daemonhold-and-daemonrelease) it. Without it the daemon is long-running. Stopping or [retiring](protocol.md#retiring) removes the socket, ends open streams with `shutdown`, answers new requests `unavailable` (`retiring`), drains the scheduler for at most 10 seconds, and exits: 0, or 1 when work still running at that deadline was abandoned to recovery. `--remote-contracts` names a JSON file of the activity contracts [remote workers](protocol.md#remote-workers) may serve: `{"schema_version": 1, "contracts": [{"namespace", "name", "version", "input_schema_digest", "result_schema_digest", "effect"}]}`, where each schema digest is a SHA-256 in 64 lowercase hexadecimal digits, each optionally with `result_nullable`, `max_concurrent_attempts` (default 1), `capabilities` (the capability names the contract requires, each a grant a run must hold) and `intent_before_effect`; an unknown field or a bad value exits 2 |
+| `serve status` | the daemon serving the database: pid, server, mode and cooldown, uptime, why it is still up (`daemon.status`'s [`reason`](protocol.md#daemonstatus)) and its holds; `--json` gives `{"served": true, "daemon": <daemon.status>}`. With no daemon it prints `no daemon serves <database>` (`{"served": false}`) and exits 0 |
+| `serve stop [--timeout S]` | send [`daemon.stop`](protocol.md#daemonstop) to the daemon serving the database, held or busy, wait up to `S` seconds (default 30) for it to exit, and print `stopped pid N`. With no daemon it prints `no daemon serves <database>` and exits 0; one still stopping at the deadline exits 1 |
 
 ### Bundles
 
@@ -374,29 +379,80 @@ so a call made after a drain returns waits for the next one.
 
 ## Client mode
 
-When a daemon serves the database (`serve` holds its lock), `run start` and
-`script run` become clients ([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md)):
+A command that starts a run (`run start`, `script run`) or acts on one
+(`interaction answer`, `run signal`, `run pause`, `run resume`, `run cancel`)
+reaches the daemon as `--daemon` says
+([ADR-0026](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0026-on-demand-daemon-and-idle-retirement.md)):
 
-- They connect to `<database>.sock` with `--principal` as the scope, so the
-  run's owner is the same principal as in-process
+| `--daemon` | When a daemon serves the database (its lock is held) | When none does |
+|---|---|---|
+| `never` | a start is refused; an answer, signal or control is made in-process | in-process |
+| `join` (the default) | through that daemon | in-process ([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md)) |
+| `auto` | through that daemon, if it is this binary's | start one on demand, then go through it |
+
+Through a daemon:
+
+- The command connects to `<database>.sock` with `--principal` as the scope,
+  so the run's owner is the same principal as in-process
   ([ADR-0027](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0027-own-uid-callers-are-principals-by-scope.md)). A
   `--principal` that can't be a scope (1 to 64 of `a-z`, `0-9`, `.`, `_`
-  and `-`) is a usage error while a daemon serves the file.
-- The daemon starts the run and evaluates it, with the activities it serves.
-  Without `--wait` the command prints the run and exits. With `--wait` it
-  follows the run over the socket until it settles, then prints it and exits
-  with the run's [exit code](#exit-codes). A run waiting on an activity the
-  daemon doesn't serve exits `4` at once, with `blocked: it waits on
-  activity type <type> (<effect>), which the daemon doesn't serve`.
-- `--local` starts and evaluates in this process instead. It is refused
-  while a daemon serves the database, with `conflict: database is served by
-  pid N; --local is refused while a daemon serves it`. With no daemon,
-  `--local` changes nothing.
-- A daemon started with `--socket` elsewhere isn't found: client mode uses
-  the default socket.
+  and `-`) is a usage error.
+- A start: the daemon starts the run and evaluates it, with the activities it
+  serves. Without `--wait` the command prints the run and exits. With
+  `--wait` it follows the run over the socket until it settles, then prints
+  it and exits with the run's [exit code](#exit-codes). A run waiting on an
+  activity the daemon doesn't serve exits `4` at once, with `blocked: it
+  waits on activity type <type> (<effect>), which the daemon doesn't serve`.
+- An answer, signal or control is the protocol's
+  [`interaction.answer`](protocol.md#interactionanswer),
+  [`run.signal`](protocol.md#runsignal) or
+  [`run.pause`, `run.resume`, `run.cancel`](protocol.md#runpause-runresume-runcancel),
+  under `--key` or a new key, and prints as it does in-process. The same key
+  replays in-process and through the daemon. The protocol takes no
+  lineage, so `--lineage` is a usage error through a daemon.
+- A refusal prints as `error: <code>: <message>`, with the protocol's code,
+  and exits 1; `invalid` exits 2. A daemon may withhold `interaction.answer`
+  and `run.signal` from socket callers
+  ([ADR-0099](https://github.com/locusipse/products/blob/main/centurion/adrs/0099-a-daemon-may-withhold-direct-actions.md)):
+  they are then `error: unsupported: this daemon does not serve <op>`.
+- A daemon that holds the lock but doesn't answer yet (starting, or retiring
+  with its socket gone) is waited for, up to `--daemon-wait`. One that
+  retires before it answers is asked again once: under `join`, once its lock
+  is released, the command acts in-process; under `auto` it starts the next.
 
-Other commands still read and write the file directly, as the same
-principal.
+Under `never`:
+
+- `--local` on a start is the same as `--daemon never`. A start is refused
+  while a daemon serves the database, with `conflict: database is served by
+  pid N; --local is refused while a daemon serves it` (or `--daemon never is
+  refused`), because two processes would evaluate the same runs.
+- An answer, signal or control is made in-process, as before client mode
+  covered them. The store is safe to write beside a daemon, so this is
+  allowed; it is also the route that a daemon withholding direct actions
+  doesn't see. Within one uid that is a route rule, not an authority
+  ([ADR-0027](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0027-own-uid-callers-are-principals-by-scope.md)).
+
+Under `auto` ([starting on
+demand](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0026-on-demand-daemon-and-idle-retirement.md#starting-on-demand)):
+
+- When no daemon serves the database, the command starts the binary's
+  daemon command, detached, as `<program> --database <database> <words>
+  --idle-exit <cooldown>`, with its output appended to
+  `<database>.serve.log`, and waits up to `--daemon-wait` for it to answer.
+  For `centurion-workflow` the command is its own executable with `serve`,
+  and the cooldown 60 seconds. Clients that race start at most one daemon
+  that serves: the others exit at once on the lock.
+- It joins a daemon only if its `welcome.server` and `welcome.contracts` are
+  the binary's own; otherwise it exits 1 with `error: conflict: ...`, saying
+  how to stop that daemon. It never replaces one. A daemon started by hand
+  with `--remote-contracts` serves more contracts than the binary, so `auto`
+  refuses it; `join` doesn't check.
+- The daemon outlives the command and retires after its cooldown once idle.
+  `serve status` says why it is still up; `serve stop` stops it.
+
+Read-only commands always read the file directly, as the same principal. A
+daemon started with `--socket` elsewhere isn't found: client mode uses the
+default socket.
 
 ## Exit codes
 
@@ -478,8 +534,14 @@ auto main(int argc, char** argv) -> int {
   namespace rt       = centurion::engine::runtime;
   auto base = rt::runtime_options{.extensions_ = make_extensions()};
   cli::application app("centurion", "Agent loops as Lua workflows");
-  commands::add_globals(app, {.database_variable_ = "CENTURION_DATABASE", .database_file_ = "centurion.db"});
-  commands::add_commands(app, base);  // every family; or pass a span of commands::family
+  auto const defaults = commands::global_defaults{.database_variable_ = "CENTURION_DATABASE",
+                                                 .database_file_     = "centurion.db",
+                                                 .daemon_mode_       = commands::daemon_mode::automatic,
+                                                 .daemon_command_    = {"centuriond", "serve"},
+                                                 .daemon_idle_exit_  = std::chrono::minutes{5},
+                                                 .server_            = "centurion 0.2.0"};
+  commands::add_globals(app, defaults);
+  commands::add_commands(app, base, defaults);  // every family; or pass a span of commands::family
   app.add(cli::command{.path_ = {"version"}, .help_ = "print versions", .handler_ = print_versions});
   return app.run({argv, static_cast<std::size_t>(argc)}, std::cout, std::cerr);
 }
@@ -489,8 +551,21 @@ A consumer with commands of its own entirely, such as impulsor's `run`,
 writes handlers on `centurion.engine.cli` and `centurion.engine.runtime`
 directly, and may still add the families whose paths it doesn't use.
 
-The library refuses a command path or a global option that is already
-registered. A complete consumer, with an activity and a bundle, is the
+`global_defaults` also names the binary's daemon
+([client mode](#client-mode)): `daemon_mode_` is `--daemon`'s default
+(`join` unless the binary chooses another); `daemon_command_` is what `auto`
+starts, a bare program name resolved next to the running executable first,
+then on `PATH`, and empty for the running executable with `serve`;
+`daemon_idle_exit_` is its cooldown; and `server_` is the name and version
+`serve` reports in `welcome.server` and `auto` requires, the engine's when
+empty. A binary whose daemon is another program gives both the same
+`server_`. `add_commands` without the defaults gives every command the
+running executable's `serve`, and `commands::bind(base, defaults, handler)`
+gives a consumer's own command the same context as the families'.
+
+A command may be both a command and the group of longer ones (`serve` and
+`serve stop`). The library refuses a command path or a global option that is
+already registered. A complete consumer, with an activity and a bundle, is the
 [hello-activity example](../src/examples/hello-activity/README.md).
 
 ## Not yet

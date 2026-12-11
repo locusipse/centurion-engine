@@ -38,6 +38,7 @@ centurion_engine_add_module(commands
     centurion_engine::client
     centurion_engine::extension
     centurion_engine::transport
+    centurion_engine::version
     centurion_engine::wire
     centurion_engine::crypto
     centurion_engine::json)

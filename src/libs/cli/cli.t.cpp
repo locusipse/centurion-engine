@@ -110,3 +110,35 @@ TEST_CASE("a throwing handler exits 1 with its message", "[cli]") {
   CHECK(thrown.code_ == 1);
   CHECK(thrown.err_ == "error: bad\n");
 }
+
+TEST_CASE("a command may also be the group of longer commands, added in either order", "[cli]") {
+  for (auto const leaf_first : {true, false}) {
+    cli::application application("tool", "test");
+    auto const       parent = cli::command{.path_    = {"serve"},
+                                           .help_    = "serve",
+                                           .options_ = {{.name_ = "mode", .help_ = "how"}},
+                                           .handler_ = [](cli::arguments const& args, cli::streams& io) {
+                                       io.out_ << "serve " << args.value("mode").value_or("-");
+                                       return 3;
+                                           }};
+    auto const       child  = cli::command{.path_        = {"serve", "stop"},
+                                           .help_        = "stop",
+                                           .positionals_ = {{.name_ = "target", .help_ = "what", .required_ = false}},
+                                           .handler_     = [](cli::arguments const& args, cli::streams& io) {
+                                      io.out_ << "stop " << args.value("target").value_or("-") << ' '
+                                              << args.value("home").value_or("-");
+                                      return 4;
+                                           }};
+    REQUIRE(application.add_global({.name_ = "home", .help_ = "home directory"}).has_value());
+    REQUIRE(application.add(leaf_first ? parent : child).has_value());
+    REQUIRE(application.add(leaf_first ? child : parent).has_value());
+    auto const served = invoke(application, {"serve", "--mode", "m"});
+    CHECK(served.code_ == 3);
+    CHECK(served.out_ == "serve m");
+    auto const stopped = invoke(application, {"serve", "stop", "--home", "/x"});
+    CHECK(stopped.code_ == 4);
+    CHECK(stopped.out_ == "stop - /x");
+    CHECK(invoke(application, {"--home", "/y", "serve", "stop", "t"}).out_ == "stop t /y");
+    CHECK(invoke(application, {"serve", "--help"}).out_.find("stop") != std::string::npos);
+  }
+}

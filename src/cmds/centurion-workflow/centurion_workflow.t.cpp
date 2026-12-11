@@ -545,3 +545,185 @@ TEST_CASE("run effects lists a run's capability calls, and --effects sets what i
   CHECK(bad.code_ == static_cast<int>(cmdlib::exit_code::usage));
   CHECK(bad.err_.starts_with("error: --effects: "));
 }
+
+TEST_CASE("the daemon mode and wait options refuse what they don't take (ADR-0026)", "[cli][daemon-mode]") {
+  workspace space;
+  auto      mode = invoke(space, {"--daemon", "sometimes", "run", "list"});
+  CHECK(mode.code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(mode.err_ == "error: --daemon is never, join or auto, not sometimes\n");
+  auto wait = invoke(space, {"--daemon-wait", "soon", "run", "list"});
+  CHECK(wait.code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(wait.err_.starts_with("error: --daemon-wait is not a duration"));
+  CHECK(invoke(space, {"--daemon", "never", "--daemon-wait", "500ms", "run", "list"}).code_ == 0);
+}
+
+namespace {
+
+// A daemon served from this process over the workspace's database, with @p options.
+struct test_daemon {
+  centurion::engine::transport::daemon_lock           lock_;
+  centurion::engine::runtime::runtime                 host_;
+  std::optional<centurion::engine::transport::server> server_{};
+
+  test_daemon(centurion::engine::transport::daemon_lock lock, centurion::engine::runtime::runtime host)
+      : lock_(std::move(lock)), host_(std::move(host)) {
+  }
+
+  static auto start(workspace const& space, centurion::engine::transport::serve_options options) -> std::unique_ptr<test_daemon> {
+    namespace rt = centurion::engine::runtime;
+    auto lock    = centurion::engine::transport::daemon_lock::acquire(space.path("engine.db"));
+    REQUIRE(lock.has_value());
+    auto host = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = space.path("engine.db")}});
+    REQUIRE(host.has_value());
+    REQUIRE(host->recover().has_value());
+    REQUIRE(host->start().has_value());
+    auto daemon    = std::make_unique<test_daemon>(std::move(*lock), std::move(*host));
+    auto listening = centurion::engine::transport::server::start(daemon->host_, daemon->lock_, std::move(options));
+    REQUIRE(listening.has_value());
+    daemon->server_.emplace(std::move(*listening));
+    return daemon;
+  }
+  ~test_daemon() {
+    if (server_) {
+      server_->stop();
+    }
+    static_cast<void>(host_.stop());
+  }
+  test_daemon(test_daemon const&)                    = delete;
+  auto operator=(test_daemon const&) -> test_daemon& = delete;
+};
+
+constexpr std::string_view approval_script =
+    R"lua(return workflow.complete(workflow.interact("approve", [[{"version":1,"prompt":"Ship it?","type":"approval"}]])))lua";
+constexpr std::string_view receive_script = R"lua(return workflow.complete(workflow.receive("go", "proceed")))lua";
+
+// Starts, in-process, a run waiting on an approval and one waiting on a signal; returns the interaction and the
+// signal's run.
+auto waiting_runs(workspace const& space) -> std::pair<std::string, std::string> {
+  space.write("ask.lua", approval_script);
+  space.write("wait.lua", receive_script);
+  REQUIRE(invoke(space, {"script", "run", space.path("ask.lua"), "--wait", "--timeout", "20"}).code_ ==
+          static_cast<int>(cmdlib::exit_code::run_waiting));
+  auto const listed = invoke(space, {"interaction", "list"});
+  REQUIRE(listed.code_ == 0);
+  auto const interaction_id = listed.out_.substr(0, listed.out_.find(' '));
+  auto const before         = invoke(space, {"run", "list"}).out_;
+  REQUIRE(invoke(space, {"script", "run", space.path("wait.lua"), "--engine-version", "lua-5.5-v9", "--wait", "--timeout", "20"})
+              .code_ == static_cast<int>(cmdlib::exit_code::run_waiting));
+  auto const after = invoke(space, {"--json", "run", "list"}).out_;
+  auto       runs  = std::vector<std::string>{};
+  for (auto at = after.find(R"("id":")"); at != std::string::npos; at = after.find(R"("id":")", at + 1)) {
+    runs.push_back(after.substr(at + 6, after.find('"', at + 6) - at - 6));
+  }
+  auto const signal_run = std::ranges::find_if(runs, [&](std::string const& id) { return !before.contains(id); });
+  REQUIRE(signal_run != runs.end());
+  return {interaction_id, *signal_run};
+}
+
+} // namespace
+
+TEST_CASE("under join, answers, signals and run control go through the daemon serving the database (ADR-0026)",
+          "[cli][daemon-mode]") {
+  workspace space;
+  auto const [interaction_id, signal_run] = waiting_runs(space);
+  auto daemon                             = test_daemon::start(space, {});
+
+  auto answered = invoke(space, {"interaction", "answer", interaction_id, "approve", "--key", "a-1"});
+  INFO(answered.err_);
+  REQUIRE(answered.code_ == 0);
+  CHECK(answered.out_.find("answered  run ") != std::string::npos);
+  CHECK(answered.out_.ends_with(" is runnable\n"));
+  // The daemon's request ledger replays the key, as the store does in-process.
+  CHECK(invoke(space, {"interaction", "answer", interaction_id, "approve", "--key", "a-1"}).out_.find("replayed") !=
+        std::string::npos);
+  CHECK(invoke(space, {"interaction", "answer", interaction_id, "maybe"}).code_ == static_cast<int>(cmdlib::exit_code::usage));
+
+  auto sent = invoke(space, {"run", "signal", signal_run, "proceed", "--payload", R"({"ok":true})", "--key", "s-1"});
+  INFO(sent.err_);
+  CHECK(sent.code_ == 0);
+  CHECK(sent.out_.find("ordinal 1  delivered") != std::string::npos);
+  CHECK(invoke(space, {"--json", "run", "signal", signal_run, "proceed", "--payload", R"({"ok":true})", "--key", "s-1"})
+            .out_.find(R"("replayed":true)") != std::string::npos);
+  CHECK(invoke(space, {"run", "signal", signal_run, "proceed", "--payload", "{nope"}).code_ ==
+        static_cast<int>(cmdlib::exit_code::usage));
+
+  // The protocol's mutations take no lineage.
+  auto lineage = invoke(space, {"run", "signal", signal_run, "proceed", "--lineage", "l-1"});
+  CHECK(lineage.code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(lineage.err_.find("--lineage isn't served through a daemon") != std::string::npos);
+
+  // Another principal can't see the run, through the daemon as in-process.
+  auto other = invoke(space, {"--principal", "bob", "run", "signal", signal_run, "proceed"});
+  CHECK(other.code_ == static_cast<int>(cmdlib::exit_code::failure));
+  CHECK(other.err_.starts_with("error: not_found: "));
+}
+
+TEST_CASE("a daemon that withholds direct actions refuses them to join, and --daemon never still acts in-process (ADR-0099)",
+          "[cli][daemon-mode]") {
+  workspace space;
+  auto const [interaction_id, signal_run] = waiting_runs(space);
+  auto options                            = centurion::engine::transport::serve_options{};
+  options.direct_actions_                 = false;
+  auto daemon                             = test_daemon::start(space, std::move(options));
+
+  auto answer = invoke(space, {"interaction", "answer", interaction_id, "approve"});
+  CHECK(answer.code_ == static_cast<int>(cmdlib::exit_code::failure));
+  CHECK(answer.err_ == "error: unsupported: this daemon does not serve interaction.answer\n");
+  auto signal = invoke(space, {"run", "signal", signal_run, "proceed"});
+  CHECK(signal.code_ == static_cast<int>(cmdlib::exit_code::failure));
+  CHECK(signal.err_ == "error: unsupported: this daemon does not serve run.signal\n");
+
+  // Run control still goes through the daemon, which serves it.
+  auto paused = invoke(space, {"run", "pause", signal_run});
+  INFO(paused.err_);
+  CHECK(paused.code_ == 0);
+  CHECK(paused.out_.find("paused") != std::string::npos);
+  auto resumed = invoke(space, {"run", "resume", signal_run});
+  INFO(resumed.err_);
+  CHECK(resumed.code_ == 0);
+
+  // A start under never is refused while a daemon serves, as --local is.
+  space.write("echo.lua", "return workflow.complete(workflow.input())");
+  auto never_start = invoke(space, {"--daemon", "never", "script", "run", space.path("echo.lua")});
+  CHECK(never_start.code_ == static_cast<int>(cmdlib::exit_code::failure));
+  CHECK(never_start.err_.find("--daemon never is refused while a daemon serves it") != std::string::npos);
+
+  // The known gap of R75: under --daemon never an answer and a signal from the daemon's own uid are made in-process,
+  // past the daemon's route rule. Only a separate uid would close it.
+  auto bypass = invoke(space, {"--daemon", "never", "interaction", "answer", interaction_id, "approve"});
+  INFO(bypass.err_);
+  CHECK(bypass.code_ == 0);
+  CHECK(bypass.out_.find("answered") != std::string::npos);
+  auto bypass_signal = invoke(space, {"--daemon", "never", "run", "signal", signal_run, "proceed"});
+  INFO(bypass_signal.err_);
+  CHECK(bypass_signal.code_ == 0);
+}
+
+TEST_CASE("serve status and serve stop report and stop the daemon serving the database (ADR-0026)", "[cli][serve][daemon-mode]") {
+  workspace space;
+  CHECK(invoke(space, {"serve", "status"}).out_ == std::format("no daemon serves {}\n", space.path("engine.db")));
+  CHECK(invoke(space, {"--json", "serve", "status"}).out_ == "{\"served\":false}\n");
+  CHECK(invoke(space, {"serve", "stop"}).out_ == std::format("no daemon serves {}\n", space.path("engine.db")));
+
+  auto       served = std::async(std::launch::async, [&space] { return invoke(space, {"serve"}); });
+  auto const until  = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+  while (!std::filesystem::exists(space.path("engine.db.sock")) && std::chrono::steady_clock::now() < until) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+  }
+  auto status = invoke(space, {"serve", "status"});
+  INFO(status.err_);
+  CHECK(status.code_ == 0);
+  CHECK(status.out_.starts_with(std::format("pid {}  centurion-engine ", ::getpid())));
+  CHECK(status.out_.find("long_running") != std::string::npos);
+  CHECK(status.out_.find("staying up: long_running") != std::string::npos);
+  auto json_status = invoke(space, {"--json", "serve", "status"});
+  CHECK(json_status.out_.starts_with(R"({"served":true,"daemon":{"server":"centurion-engine )"));
+
+  auto stopped = invoke(space, {"serve", "stop"});
+  INFO(stopped.err_);
+  CHECK(stopped.code_ == 0);
+  CHECK(stopped.out_ == std::format("stopped pid {}\n", ::getpid()));
+  REQUIRE(served.wait_for(std::chrono::seconds{20}) == std::future_status::ready);
+  CHECK(served.get().err_.ends_with("stopping: daemon.stop\n"));
+  CHECK_FALSE(centurion::engine::transport::served_by(space.path("engine.db")).has_value());
+}

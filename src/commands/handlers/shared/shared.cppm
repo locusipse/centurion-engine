@@ -97,24 +97,62 @@ export auto drive(runtime::runtime& host, context& invocation, std::string_view 
 /// @return The daemon's pid (0 when its lock file names none), or none when no daemon serves the file.
 export [[nodiscard]] auto daemon_pid(context const& invocation) -> std::optional<int>;
 
-/// Starts a run through the daemon that serves the invocation's database (client mode, ADR-0014), as the principal
-/// `--principal` names (ADR-0027). Without @p wait it prints the run as started. With it, it follows the run over the
-/// socket until it settles, then prints it and exits as `drive` does; a run waiting on an activity the daemon doesn't
-/// serve exits `run_waiting` at once, naming the type, as `drive` does in-process.
+/// Returns whether a request goes through a daemon (ADR-0026, "Three ways to run"): under `--daemon auto` always, under
+/// `join` when a daemon serves the database, under `never` or with a start's `--local` never.
+/// @param invocation The context.
+/// @param local Whether a start's `--local` was given.
+/// @return Whether to send the request to a daemon.
+export [[nodiscard]] auto through_daemon(context const& invocation, bool local = false) -> bool;
+
+/// Starts a run through a daemon (client mode, ADR-0014; on demand, ADR-0026), as the principal `--principal` names
+/// (ADR-0027). Under `join` it is the daemon that serves the database; under `auto` that one, or one it starts. Without
+/// @p wait it prints the run as started. With it, it follows the run over the socket until it settles, then prints it
+/// and exits as `drive` does; a run waiting on an activity the daemon doesn't serve exits `run_waiting` at once, naming
+/// the type, as `drive` does in-process. A daemon that retires before it answers is asked again: under `auto` the next
+/// one, started on demand; under `join` none, once its lock is released, and the start goes ahead in-process.
 /// @param invocation The context.
 /// @param op The start operation: `run.start_bundle` or `run.start_script`.
 /// @param args_json The operation's args, with its `request_key`.
 /// @param wait Whether to follow the run until it settles.
 /// @param timeout How long to follow.
-/// @return The exit code.
+/// @return The exit code, or none when the start goes ahead in-process.
 export auto start_through_daemon(context& invocation, std::string_view op, std::string const& args_json, bool wait,
-                                 std::chrono::milliseconds timeout) -> exit_code;
+                                 std::chrono::milliseconds timeout) -> std::optional<exit_code>;
 
-/// Checks a start's `--local` against the daemon: refused while one serves the database.
+/// Sends one mutation (`run.signal`, `interaction.answer`, `run.pause`, ...) through a daemon, as
+/// `start_through_daemon` does a start, and as the principal `--principal` names.
+/// @param invocation The context.
+/// @param op The operation.
+/// @param args_json Its args, with its `request_key`.
+/// @return The operation's result JSON; none when the request goes ahead in-process (under `join`, no daemon serves
+///         the database any more); or the exit code of a failure, already reported (a refusal prints as
+///         `error: <code>: <message>`, and `invalid` exits with the usage code).
+export auto mutate_through_daemon(context& invocation, std::string_view op, std::string const& args_json)
+    -> std::expected<std::optional<std::string>, exit_code>;
+
+/// Refuses `--lineage` on a request that goes through a daemon: the protocol's mutations don't take one.
+/// @param invocation The context.
+/// @param lineage The `--lineage` value, if given.
+/// @return The usage error's exit code, or none when the request may go ahead.
+export auto refuse_lineage(context& invocation, std::optional<std::string> const& lineage) -> std::optional<exit_code>;
+
+/// Checks a start's `--local` or `--daemon never` against the daemon: refused while one serves the database.
 /// @param invocation The context.
 /// @param local Whether `--local` was given.
-/// @return The refusal's exit code, or none when the start may go ahead (in-process when no daemon serves the file).
+/// @return The refusal's exit code, or none when the start may go ahead.
 export auto refuse_local(context& invocation, bool local) -> std::optional<exit_code>;
+
+/// Returns the daemon command a daemon started on demand runs (ADR-0026): the binary's `daemon_command_`, its program
+/// resolved next to the running executable when it is a bare name found there, or the running executable with `serve`.
+/// @param invocation The context.
+/// @return The program and its words, or empty when the running executable can't be found.
+export [[nodiscard]] auto daemon_command(context const& invocation) -> std::vector<std::string>;
+
+/// Returns the `welcome.server` the binary's daemon reports: `daemon_settings::server_`, or `centurion-engine` and the
+/// engine's version.
+/// @param invocation The context.
+/// @return The name and version.
+export [[nodiscard]] auto daemon_server(context const& invocation) -> std::string;
 
 /// The `--effects JSON` option of a start (ADR-0032): what the run records of its capability calls, in the protocol's
 /// shape, `{"capture": "full"|"metadata", "retention_ms": N, "unclear": "park"|"fail", "park_timeout_ms": N}`.

@@ -1,11 +1,20 @@
 /// @file
-/// @brief Implements client mode (ADR-0014): a start goes through the daemon that serves the database, and `--wait`
-/// follows the run over its socket.
+/// @brief Implements client mode (ADR-0014) and the three ways to run (ADR-0026): a start or a mutation goes through
+/// the daemon `--daemon` chooses, starting one on demand under `auto`, and `--wait` follows the run over its socket.
+module;
+
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+
 module centurion.engine.commands.handlers.shared;
 
 import std;
 import centurion.engine.client;
+import centurion.engine.extension;
 import centurion.engine.transport;
+import centurion.engine.version;
 import centurion.engine.wire;
 
 namespace centurion::engine::commands::handlers {
@@ -14,14 +23,54 @@ namespace {
 
 // How long a follow may sit on the socket before the wait loop checks the run again.
 constexpr auto follow_slice = std::chrono::seconds{5};
+// How often a join waits for a daemon that holds its lock but doesn't answer yet (starting or retiring).
+constexpr auto join_retry = std::chrono::milliseconds{20};
+// The client name the daemon logs.
+constexpr auto client_name = std::string_view{"centurion-engine-commands"};
 
 auto database_of(context const& invocation) -> std::filesystem::path {
   return invocation.options_.database_.path_;
 }
 
+auto code_name(client::error_code code) -> std::string_view {
+  switch (code) {
+  case client::error_code::invalid:
+    return "invalid";
+  case client::error_code::not_found:
+    return "not_found";
+  case client::error_code::conflict:
+    return "conflict";
+  case client::error_code::fenced:
+    return "fenced";
+  case client::error_code::resource_exhausted:
+    return "resource_exhausted";
+  case client::error_code::unavailable:
+    return "unavailable";
+  case client::error_code::unsupported:
+    return "unsupported";
+  case client::error_code::internal:
+    return "internal";
+  case client::error_code::connect:
+  case client::error_code::closed:
+  case client::error_code::timeout:
+  case client::error_code::protocol:
+    break;
+  }
+  return {};
+}
+
+// A refusal prints as `<code>: <message>`, as the in-process commands print a durable refusal; a broken connection
+// prints its message alone.
 auto failure_exit(context& invocation, client::error const& failed) -> exit_code {
-  invocation.err_ << "error: " << failed.message() << '\n';
+  auto const code = code_name(failed.code());
+  invocation.err_ << "error: " << code << (code.empty() ? "" : ": ") << failed.message() << '\n';
   return failed.code() == client::error_code::invalid ? exit_code::usage : exit_code::failure;
+}
+
+// A daemon that is going away: it closed the connection, or answered `unavailable` while retiring.
+auto went_away(client::error const& failed) -> bool {
+  return failed.code() == client::error_code::connect || failed.code() == client::error_code::closed ||
+         failed.code() == client::error_code::unavailable;
 }
 
 // Reads @p run_id from the file, as every read-only command does, and prints it.
@@ -63,44 +112,211 @@ auto unserved(client::connection& daemon, std::string_view run_id) -> std::expec
   return std::optional<std::string>{};
 }
 
+// The running executable, for the default daemon command and to resolve a bare program name next to it.
+auto own_executable() -> std::optional<std::filesystem::path> {
+#if defined(__APPLE__)
+  auto size = std::uint32_t{0};
+  static_cast<void>(::_NSGetExecutablePath(nullptr, &size));
+  auto buffer = std::string(size, '\0');
+  if (::_NSGetExecutablePath(buffer.data(), &size) != 0) {
+    return std::nullopt;
+  }
+  buffer.resize(std::strlen(buffer.c_str()));
+  auto ignored  = std::error_code{};
+  auto resolved = std::filesystem::canonical(buffer, ignored);
+  return ignored ? std::filesystem::path{buffer} : resolved;
+#else
+  auto ignored  = std::error_code{};
+  auto resolved = std::filesystem::read_symlink("/proc/self/exe", ignored);
+  if (ignored) {
+    return std::nullopt;
+  }
+  return resolved;
+#endif
+}
+
+// The contracts this binary serves, digested as its daemon's `welcome.contracts` is (ADR-0026).
+auto own_contracts(context const& invocation) -> std::string {
+  auto names = std::vector<std::string>{};
+  if (invocation.options_.extensions_) {
+    for (auto const& contract : invocation.options_.extensions_->authorized_contracts()) {
+      names.push_back(contract.qualified_name_);
+    }
+  }
+  return transport::contracts_digest(names);
+}
+
+// The connection a request goes over under @p mode, or none to act in-process.
+auto connect_for(context& invocation) -> std::expected<std::optional<client::connection>, exit_code> {
+  auto const mode = invocation.daemon_.mode_;
+  if (mode == daemon_mode::never) {
+    return std::optional<client::connection>{};
+  }
+  if (!wire::valid_scope(invocation.principal_)) {
+    invocation.err_ << std::format("error: a daemon serves this database, and --principal '{}' can't name a daemon caller: "
+                                   "use 1 to 64 of a-z, 0-9, '.', '_' and '-' (ADR-0027)\n",
+                                   invocation.principal_);
+    return std::unexpected(exit_code::usage);
+  }
+  auto const database = database_of(invocation);
+  auto const connect  = client::connect_options{
+      .scope_ = invocation.principal_, .client_ = std::string{client_name}, .timeout_ = std::chrono::seconds{5}};
+  if (mode == daemon_mode::automatic) {
+    auto command = daemon_command(invocation);
+    if (command.empty()) {
+      invocation.err_ << "error: unavailable: cannot find this binary's own executable to start a daemon\n";
+      return std::unexpected(exit_code::failure);
+    }
+    auto joined = client::start_or_join(client::start_options{.database_  = database,
+                                                              .command_   = std::move(command),
+                                                              .idle_exit_ = invocation.daemon_.idle_exit_,
+                                                              .wait_      = invocation.daemon_.wait_,
+                                                              .server_    = daemon_server(invocation),
+                                                              .contracts_ = own_contracts(invocation),
+                                                              .connect_   = connect});
+    if (!joined) {
+      return std::unexpected(failure_exit(invocation, joined.error()));
+    }
+    return std::optional{std::move(*joined)};
+  }
+  // join (ADR-0014): the daemon that holds the lock. One that holds it but doesn't answer yet is starting or retiring:
+  // wait for it to answer, or for its lock to go, and then act in-process.
+  auto const deadline = std::chrono::steady_clock::now() + invocation.daemon_.wait_;
+  while (true) {
+    if (!transport::served_by(database)) {
+      return std::optional<client::connection>{};
+    }
+    auto joined = client::connection::open(client::daemon_socket(database), connect);
+    if (joined) {
+      return std::optional{std::move(*joined)};
+    }
+    if (!went_away(joined.error()) && joined.error().code() != client::error_code::timeout) {
+      return std::unexpected(failure_exit(invocation, joined.error()));
+    }
+    if (std::chrono::steady_clock::now() >= deadline) {
+      invocation.err_ << std::format("error: unavailable: the daemon serving {} didn't answer within {}; see {}\n",
+                                     database.string(), invocation.daemon_.wait_, client::daemon_log(database).string());
+      return std::unexpected(exit_code::failure);
+    }
+    std::this_thread::sleep_for(join_retry);
+  }
+}
+
+struct answered {
+  client::connection daemon_;
+  std::string        result_;
+};
+
+// Sends one request. A daemon that goes away before it answers is asked once more, through `connect_for` again: under
+// `auto` that starts the next daemon, under `join` it waits for the lock to go and answers none. The request carries
+// its key, so asking again is safe.
+auto send(context& invocation, std::string_view op, std::string const& args_json)
+    -> std::expected<std::optional<answered>, exit_code> {
+  for (auto attempt = 0;; ++attempt) {
+    auto daemon = connect_for(invocation);
+    if (!daemon) {
+      return std::unexpected(daemon.error());
+    }
+    if (!*daemon) {
+      return std::optional<answered>{};
+    }
+    auto result = (*daemon)->call(op, args_json);
+    if (result) {
+      return std::optional{answered{.daemon_ = std::move(**daemon), .result_ = std::move(*result)}};
+    }
+    if (attempt == 0 && went_away(result.error())) {
+      continue;
+    }
+    return std::unexpected(failure_exit(invocation, result.error()));
+  }
+}
+
 } // namespace
 
 auto daemon_pid(context const& invocation) -> std::optional<int> {
   return transport::served_by(database_of(invocation));
 }
 
+auto through_daemon(context const& invocation, bool local) -> bool {
+  switch (local ? daemon_mode::never : invocation.daemon_.mode_) {
+  case daemon_mode::never:
+    return false;
+  case daemon_mode::join:
+    return daemon_pid(invocation).has_value();
+  case daemon_mode::automatic:
+    return true;
+  }
+  return false;
+}
+
 auto refuse_local(context& invocation, bool local) -> std::optional<exit_code> {
-  if (!local) {
+  if (!local && invocation.daemon_.mode_ != daemon_mode::never) {
     return std::nullopt;
   }
   if (auto const pid = daemon_pid(invocation)) {
-    return fail(invocation,
-                std::format("conflict: database is served by pid {}; --local is refused while a daemon serves it", *pid));
+    return fail(invocation, std::format("conflict: database is served by pid {}; {} is refused while a daemon serves it", *pid,
+                                        local ? "--local" : "--daemon never"));
   }
   return std::nullopt;
 }
 
+auto refuse_lineage(context& invocation, std::optional<std::string> const& lineage) -> std::optional<exit_code> {
+  if (!lineage || !through_daemon(invocation)) {
+    return std::nullopt;
+  }
+  invocation.err_ << "error: --lineage isn't served through a daemon; act in-process with --daemon never\n";
+  return exit_code::usage;
+}
+
+auto daemon_command(context const& invocation) -> std::vector<std::string> {
+  auto command = invocation.daemon_.command_;
+  auto self    = own_executable();
+  if (command.empty()) {
+    if (!self) {
+      return {};
+    }
+    return {self->string(), "serve"};
+  }
+  // ADR-0026: a binary that ships its daemon resolves it next to its own executable first, then on PATH.
+  if (self && !command.front().empty() && !command.front().contains('/')) {
+    auto const beside = self->parent_path() / command.front();
+    if (::access(beside.c_str(), X_OK) == 0) {
+      command.front() = beside.string();
+    }
+  }
+  return command;
+}
+
+auto daemon_server(context const& invocation) -> std::string {
+  return invocation.daemon_.server_.empty() ? std::format("centurion-engine {}", version::to_string(version::current))
+                                            : invocation.daemon_.server_;
+}
+
+auto mutate_through_daemon(context& invocation, std::string_view op, std::string const& args_json)
+    -> std::expected<std::optional<std::string>, exit_code> {
+  auto sent = send(invocation, op, args_json);
+  if (!sent) {
+    return std::unexpected(sent.error());
+  }
+  if (!*sent) {
+    return std::optional<std::string>{};
+  }
+  return std::optional{std::move((*sent)->result_)};
+}
+
 auto start_through_daemon(context& invocation, std::string_view op, std::string const& args_json, bool wait,
-                          std::chrono::milliseconds timeout) -> exit_code {
-  if (!wire::valid_scope(invocation.principal_)) {
-    invocation.err_ << std::format("error: a daemon serves this database, and --principal '{}' can't name a daemon caller: "
-                                   "use 1 to 64 of a-z, 0-9, '.', '_' and '-' (ADR-0027)\n",
-                                   invocation.principal_);
-    return exit_code::usage;
+                          std::chrono::milliseconds timeout) -> std::optional<exit_code> {
+  auto sent = send(invocation, op, args_json);
+  if (!sent) {
+    return sent.error();
   }
-  auto daemon = client::connection::open(
-      transport::socket_path(database_of(invocation)),
-      {.scope_ = invocation.principal_, .client_ = "centurion-workflow", .timeout_ = std::chrono::seconds{5}});
-  if (!daemon) {
-    return failure_exit(invocation, daemon.error());
+  if (!*sent) {
+    return std::nullopt;
   }
-  auto started = daemon->call(op, args_json);
-  if (!started) {
-    return failure_exit(invocation, started.error());
-  }
-  auto document = json::document::parse(*started);
-  auto run_id   = document ? document->at_pointer("/run/id").and_then([](json::value found) { return found.get<std::string>(); })
-                           : std::unexpected(document.error());
+  auto& daemon   = (*sent)->daemon_;
+  auto  document = json::document::parse((*sent)->result_);
+  auto  run_id   = document ? document->at_pointer("/run/id").and_then([](json::value found) { return found.get<std::string>(); })
+                            : std::unexpected(document.error());
   if (!run_id) {
     return fail(invocation, "the daemon's answer names no run");
   }
@@ -119,7 +335,7 @@ auto start_through_daemon(context& invocation, std::string_view op, std::string 
       return fail(invocation, std::format("workflow run {} did not settle in time", *run_id));
     }
     auto scheduled = false;
-    auto ended     = daemon->follow(
+    auto ended     = daemon.follow(
         *run_id, cursor, true,
         [&](std::string_view event) {
           scheduled = event.contains(R"("type":"activity.scheduled")");
@@ -141,7 +357,7 @@ auto start_through_daemon(context& invocation, std::string_view op, std::string 
       return fail(invocation, "the daemon stopped while the run was followed");
     }
     if (scheduled) {
-      auto blocked = unserved(*daemon, *run_id);
+      auto blocked = unserved(daemon, *run_id);
       if (!blocked) {
         return failure_exit(invocation, blocked.error());
       }

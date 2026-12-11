@@ -128,17 +128,91 @@ auto interaction_list(cli::arguments const& args, context& invocation) -> exit_c
   return exit_code::ok;
 }
 
+// Prints an answer as `interaction answer` does, in-process or through a daemon.
+auto print_answer(context& invocation, std::string_view id, std::string_view run_id, std::string_view outcome, bool released)
+    -> exit_code {
+  if (invocation.json_) {
+    json::writer out;
+    out.begin_object()
+        .key("id")
+        .value(id)
+        .key("run_id")
+        .value(run_id)
+        .key("outcome")
+        .value(outcome)
+        .key("released")
+        .value(released)
+        .end_object();
+    invocation.out_ << out.finish().value_or("{}") << '\n';
+    return exit_code::ok;
+  }
+  invocation.out_ << std::format("{}  {}{}\n", id, outcome, released ? std::format("  run {} is runnable", run_id) : "");
+  return exit_code::ok;
+}
+
+// `interaction.answer` through the daemon (ADR-0026): none when it goes ahead in-process.
+auto answer_through_daemon(cli::arguments const& args, context& invocation, std::string_view response)
+    -> std::optional<exit_code> {
+  if (!through_daemon(invocation)) {
+    return std::nullopt;
+  }
+  auto answer  = json::document::parse(response);
+  auto request = json::writer{};
+  request.begin_object()
+      .key("interaction_id")
+      .value(*args.value("interaction"))
+      .key("answer")
+      .value(answer->root())
+      .key("request_key")
+      .value(args.value("key").value_or(crypto::random_hex_token()))
+      .end_object();
+  auto sent = mutate_through_daemon(invocation, "interaction.answer", request.finish().value_or("{}"));
+  if (!sent) {
+    return sent.error();
+  }
+  if (!*sent) {
+    return std::nullopt;
+  }
+  auto document = json::document::parse(**sent);
+  if (!document) {
+    return fail(invocation, "the daemon's interaction.answer result is not JSON");
+  }
+  auto const text = [&](std::string_view key) {
+    return document->at_key(key).and_then([](json::value found) { return found.get<std::string>(); });
+  };
+  auto const flag = [&](std::string_view key) {
+    return document->at_key(key).and_then([](json::value found) { return found.get<bool>(); }).value_or(false);
+  };
+  auto const id      = text("id");
+  auto const run_id  = text("run_id");
+  auto const outcome = text("outcome");
+  if (!id || !run_id || !outcome) {
+    return fail(invocation, "the daemon's interaction.answer result names no interaction");
+  }
+  return print_answer(invocation, *id, *run_id,
+                      flag("replayed")         ? "replayed"
+                      : *outcome == "achieved" ? "already answered"
+                                               : "answered",
+                      flag("released"));
+}
+
 // Answers one interaction: commits the answer and, when its run waits on it, makes the run runnable.
 auto interaction_answer(cli::arguments const& args, context& invocation) -> exit_code {
+  auto response = json::writer{}.value(std::string_view{*args.value("answer")}).finish();
+  if (!response) {
+    return fail(invocation, std::format("the answer cannot be encoded: {}", response.error().message()));
+  }
+  if (auto refused = refuse_lineage(invocation, args.value("lineage"))) {
+    return *refused;
+  }
+  if (auto through = answer_through_daemon(args, invocation, *response)) {
+    return *through;
+  }
   auto host = open_runtime(invocation);
   if (!host) {
     return fail(invocation, host.error());
   }
   auto const id       = *args.value("interaction");
-  auto       response = json::writer{}.value(std::string_view{*args.value("answer")}).finish();
-  if (!response) {
-    return fail(invocation, std::format("the answer cannot be encoded: {}", response.error().message()));
-  }
   auto const lineage  = args.value("lineage");
   auto const digest   = crypto::sha256_hex(*response);
   auto       answered = host->interactions().answer(store::interaction_answer_request{
@@ -161,43 +235,26 @@ auto interaction_answer(cli::arguments const& args, context& invocation) -> exit
     return failure.code() == store::error_code::invalid_data ? exit_code::usage : exit_code::failure;
   }
   auto const outcome = answered->replayed_ ? "replayed" : answered->achieved_state_ ? "already answered" : "answered";
-  if (invocation.json_) {
-    json::writer out;
-    out.begin_object()
-        .key("id")
-        .value(answered->value_.id_)
-        .key("run_id")
-        .value(answered->value_.run_id_)
-        .key("outcome")
-        .value(outcome)
-        .key("released")
-        .value(answered->released_)
-        .end_object();
-    invocation.out_ << out.finish().value_or("{}") << '\n';
-    return exit_code::ok;
-  }
-  invocation.out_ << std::format("{}  {}{}\n", answered->value_.id_, outcome,
-                                 answered->released_ ? std::format("  run {} is runnable", answered->value_.run_id_) : "");
-  return exit_code::ok;
+  return print_answer(invocation, answered->value_.id_, answered->value_.run_id_, outcome, answered->released_);
 }
 
 } // namespace
 
-auto add_interaction_commands(cli::application& application, runtime::runtime_options const& base)
-    -> std::expected<void, std::string> {
+auto add_interaction_commands(cli::application& application, runtime::runtime_options const& base,
+                              global_defaults const& defaults) -> std::expected<void, std::string> {
   application.describe({"interaction"}, "list and answer the questions runs ask (workflow.interact)");
   auto const                lineage = cli::option_spec{.name_ = "lineage", .help_ = "lineage reference the caller acts through"};
   std::vector<cli::command> commands{
       {.path_    = {"interaction", "list"},
        .help_    = "list interactions of runs you own, oldest first",
        .options_ = {{.name_ = "status", .help_ = "pending, answered, expired or cancelled", .default_ = "pending"}, lineage},
-       .handler_ = bind(base, interaction_list)},
+       .handler_ = bind(base, defaults, interaction_list)},
       {.path_        = {"interaction", "answer"},
        .help_        = "answer an interaction; its run continues at the next scheduler pass",
        .positionals_ = {{.name_ = "interaction", .help_ = "interaction identifier"},
                         {.name_ = "answer", .help_ = "the answer: approve or reject, one of the choices, or any text"}},
        .options_     = {lineage, {.name_ = "key", .help_ = "idempotency key (default: a new one)"}},
-       .handler_     = bind(base, interaction_answer)},
+       .handler_     = bind(base, defaults, interaction_answer)},
   };
   for (auto& added : commands) {
     if (auto registered = application.add(std::move(added)); !registered) {

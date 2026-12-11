@@ -5,7 +5,10 @@
 #include <unistd.h>
 
 import centurion.engine.client;
+import centurion.engine.cmd.centurion_workflow.application;
+import centurion.engine.commands;
 import centurion.engine.json;
+import centurion.engine.runtime;
 import centurion.engine.transport;
 import std;
 
@@ -153,4 +156,74 @@ TEST_CASE("clients that race to start a daemon all join the one that takes the l
   stop(connections.front(), database);
   // The daemons that lost the race exited at once: nothing else holds the lock, and no socket is left.
   CHECK_FALSE(std::filesystem::exists(client::daemon_socket(database)));
+}
+
+namespace {
+
+struct outcome {
+  int         code_{};
+  std::string out_;
+  std::string err_;
+};
+
+// Runs centurion-workflow in this process, with the built binary as the daemon it starts on demand.
+auto invoke(std::filesystem::path const& database, std::vector<std::string> words, std::string server = {}) -> outcome {
+  auto defaults              = centurion::engine::commands::centurion_workflow_defaults;
+  defaults.daemon_command_   = {CENTURION_WORKFLOW_BINARY, "serve"};
+  defaults.daemon_idle_exit_ = 2s;
+  defaults.server_           = std::move(server);
+  auto application =
+      centurion::engine::cmd::centurion_workflow::make_application(centurion::engine::runtime::runtime_options{}, defaults);
+  REQUIRE(application.has_value());
+  auto argv = std::vector<std::string>{"centurion-workflow", "--database", database.string()};
+  argv.insert(argv.end(), words.begin(), words.end());
+  auto pointers = std::vector<char const*>{};
+  for (auto const& word : argv) {
+    pointers.push_back(word.c_str());
+  }
+  auto out  = std::ostringstream{};
+  auto err  = std::ostringstream{};
+  auto code = application->run(pointers, out, err);
+  return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
+}
+
+} // namespace
+
+TEST_CASE("daemon mode auto starts a daemon on demand, goes through it, and serve stop stops it (ADR-0026)",
+          "[cli][on-demand][daemon-mode]") {
+  scratch    space;
+  auto const database = space.database();
+  auto const script   = database.parent_path() / "echo.lua";
+  std::ofstream(script) << "return workflow.complete(workflow.input())";
+
+  // join, the default, runs in-process when no daemon serves the database, and starts none.
+  auto joined = invoke(database, {"script", "run", script.string(), "--input", R"({"n":1})", "--wait", "--timeout", "20"});
+  INFO(joined.err_);
+  CHECK(joined.code_ == 0);
+  CHECK_FALSE(transport::served_by(database).has_value());
+
+  auto started = invoke(
+      database, {"--daemon", "auto", "script", "run", script.string(), "--input", R"({"n":2})", "--wait", "--timeout", "20"});
+  INFO(started.err_);
+  CHECK(started.code_ == 0);
+  CHECK(started.out_.find(R"(result: {"n":2})") != std::string::npos);
+  auto const pid = transport::served_by(database);
+  REQUIRE(pid.has_value());
+  CHECK(*pid != ::getpid());
+
+  auto status = invoke(database, {"serve", "status"});
+  CHECK(status.out_.starts_with(std::format("pid {}  centurion-engine ", *pid)));
+  CHECK(status.out_.find("on_demand (idle exit 2000ms)") != std::string::npos);
+
+  // A daemon that is not the binary's own is refused, and left alone.
+  auto other = invoke(database, {"--daemon", "auto", "script", "run", script.string()}, "centurion 9.9.9");
+  CHECK(other.code_ == 1);
+  CHECK(other.err_.starts_with("error: conflict: "));
+  CHECK(transport::served_by(database) == pid);
+
+  auto stopped = invoke(database, {"serve", "stop"});
+  INFO(stopped.err_);
+  CHECK(stopped.code_ == 0);
+  CHECK(stopped.out_ == std::format("stopped pid {}\n", *pid));
+  CHECK_FALSE(transport::served_by(database).has_value());
 }

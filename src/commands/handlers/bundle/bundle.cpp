@@ -106,7 +106,7 @@ auto bundle_lifecycle(cli::arguments const& args, context& invocation, bool publ
 
 } // namespace
 
-auto add_bundle_commands(cli::application& application, runtime::runtime_options const& base)
+auto add_bundle_commands(cli::application& application, runtime::runtime_options const& base, global_defaults const& defaults)
     -> std::expected<void, std::string> {
   application.describe({"bundle"}, "install and manage workflow bundles");
   auto const                selector = cli::positional_spec{.name_ = "bundle", .help_ = "name@version"};
@@ -114,18 +114,22 @@ auto add_bundle_commands(cli::application& application, runtime::runtime_options
       {.path_        = {"bundle", "install"},
        .help_        = "install and publish a bundle directory, or a directory of them",
        .positionals_ = {{.name_ = "path", .help_ = "bundle directory"}},
-       .handler_     = bind(base, bundle_install)},
-      {.path_ = {"bundle", "list"}, .help_ = "list the bundles the principal may start", .handler_ = bind(base, bundle_list)},
+       .handler_     = bind(base, defaults, bundle_install)},
+      {.path_    = {"bundle", "list"},
+       .help_    = "list the bundles the principal may start",
+       .handler_ = bind(base, defaults, bundle_list)},
       {.path_        = {"bundle", "publish"},
        .help_        = "make a version the one new starts select",
        .positionals_ = {selector},
        .handler_ =
-           bind(base, [](cli::arguments const& args, context& invocation) { return bundle_lifecycle(args, invocation, true); })},
+           bind(base, defaults,
+                [](cli::arguments const& args, context& invocation) { return bundle_lifecycle(args, invocation, true); })},
       {.path_        = {"bundle", "retire"},
        .help_        = "stop admitting runs of a version",
        .positionals_ = {selector},
        .handler_ =
-           bind(base, [](cli::arguments const& args, context& invocation) { return bundle_lifecycle(args, invocation, false); })},
+           bind(base, defaults,
+                [](cli::arguments const& args, context& invocation) { return bundle_lifecycle(args, invocation, false); })},
   };
   for (auto& added : commands) {
     if (auto registered = application.add(std::move(added)); !registered) {
