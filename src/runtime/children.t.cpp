@@ -7,13 +7,37 @@ import centurion.engine.crypto;
 import centurion.engine.runtime;
 import centurion.engine.scheduler;
 import centurion.engine.store;
+import centurion.engine.telemetry;
 import centurion.engine.workflow;
 import std;
 
 namespace {
 
-namespace rt = centurion::engine::runtime;
-namespace st = centurion::engine::store;
+namespace rt        = centurion::engine::runtime;
+namespace st        = centurion::engine::store;
+namespace telemetry = centurion::engine::telemetry;
+
+// Keeps the spans a pipeline sends it.
+class span_recorder final : public telemetry::exporter {
+  std::shared_ptr<std::pair<std::mutex, std::vector<telemetry::span>>> _into;
+
+public:
+  explicit span_recorder(std::shared_ptr<std::pair<std::mutex, std::vector<telemetry::span>>> into) : _into(std::move(into)) {
+  }
+  auto export_spans(std::span<telemetry::span const> batch, std::chrono::steady_clock::time_point /*deadline*/) -> bool override {
+    std::scoped_lock const lock{_into->first};
+    _into->second.insert(_into->second.end(), batch.begin(), batch.end());
+    return true;
+  }
+  auto export_metrics(std::span<telemetry::metric_point const> /*batch*/, std::chrono::steady_clock::time_point /*deadline*/)
+      -> bool override {
+    return true;
+  }
+  auto export_logs(std::span<telemetry::log_record const> /*batch*/, std::chrono::steady_clock::time_point /*deadline*/)
+      -> bool override {
+    return true;
+  }
+};
 
 class workspace {
   std::filesystem::path _path;
@@ -208,4 +232,36 @@ TEST_CASE("a parent waiting on children pauses with them, resumes to waiting, an
   at.drain();
   CHECK(at.read(parent).status_ == st::run_status::cancelled);
   CHECK(at.child(parent, "g9").status_ == st::run_status::cancelled);
+}
+
+TEST_CASE("a child run's span is a child of its parent's run span, in the root run's trace (ADR-0104)",
+          "[runtime][children][telemetry]") {
+  auto recorded = std::make_shared<std::pair<std::mutex, std::vector<telemetry::span>>>();
+  auto pipeline = std::make_shared<telemetry::pipeline>(std::make_unique<span_recorder>(recorded));
+  telemetry::install(pipeline);
+  {
+    host_fixture at;
+    auto const   parent = at.start("collect_all", "[1,3]");
+    at.drain();
+    REQUIRE(at.read(parent).status_ == st::run_status::completed);
+    auto const child = at.child(parent, "g1");
+    REQUIRE(pipeline->flush(std::chrono::seconds{5}));
+
+    std::scoped_lock const lock{recorded->first};
+    auto const&            spans = recorded->second;
+    auto const             of    = [&spans](std::string const& run_id) {
+      return std::ranges::find(spans, telemetry::span_id_of(run_id, 0), &telemetry::span::span_id_);
+    };
+    auto const parent_span = of(parent);
+    auto const child_span  = of(child.id_);
+    REQUIRE(parent_span != spans.end());
+    REQUIRE(child_span != spans.end());
+    CHECK(parent_span->name_ == "run");
+    CHECK_FALSE(parent_span->parent_span_id_.has_value());
+    CHECK(child_span->name_ == "run");
+    CHECK(child_span->trace_id_ == telemetry::trace_id_of(parent));
+    CHECK(child_span->parent_span_id_ == std::optional{parent_span->span_id_});
+  }
+  telemetry::install({});
+  pipeline->shutdown();
 }

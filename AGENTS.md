@@ -81,6 +81,12 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/works
   [docs/data-model.md](docs/data-model.md) in the same change.
 - Moving code from Centurion must not change behaviour: move its tests with
   it and keep them green.
+- **Telemetry is emitted at a commit point, never from replay**
+  (ADR-0104): a span or metric point about a step is made from its event
+  in the store and emitted after the transaction commits
+  ([libraries](docs/libs/README.md#the-run-lifecycles-signals)). A change
+  that adds something worth watching adds its panel to infrastructure's
+  dashboards (`telemetry/dashboards/`, R80).
 
 ## Workflow
 

@@ -158,6 +158,7 @@ export class writer_transaction {
   sqlite3*    _connection{};
   bool        _active{};
   std::string _savepoint;
+  std::size_t _mark{}; // actions `after_commit` held when a savepoint began, kept if the savepoint rolls back
 
 public:
   /// Binds the transaction to a connection without starting it.
@@ -197,12 +198,23 @@ export [[nodiscard]] auto sqlite_error(sqlite3* connection, std::string_view con
 /// @return The error.
 export [[nodiscard]] auto constraint_error(sqlite3* connection, std::string_view context) -> error;
 
-/// Executes one or more SQL statements with no results.
+/// Executes one or more SQL statements with no results. A statement that ends the outermost transaction runs the
+/// actions `after_commit` queued; with telemetry installed, one that begins a transaction records
+/// `engine.store.busy_wait`, and the end of that transaction `engine.store.transaction.duration`.
 /// @param connection The connection.
 /// @param sql The SQL text.
 /// @param context What was being done.
 /// @return Success, or a SQLite error.
 export auto execute_sql(sqlite3* connection, std::string_view sql, std::string_view context) -> std::expected<void, error>;
+
+/// Runs @p action once the transaction open on @p connection commits, or at once when none is open. A rollback,
+/// or rolling back the savepoint it was queued in, drops it. "Commits" means the outermost transaction ends through
+/// `execute_sql` or `writer_transaction`, so an action queued inside a consumer's transaction waits for it. Actions
+/// run on the committing thread, in the order queued, after the commit succeeded; they must not use the connection.
+/// The engine's telemetry is emitted this way (ADR-0104, "Emitted once, when an event commits").
+/// @param connection The connection.
+/// @param action What to run.
+export auto after_commit(sqlite3* connection, std::function<void()> action) -> void;
 
 /// Rolls back the open transaction, ignoring failure.
 /// @param connection The connection.

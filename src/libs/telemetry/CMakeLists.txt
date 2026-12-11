@@ -5,5 +5,5 @@ centurion_engine_add_module(telemetry
   INTERFACES telemetry.cppm
   SOURCES telemetry.cpp otlp.cpp
   DEPS centurion_engine::error
-  PRIVATE_DEPS centurion_engine::json
+  PRIVATE_DEPS centurion_engine::crypto centurion_engine::json
   TEST_DEPS centurion_engine::json)
