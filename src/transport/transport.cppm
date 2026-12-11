@@ -223,6 +223,13 @@ export struct consumer_operation {
   stream_handler    stream_{};                   ///< A stream's handler.
 };
 
+/// The idle cooldown of an on-demand daemon whose command gives none (ADR-0026).
+export inline constexpr std::chrono::milliseconds default_idle_exit{std::chrono::seconds{60}};
+
+/// How long a retiring daemon lets its scheduler drain before it exits anyway (ADR-0026, "Retiring and stopping"). Work
+/// still running then is abandoned: its leases expire and the next daemon's recovery takes it over.
+export inline constexpr std::chrono::milliseconds retire_drain_deadline{std::chrono::seconds{10}};
+
 /// How a server listens and serves.
 export struct serve_options {
   std::filesystem::path     socket_{};                                      ///< The socket; empty means `socket_path`.
@@ -239,6 +246,11 @@ export struct serve_options {
   /// `welcome` and answer `unsupported` to every caller, whatever its scope, before any store work; a consumer
   /// mutation still reaches them as its caller through `operation_context`.
   bool direct_actions_{true};
+  /// Retire once idle for this long (ADR-0026): `serve --idle-exit`. Idle is a conjunction: the runtime is idle
+  /// (`runtime::idle`), and no request is in flight on any connection; open follows, a consumer's open streams and a
+  /// worker's waiting claim don't count. Zero retires as soon as idle. None: a long-running daemon, which never retires
+  /// by itself.
+  std::optional<std::chrono::milliseconds> idle_exit_{};
 };
 
 /// The protocol 1 operations a server serves with the default options. One started with
@@ -263,6 +275,23 @@ public:
   ///         without its handler, a socket path too long or a database without a file) or `system`.
   [[nodiscard]] static auto start(runtime::runtime& host, daemon_lock const& lock, serve_options options)
       -> std::expected<server, error>;
+
+  /// Starts retiring (ADR-0026, steps 1 and 2), as an idle server with `serve_options::idle_exit_` does by itself: removes
+  /// the socket file and closes the listener, so no new client connects; ends every open stream with `shutdown` and its
+  /// cursor; and from then on answers every new request `unavailable` with `{"reason": "retiring"}` in its details.
+  /// Connections stay open so they hear it. The caller then drains the runtime (`runtime::stop`, bounded by
+  /// `retire_drain_deadline`), calls `stop`, and exits, which releases the lock. Returns at once; idempotent; safe from
+  /// any thread.
+  auto retire() -> void;
+
+  /// Returns whether the server has started retiring, by itself when idle or through `retire`.
+  /// @return Whether the listener is closed and new requests are refused as retiring.
+  [[nodiscard]] auto retiring() const noexcept -> bool;
+
+  /// Waits until the server has started retiring, or @p timeout passes.
+  /// @param timeout The longest wait.
+  /// @return Whether it is retiring.
+  auto wait_retiring(std::chrono::milliseconds timeout) const -> bool;
 
   /// Stops serving: closes the listener and removes the socket file, ends every open stream (a consumer's too) with
   /// `shutdown` and its cursor, closes every connection, and joins the threads. Idempotent.

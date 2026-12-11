@@ -325,6 +325,25 @@ TEST_CASE("serve refuses a database another daemon holds (ADR-0014)", "[cli][ser
   CHECK(refused.err_ == std::format("error: conflict: database is served by pid {}\n", ::getpid()));
 }
 
+TEST_CASE("serve --idle-exit retires an idle daemon, removing its socket and releasing its lock (ADR-0026)",
+          "[cli][serve][idle]") {
+  workspace  space;
+  auto const begun   = std::chrono::steady_clock::now();
+  auto const retired = invoke(space, {"serve", "--idle-exit", "300ms"});
+  CHECK(retired.code_ == static_cast<int>(cmdlib::exit_code::ok));
+  CHECK(std::chrono::steady_clock::now() - begun >= std::chrono::milliseconds{300});
+  CHECK(retired.err_.find("retiring after 300ms idle, or when interrupted") != std::string::npos);
+  CHECK(retired.err_.ends_with("retiring: idle\n"));
+  CHECK_FALSE(std::filesystem::exists(space.path("engine.db.sock")));
+  CHECK_FALSE(centurion::engine::transport::served_by(space.path("engine.db")).has_value());
+
+  for (auto const* bad : {"soon", "5", "-1s", "1.5s", "10d"}) {
+    auto const refused = invoke(space, {"serve", "--idle-exit", bad});
+    CHECK(refused.code_ == static_cast<int>(cmdlib::exit_code::usage));
+    CHECK(refused.err_.starts_with("error: --idle-exit is not a duration"));
+  }
+}
+
 TEST_CASE("while a daemon serves the database, starts go through it, and --local is refused (ADR-0014)", "[cli][client]") {
   namespace rt        = centurion::engine::runtime;
   namespace transport = centurion::engine::transport;

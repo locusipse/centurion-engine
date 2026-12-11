@@ -104,13 +104,39 @@ An `error`, in a response or as a frame, is
 | `conflict` | a request key was reused for another request, or state changed underneath it |
 | `fenced` | a worker's lease is no longer current |
 | `resource_exhausted` | a limit was reached, such as too many requests in flight |
-| `unavailable` | the daemon can't serve now, such as while it is stopping |
+| `unavailable` | the daemon can't serve now, such as while it is stopping; a retiring daemon puts `{"reason": "retiring"}` in `details` ([Retiring](#retiring)) |
 | `unsupported` | the operation exists in the protocol but not in this daemon |
 | `protocol` | the connection broke the protocol; it is closed |
 | `internal` | the daemon failed |
 | `unsupported_protocol` | no version in `hello` is one the daemon speaks |
 
 A client reads a code it doesn't know as `internal`.
+
+## Retiring
+
+A daemon started with `serve --idle-exit <cooldown>` retires once it has been
+idle for the whole cooldown
+([ADR-0026](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0026-on-demand-daemon-and-idle-retirement.md)).
+It is idle when nothing it serves is runnable, claimed or running, no
+durable timer is armed (`workflow.sleep`, a retry backoff), and no request
+is in flight. Runs parked on an interaction, a signal or a resume don't keep
+it up, nor do connections, open follows and a worker's waiting
+`activity.claim`. A daemon whose only work is a long sleep stays up until
+the timer fires. An interrupt (SIGINT, SIGTERM) goes through the same steps:
+
+1. It removes the socket file and closes the listener, so no new client
+   connects. A connection already queued is accepted, to hear step 2.
+2. Each open stream ends with `end`, reason `shutdown`, and its cursor.
+   Each new request on an open connection is answered `unavailable` with
+   `{"reason": "retiring"}` in `details`.
+3. It drains its scheduler for at most 10 seconds. Work still running then
+   is abandoned: its leases expire, and the next daemon's recovery takes it
+   over.
+4. It exits, which releases the daemon lock.
+
+A client that gets `retiring` waits for the lock to be released, then
+starts a new daemon or works in-process. Runs are durable, so nothing is
+lost: the next daemon recovers them.
 
 ## Evolution
 

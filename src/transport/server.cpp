@@ -1597,8 +1597,16 @@ struct server::state {
   int                                                           listener_{-1};
   std::array<int, 2>                                            wake_{-1, -1};
   std::atomic_bool                                              stopping_{false};
-  std::thread                                                   io_;
-  std::vector<std::thread>                                      pool_;
+  // Retiring (ADR-0026): asked for from any thread, done on the I/O thread, which alone sets `retiring_`.
+  std::atomic_bool        retire_requested_{false};
+  std::atomic_bool        retiring_{false};
+  mutable std::mutex      retire_mutex_;
+  std::condition_variable retired_;
+  bool                    listener_closed_{}; // I/O thread; read by `stop` after joining it
+  // Since when no request has been in flight, for the idle check; I/O thread only.
+  std::optional<std::chrono::steady_clock::time_point> quiet_since_;
+  std::thread                                          io_;
+  std::vector<std::thread>                             pool_;
 
   std::mutex              jobs_mutex_;
   std::condition_variable jobs_ready_;
@@ -1744,6 +1752,13 @@ struct server::state {
     }
     if (stopping_.load()) {
       answer(failure{.code_ = wire::status::unavailable, .message_ = "the daemon is stopping", .details_json_ = "{}"});
+      return;
+    }
+    // ADR-0026: a retiring daemon starts nothing new. The caller waits for the lock to be released, then starts a new
+    // daemon or works in-process.
+    if (retiring_.load()) {
+      answer(failure{
+          .code_ = wire::status::unavailable, .message_ = "the daemon is retiring", .details_json_ = R"({"reason":"retiring"})"});
       return;
     }
     auto const& op = message.op_;
@@ -2558,12 +2573,84 @@ struct server::state {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // idle retirement (ADR-0026), on the I/O thread
+
+  // How often the idle check looks again while it waits on the runtime, which doesn't wake this thread.
+  static constexpr auto idle_recheck = std::chrono::milliseconds{250};
+
+  // Steps 1 and 2 of retiring. The socket path goes first, so no new client can connect, and then the connections
+  // already queued are accepted, so each hears `retiring` instead of losing its request with the listener.
+  auto retire_now() -> void {
+    if (retiring_.load()) {
+      return;
+    }
+    auto status = std::error_code{};
+    std::filesystem::remove(socket_, status);
+    accept();
+    ::close(listener_);
+    listener_closed_ = true;
+    for (auto& [id, to] : sessions_) {
+      for (auto const& [request, follow] : to.followers_) {
+        end_stream(to, request, follow, wire::end_reason::shutdown);
+      }
+      to.followers_.clear();
+      for (auto const& [request, stream] : to.consumer_streams_) {
+        end_consumer_stream(to, request, stream, wire::end_reason::shutdown);
+      }
+      to.consumer_streams_.clear();
+    }
+    {
+      auto const guard = std::lock_guard{retire_mutex_};
+      retiring_.store(true);
+    }
+    retired_.notify_all();
+  }
+
+  // The idle conjunction, the server's side: no request in flight, and the runtime idle (`runtime::idle`), both for
+  // the whole cooldown. Retires when it holds; otherwise returns when to look again, or none when there is no need.
+  auto check_idle() -> std::optional<std::chrono::steady_clock::time_point> {
+    if (!options_.idle_exit_ || retiring_.load()) {
+      return std::nullopt;
+    }
+    auto const now  = std::chrono::steady_clock::now();
+    auto       open = std::size_t{};
+    for (auto const& [id, to] : sessions_) {
+      open += to.open_.size();
+    }
+    auto writing = false;
+    {
+      auto const guard = std::lock_guard{writes_mutex_};
+      writing          = writes_ != 0;
+    }
+    // A worker's claim that waits for work is an idle connection, not a request in flight.
+    if (writing || open > (hub_ ? hub_->waiting_claims() : 0U)) {
+      quiet_since_.reset();
+      return now + idle_recheck;
+    }
+    if (!quiet_since_) {
+      quiet_since_ = now;
+    }
+    auto const engine = host_->idle();
+    if (engine.reason_ != runtime::busy_reason::none || !engine.since_) {
+      return now + idle_recheck;
+    }
+    // The cooldown runs from when the last conjunct turned true.
+    auto const due = std::max(*engine.since_, *quiet_since_) + *options_.idle_exit_;
+    if (now >= due) {
+      retire_now();
+      return std::nullopt;
+    }
+    return std::min(due, now + idle_recheck);
+  }
+
   auto io_thread() -> void {
     auto next_scan  = std::chrono::steady_clock::now() + options_.follow_fallback_;
     auto next_claim = std::optional<std::chrono::steady_clock::time_point>{};
+    auto next_idle  = check_idle();
     while (!stopping_.load()) {
       auto polled = std::vector<::pollfd>{{.fd = wake_[0], .events = POLLIN, .revents = 0},
-                                          {.fd = listener_, .events = POLLIN, .revents = 0}};
+                                          {.fd = retiring_.load() ? -1 : listener_, .events = POLLIN, .revents = 0}};
       auto ids    = std::vector<std::uint64_t>{};
       for (auto& [id, to] : sessions_) {
         auto events = static_cast<short>(to.closing_ ? 0 : POLLIN);
@@ -2573,8 +2660,11 @@ struct server::state {
         polled.push_back({.fd = to.descriptor_, .events = events, .revents = 0});
         ids.push_back(id);
       }
-      auto const until = next_claim ? std::min(next_scan, *next_claim) : next_scan;
-      auto const wait  = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
+      auto until = next_claim ? std::min(next_scan, *next_claim) : next_scan;
+      if (next_idle) {
+        until = std::min(until, *next_idle);
+      }
+      auto const wait = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
       if (::poll(polled.data(), static_cast<::nfds_t>(polled.size()), static_cast<int>(std::clamp<long long>(wait, 0, 1000))) <
               0 &&
           errno != EINTR) {
@@ -2586,7 +2676,10 @@ struct server::state {
       if ((polled[0].revents & POLLIN) != 0) {
         drain_inbox();
       }
-      if ((polled[1].revents & POLLIN) != 0) {
+      if (retire_requested_.load()) {
+        retire_now();
+      }
+      if (!retiring_.load() && (polled[1].revents & POLLIN) != 0) {
         accept();
       }
       for (std::size_t index = 0; index < ids.size(); ++index) {
@@ -2611,6 +2704,8 @@ struct server::state {
         }
       }
       // Sessions accepted this round have nothing to flush yet; a session closing with output flushes above.
+      // Retiring here queues `end` frames; the next round polls for output and flushes them.
+      next_idle = check_idle();
     }
     shutdown_sessions();
   }
@@ -2727,6 +2822,26 @@ auto server::start(runtime::runtime& host, daemon_lock const& lock, serve_option
   return server{std::move(s)};
 }
 
+auto server::retire() -> void {
+  if (!_state || _state->listener_ < 0) {
+    return;
+  }
+  _state->retire_requested_.store(true);
+  _state->wake();
+}
+
+auto server::retiring() const noexcept -> bool {
+  return _state && _state->retiring_.load();
+}
+
+auto server::wait_retiring(std::chrono::milliseconds timeout) const -> bool {
+  if (!_state) {
+    return false;
+  }
+  auto lock = std::unique_lock{_state->retire_mutex_};
+  return _state->retired_.wait_for(lock, timeout, [this] { return _state->retiring_.load(); });
+}
+
 auto server::stop() -> void {
   if (!_state || _state->listener_ < 0) {
     return;
@@ -2759,7 +2874,9 @@ auto server::stop() -> void {
       thread.join();
     }
   }
-  ::close(s.listener_);
+  if (!s.listener_closed_) {
+    ::close(s.listener_);
+  }
   s.listener_ = -1;
   for (auto& descriptor : s.wake_) {
     ::close(descriptor);

@@ -1662,6 +1662,17 @@ public:
   [[nodiscard]] auto next_deadline() const -> std::expected<std::optional<timestamp>, error>;
 
   /**
+   * @brief Count the armed durable timers: the pending timers a scheduler pass would fire when due (ADR-0026).
+   *
+   * Retry timers that `fire_due_timers` would fire (their run has no control intent and the activity's cancellation
+   * generation is current), and `workflow.sleep` timers whose run waits on them and has no control intent
+   * (ADR-0021). A timer of a paused or cancelled run is not armed: the run waits on its owner first. An idle daemon
+   * that has one stays up, however far off it is due.
+   * @return The count.
+   */
+  [[nodiscard]] auto armed_timers() const -> std::expected<std::size_t, error>;
+
+  /**
    * @brief Read activities parked awaiting reconciliation, oldest first.
    *
    * This is the durable-row-driven input to reconciliation; it claims, leases, and dispatches

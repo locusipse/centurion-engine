@@ -314,6 +314,12 @@ public:
     return answer;
   }
 
+  // Claims waiting for work with nothing bound yet: a worker that waits is an idle connection (ADR-0026).
+  [[nodiscard]] auto waiting_claims() const -> std::size_t {
+    auto const lock = std::scoped_lock{_mutex};
+    return static_cast<std::size_t>(std::ranges::count_if(_waits, [](claim_wait const& wait) { return wait.bound_.empty(); }));
+  }
+
   // Claims answered by an offer since the last call.
   auto take_ready() -> std::deque<ready_claim> {
     auto const lock  = std::scoped_lock{_mutex};
