@@ -132,7 +132,9 @@ idle for the whole cooldown
 ([ADR-0026](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0026-on-demand-daemon-and-idle-retirement.md)).
 It is idle when nothing it serves is runnable, claimed or running, no
 durable timer is armed (`workflow.sleep`, a retry backoff), and no request
-is in flight. Runs parked on an interaction, a signal or a resume don't keep
+is in flight. A consumer's open stream counts as a request in flight
+([ADR-0098](https://github.com/locusipse/products/blob/main/centurion/adrs/0098-consumer-operations-on-the-daemon.md),
+decision 7). Runs parked on an interaction, a signal or a resume don't keep
 it up, nor do connections, open follows and a worker's waiting
 `activity.claim`. A daemon whose only work is a long sleep stays up until
 the timer fires. An interrupt (SIGINT, SIGTERM) goes through the same steps:
@@ -560,7 +562,7 @@ is not retiring now, the first of these that holds:
 | `reason` | Meaning |
 |---|---|
 | `long_running` | it has no idle exit, and runs until stopped |
-| `request_in_flight` | a request is open on some connection |
+| `request_in_flight` | a request, or a consumer's stream, is open on some connection |
 | `active_work` | work it serves is runnable, claimed or running, or was just posted |
 | `armed_timer` | a durable timer is armed (`workflow.sleep`, a retry backoff) |
 | `held` | a client holds it |

@@ -2757,9 +2757,10 @@ struct server::state {
     if (!options_.idle_exit_) {
       return {.reason_ = "long_running"};
     }
+    // A consumer's open stream counts as a request in flight (ADR-0098, decision 7); an engine follow doesn't (ADR-0026).
     auto open = std::size_t{};
     for (auto const& [id, to] : sessions_) {
-      open += to.open_.size();
+      open += to.open_.size() + to.consumer_streams_.size();
     }
     auto writing = false;
     {
