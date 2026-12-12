@@ -261,9 +261,9 @@ export struct serve_options {
   /// mutation still reaches them as its caller through `operation_context`.
   bool direct_actions_{true};
   /// Retire once idle for this long (ADR-0026): `serve --idle-exit`. Idle is a conjunction: the runtime is idle
-  /// (`runtime::idle`), no request is in flight on any connection, and no client holds the daemon (`daemon.hold`); open follows,
-  /// a consumer's open streams and a worker's waiting claim don't count. Zero retires as soon as idle. None: a long-running
-  /// daemon, which never retires by itself.
+  /// (`runtime::idle`), no request is in flight on any connection (a consumer's open stream counts as one, ADR-0098), and no
+  /// client holds the daemon (`daemon.hold`); open follows and a worker's waiting claim don't count. Zero retires as soon as
+  /// idle. None: a long-running daemon, which never retires by itself.
   std::optional<std::chrono::milliseconds> idle_exit_{};
   /// The daemon binary's name and version, which `welcome` and `daemon.status` report (ADR-0026), such as
   /// `centurion 0.2.0`. Empty means `centurion-engine` and the engine's version.
