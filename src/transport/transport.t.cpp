@@ -1648,7 +1648,7 @@ auto retiring_refusal(wire::response const& response) -> bool {
 
 TEST_CASE("an idle daemon with an idle exit retires after the cooldown: socket removed, streams ended, requests refused",
           "[transport][idle]") {
-  // A run parked on a signal, a follower of it and an open consumer stream don't keep the daemon up.
+  // A run parked on a signal and a follower of it don't keep the daemon up. (A consumer stream does: ADR-0098, decision 7.)
   auto       fixture = consumer_fixture{};
   auto       parked  = std::string{};
   auto const begun   = std::chrono::steady_clock::now();
@@ -1661,7 +1661,6 @@ TEST_CASE("an idle daemon with an idle exit retires after the cooldown: socket r
   auto caller = client{socket};
   caller.hello("owner");
   caller.send(wire::request{.id_ = 1, .op_ = "run.follow", .args_json_ = std::format(R"({{"run_id":"{}"}})", parked)});
-  caller.send(wire::request{.id_ = 2, .op_ = "mediavault.ticks", .args_json_ = R"({"count":0})"});
 
   REQUIRE(served.server_->wait_retiring(10s));
   CHECK(std::chrono::steady_clock::now() - begun >= 1s);
@@ -1670,7 +1669,7 @@ TEST_CASE("an idle daemon with an idle exit retires after the cooldown: socket r
 
   // Step 2: each open stream ends shutdown with its cursor; the follower's names the last event it sent.
   auto ends = std::map<std::uint64_t, wire::stream_end>{};
-  while (ends.size() < 2) {
+  while (ends.empty()) {
     auto message = caller.next();
     REQUIRE(message.has_value());
     if (auto const* end = std::get_if<wire::stream_end>(&*message)) {
@@ -1679,8 +1678,6 @@ TEST_CASE("an idle daemon with an idle exit retires after the cooldown: socket r
   }
   CHECK(ends.at(1).reason_ == wire::end_reason::shutdown);
   CHECK(ends.at(1).cursor_ > 0);
-  CHECK(ends.at(2).reason_ == wire::end_reason::shutdown);
-  CHECK(ends.at(2).cursor_ == 0);
 
   // A request on an open connection is answered, not lost: unavailable, retiring. Reads and writes alike.
   CHECK(retiring_refusal(caller.call(3, "run.list")));
@@ -1762,6 +1759,81 @@ TEST_CASE("a request in flight keeps the daemon up, and the cooldown runs from w
   CHECK(std::get<wire::response>(*response).outcome_.has_value());
   REQUIRE(served.server_->wait_retiring(10s));
   CHECK(std::chrono::steady_clock::now() - answered->load() >= 1s);
+}
+
+TEST_CASE("an open consumer stream keeps the daemon up, and the cooldown runs from when the client cancels it",
+          "[transport][idle][consumer]") {
+  auto fixture = consumer_fixture{};
+  auto served  = served_daemon{idle_after(1s, fixture.operations())};
+  auto caller  = client{served.server_->socket()};
+  caller.hello("owner");
+  caller.send(wire::request{.id_ = 1, .op_ = "mediavault.ticks", .args_json_ = R"({"count":0})"});
+  // Open past the cooldown, it keeps the daemon up (ADR-0098, decision 7).
+  CHECK_FALSE(served.server_->wait_retiring(2500ms));
+  CHECK(std::filesystem::exists(served.server_->socket()));
+  auto status = caller.call(2, "daemon.status");
+  REQUIRE(status.outcome_.has_value());
+  CHECK(field(*status.outcome_, "/reason") == R"("request_in_flight")");
+
+  caller.send(wire::cancel{.id_ = 1});
+  auto const cancelled_at = std::chrono::steady_clock::now();
+  auto       cancelled    = caller.next();
+  REQUIRE(cancelled.has_value());
+  REQUIRE(std::holds_alternative<wire::stream_end>(*cancelled));
+  CHECK(std::get<wire::stream_end>(*cancelled).reason_ == wire::end_reason::cancelled);
+  REQUIRE(served.server_->wait_retiring(10s));
+  CHECK(std::chrono::steady_clock::now() - cancelled_at >= 1s);
+}
+
+TEST_CASE("an open consumer stream keeps the daemon up until the server ends it, then the cooldown runs",
+          "[transport][idle][consumer]") {
+  auto finish = std::make_shared<std::atomic_bool>(false);
+  auto ended  = std::make_shared<std::atomic<std::chrono::steady_clock::time_point>>();
+  auto ops    = std::vector<transport::consumer_operation>{};
+  ops.push_back(stream_op("mediavault.watch", [finish, ended](transport::operation_context const&, std::string_view) {
+    return std::expected<transport::stream_poll, wire::failure>{
+        [finish, ended](transport::operation_context const&) -> std::expected<transport::stream_step, wire::failure> {
+          if (!finish->load()) {
+            return transport::stream_step{.events_ = {}, .more_ = false, .ended_ = false};
+          }
+          ended->store(std::chrono::steady_clock::now());
+          return transport::stream_step{.events_ = {R"({"done":true})"}, .more_ = false, .ended_ = true};
+        }};
+  }));
+  auto served = served_daemon{idle_after(1s, std::move(ops))};
+  auto caller = client{served.server_->socket()};
+  caller.hello("owner");
+  caller.send(wire::request{.id_ = 1, .op_ = "mediavault.watch", .args_json_ = "{}"});
+  CHECK_FALSE(served.server_->wait_retiring(2500ms));
+  CHECK(std::filesystem::exists(served.server_->socket()));
+
+  finish->store(true);
+  auto event = caller.next(5s);
+  REQUIRE(event.has_value());
+  REQUIRE(std::holds_alternative<wire::event>(*event));
+  auto end = caller.next(5s);
+  REQUIRE(end.has_value());
+  REQUIRE(std::holds_alternative<wire::stream_end>(*end));
+  CHECK(std::get<wire::stream_end>(*end).reason_ == wire::end_reason::terminal);
+  REQUIRE(served.server_->wait_retiring(10s));
+  CHECK(std::chrono::steady_clock::now() - ended->load() >= 1s);
+}
+
+TEST_CASE("retiring ends an open consumer stream shutdown with its cursor", "[transport][idle][consumer]") {
+  auto fixture = consumer_fixture{};
+  auto served  = served_daemon{idle_after(1s, fixture.operations())};
+  auto caller  = client{served.server_->socket()};
+  caller.hello("owner");
+  caller.send(wire::request{.id_ = 1, .op_ = "mediavault.ticks", .args_json_ = R"({"count":0})"});
+  CHECK_FALSE(caller.next(200ms).has_value());
+  served.server_->retire();
+  REQUIRE(served.server_->wait_retiring(5s));
+  auto end = caller.next();
+  REQUIRE(end.has_value());
+  REQUIRE(std::holds_alternative<wire::stream_end>(*end));
+  CHECK(std::get<wire::stream_end>(*end).id_ == 1);
+  CHECK(std::get<wire::stream_end>(*end).reason_ == wire::end_reason::shutdown);
+  CHECK(std::get<wire::stream_end>(*end).cursor_ == 0);
 }
 
 TEST_CASE("work keeps the daemon up, and the cooldown restarts once it is done", "[transport][idle]") {
