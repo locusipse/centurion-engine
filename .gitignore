@@ -79,3 +79,9 @@ cmake-build-*/
 !/vendor/**
 # CPM's empty lock files are runtime state, not source.
 /vendor/**/*.lock
+
+# Operating system and editor files (git:no-generated-files)
+.DS_Store
+.idea/
+.vscode/
+*.swo
