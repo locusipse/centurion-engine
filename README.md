@@ -1,5 +1,7 @@
 # centurion-engine
 
+![A Roman centurion leads the legion beneath the LEG LUNAE standard and an eclipse.](images/banner.png)
+
 A durable, deterministic workflow engine for C++26 that a program embeds.
 Workflows are sandboxed Lua scripts; anything that touches the outside world
 leaves the script as a typed **activity** that the program implements in
