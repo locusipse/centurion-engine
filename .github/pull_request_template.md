@@ -9,6 +9,18 @@ there is no accessible link, replace the ID (such as T1 or M2) with a short
 description of the work it refers to. Remove these prompts before submitting.
 -->
 
+## Change
+
+<!--
+Start the pull request title with the change ID, such as `P-<number>`, when the
+change has one. Pin the commit of the proposal this pull request was built
+against, so a reviewer reads the same text you did:
+
+Spec: <owner>/<repository>@<commit>
+
+Write "None" for a change that has no proposal.
+-->
+
 ## What is this change?
 
 <!-- Summarize what changed and who or what it affects. -->
@@ -41,6 +53,41 @@ would help reviewers follow the change. Show before and after where useful,
 label steps in plain language, and explain the key difference in prose.
 -->
 
+## Acceptance checks met
+
+<!--
+List, by number, the proposal's acceptance checks this pull request meets, and
+the ones it leaves to another pull request. Write "None" for a change without
+a proposal.
+-->
+
+## Linked pull requests and merge order
+
+<!--
+List the change's other pull requests, with links, and say which merges before
+this one and which after. Write "None" when this is the only pull request.
+-->
+
+## Compatibility
+
+<!--
+What breaks or must migrate for a consumer, a stored file or a pinned version,
+and how. Write "None" when nothing does.
+-->
+
+## Documents
+
+<!--
+List the documents this pull request updates. If none needed to change, say why.
+-->
+
+## Security
+
+<!--
+What the change does to a boundary, a secret or an untrusted input. Write
+"None" when it touches none.
+-->
+
 ## Verification
 
 <!--
@@ -71,4 +118,14 @@ coverage figures when measured and give enough context to interpret them.
 <!--
 Identify changed behavior, edge cases, or platforms that still lack coverage.
 Explain why and note any manual verification that reduces the gap.
+-->
+
+<!-- Repository checklist: a repository may change only what follows this line. -->
+
+## Repository checklist
+
+<!--
+A repository adds its own checks here, such as the commands its guide says to
+run or the files a change must touch. Leave it empty when it has none. Keep
+everything above the line above as it is in the shared template.
 -->
