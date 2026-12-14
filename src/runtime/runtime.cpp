@@ -276,6 +276,7 @@ struct internals {
                                   .caller_         = std::move(*caller),
                                   .granted_by_     = std::move(*granted_by),
                                   .activity_id_    = claim.activity_.id_,
+                                  .activity_type_  = claim.activity_.activity_type_,
                                   .attempt_id_     = claim.attempt_.id_,
                                   .grants_         = std::move(*grants),
                                   .cancellation_   = std::move(cancellation),
