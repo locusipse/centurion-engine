@@ -43,11 +43,14 @@ export struct caller_definition {
 
 /// Where a call comes from. It carries no store handle: a capability doesn't write to the engine.
 export struct capability_context {
-  std::string                                          run_id_;       ///< The run whose grant allows the call.
-  std::string                                          root_run_id_;  ///< The root of the run's tree (ADR-0036); a root's own id.
-  caller_definition                                    caller_;       ///< The definition the run executes (ADR-0036).
-  caller_definition                                    granted_by_;   ///< The definition that fixed the run's grants (ADR-0036).
-  std::string                                          activity_id_;  ///< The activity making it.
+  std::string       run_id_;      ///< The run whose grant allows the call.
+  std::string       root_run_id_; ///< The root of the run's tree (ADR-0036); a root's own id.
+  caller_definition caller_;      ///< The definition the run executes (ADR-0036).
+  caller_definition granted_by_;  ///< The definition that fixed the run's grants (ADR-0036).
+  std::string       activity_id_; ///< The activity making it.
+  /// The registered type of the activity making it, as its record holds it (`name@version`); empty when nobody filled
+  /// it (ADR-0122).
+  std::string                                          activity_type_;
   std::string                                          attempt_id_;   ///< The attempt making it.
   std::uint64_t                                        position_{};   ///< The call's place within the attempt, from 0.
   std::stop_token                                      cancellation_; ///< Set when the attempt should stop.
@@ -135,15 +138,16 @@ export using clock_source = std::function<store::timestamp()>;
 
 /// Where one attempt's calls come from, and what the run may use: everything `attempt_calls` needs but the stores.
 export struct attempt_scope {
-  std::string                                          run_id_;       ///< The run.
-  std::string                                          root_run_id_;  ///< The root of the run's tree (ADR-0036).
-  caller_definition                                    caller_;       ///< The definition the run executes (ADR-0036).
-  caller_definition                                    granted_by_;   ///< The definition that fixed the run's grants (ADR-0036).
-  std::string                                          activity_id_;  ///< The activity.
-  std::string                                          attempt_id_;   ///< The attempt.
-  std::vector<store::capability_grant>                 grants_;       ///< The run's grants.
-  std::stop_token                                      cancellation_; ///< Set when the attempt should stop.
-  std::optional<std::chrono::steady_clock::time_point> deadline_{};   ///< When the attempt must be done, if bounded.
+  std::string                                          run_id_;        ///< The run.
+  std::string                                          root_run_id_;   ///< The root of the run's tree (ADR-0036).
+  caller_definition                                    caller_;        ///< The definition the run executes (ADR-0036).
+  caller_definition                                    granted_by_;    ///< The definition that fixed the run's grants (ADR-0036).
+  std::string                                          activity_id_;   ///< The activity.
+  std::string                                          activity_type_; ///< The activity's registered type (ADR-0122).
+  std::string                                          attempt_id_;    ///< The attempt.
+  std::vector<store::capability_grant>                 grants_;        ///< The run's grants.
+  std::stop_token                                      cancellation_;  ///< Set when the attempt should stop.
+  std::optional<std::chrono::steady_clock::time_point> deadline_{};    ///< When the attempt must be done, if bounded.
   /// The executor the store is used from. The effect log's reads and writes hop onto it, so they never interleave with
   /// the scheduler's transactions on the shared connection; the capability itself runs back on the caller's executor.
   /// Null uses the store from the calling thread, for hosts that use it from one thread only.

@@ -265,8 +265,12 @@ script that holds a grant can run an installed bundle as a child or start it
 detached, and the bundle's calls report `file`, under grants and limits the
 script chose. The origin says how a definition entered the engine, not that
 anyone reviewed it, and neither field says who chose the run's input. A context
-a host builds without a run reads `generated`. The fields are not
-recorded in the effect log and change no grant rule.
+a host builds without a run reads `generated`. `activity_type_` is the
+registered type of the activity making the call, such as `name@1`, the same
+for every call of an attempt and empty in a context nobody filled
+([ADR-0122](https://github.com/locusipse/products/blob/4e556de47a3598c402463b3e1310aff2380bf08c/centurion/adrs/0122-the-calling-activity-in-the-capability-context.md)),
+so a host can observe or admit a capability's calls by the activity that makes
+them. The fields are not recorded in the effect log and change no grant rule.
 
 A native contract's required capabilities are capability names. Before an
 attempt starts, the worker checks that the run holds a grant for each one;

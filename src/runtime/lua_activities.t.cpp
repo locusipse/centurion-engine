@@ -348,6 +348,9 @@ TEST_CASE("a capability learns the run's root and the definition it executes (AD
   // The bundle's manifest fixed its grants, so it is also who granted them.
   CHECK(seen[0].granted_by_.definition_id_ == tree.definition_id_);
   CHECK(seen[0].granted_by_.origin_ == st::workflow_origin::file);
+  // The activity type that makes the call (ADR-0122), for the bundle's call and its child's.
+  CHECK(seen[0].activity_type_ == "test.job@1");
+  CHECK(seen[1].activity_type_ == "test.job@1");
 
   // The child's call: its own run and definition, the tree's root.
   CHECK(seen[1].run_id_ != tree.id_);
