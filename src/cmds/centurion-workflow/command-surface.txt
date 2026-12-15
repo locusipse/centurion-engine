@@ -1,0 +1,105 @@
+# The command surface of centurion-workflow before change P-177: every command path, positional and option name, with
+# the environment variable that fills an option. Taken from origin/main (05892fd8, the CLI11 wrapper's
+# centurion.engine.cli) with a one-off dump of the application's registered commands; the one variable is the
+# database's, from `centurion_workflow_defaults`. A group such as `run` is a command word with no handler of its own.
+# centurion_workflow.t.cpp builds the same lines from the etcli tree and requires the two to be equal.
+#
+#   command <path words>
+#   positional <path words> <name>
+#   option <path words | (global)> --<name> [env <VARIABLE>]
+option (global) --database env CENTURION_WORKFLOW_DATABASE
+option (global) --principal
+option (global) --json
+option (global) --daemon
+option (global) --daemon-wait
+command bundle
+command bundle install
+command bundle list
+command bundle publish
+command bundle retire
+command db
+command db migrate
+command db status
+command definition
+command definition modules
+command interaction
+command interaction answer
+command interaction list
+command run
+command run cancel
+command run effects
+command run export
+command run history
+command run list
+command run pause
+command run prune-effects
+command run replay
+command run resume
+command run show
+command run signal
+command run start
+command script
+command script check
+command script run
+command serve
+command serve status
+command serve stop
+option definition modules --source
+option interaction answer --key
+option interaction answer --lineage
+option interaction list --lineage
+option interaction list --status
+option run cancel --key
+option run cancel --lineage
+option run cancel --reason
+option run effects --activity
+option run list --all
+option run pause --key
+option run pause --lineage
+option run replay --source
+option run resume --key
+option run resume --lineage
+option run signal --key
+option run signal --lineage
+option run signal --payload
+option run start --effects
+option run start --input
+option run start --key
+option run start --local
+option run start --timeout
+option run start --wait
+option script check --engine-version
+option script check --input
+option script check --modules
+option script run --effects
+option script run --engine-version
+option script run --grants
+option script run --input
+option script run --local
+option script run --modules
+option script run --timeout
+option script run --wait
+option serve --idle-exit
+option serve --max-frame-bytes
+option serve --remote-contracts
+option serve --socket
+option serve stop --timeout
+positional bundle install <path>
+positional bundle publish <bundle>
+positional bundle retire <bundle>
+positional definition modules <definition>
+positional interaction answer <answer>
+positional interaction answer <interaction>
+positional run cancel <run>
+positional run effects <run>
+positional run export <run>
+positional run history <run>
+positional run pause <run>
+positional run replay <run>
+positional run resume <run>
+positional run show <run>
+positional run signal <name>
+positional run signal <run>
+positional run start <bundle>
+positional script check <file>
+positional script run <file>

@@ -16,7 +16,7 @@ packages and lists what each one is used for.
 | `re2/6a04/` | RE2 2025-11-05 | `https://github.com/google/re2/releases/download/2025-11-05/re2-2025-11-05.tar.gz` |
 | `absl/7ef2/` | Abseil 20260817.0 | `https://github.com/abseil/abseil-cpp/releases/download/20260817.0/abseil-cpp-20260817.0.tar.gz` |
 | `quill/254b/` | Quill 13.1.0 | `https://codeload.github.com/odygrd/quill/tar.gz/refs/tags/v13.1.0` |
-| `cli11/643a/` | CLI11 2.7.2 | `https://codeload.github.com/CLIUtils/CLI11/tar.gz/refs/tags/v2.7.2` |
+| `etcli/3b55/` | etcli-cpp 0.1.0 | `https://github.com/locusipse/etcli-cpp/archive/refs/tags/v0.1.0.tar.gz` |
 | `catch2/2535/` | Catch2 3.16.1 | `https://codeload.github.com/catchorg/Catch2/tar.gz/refs/tags/v3.16.1` |
 | `sqlite/b9c7/` | SQLite 3.53.3 (amalgamation) | `https://sqlite.org/2026/sqlite-amalgamation-3530300.zip` |
 | `uuidv7/395d/` | uuidv7-h 0.1.6 | `https://github.com/LiosK/uuidv7-h/archive/refs/tags/v0.1.6.tar.gz` |

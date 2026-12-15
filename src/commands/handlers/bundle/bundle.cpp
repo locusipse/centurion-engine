@@ -6,19 +6,18 @@ import std;
 import centurion.engine.commands.context;
 import centurion.engine.commands.handlers.shared;
 import centurion.engine.json;
+import centurion.engine.runtime;
 import centurion.engine.store;
 
 namespace centurion::engine::commands::handlers {
 
-namespace {
-
-auto bundle_install(cli::arguments const& args, context& invocation) -> exit_code {
+auto bundle_install(context& invocation, bundle_install_arguments const& arguments) -> exit_code {
   auto host = open_runtime(invocation);
   if (!host) {
     return fail(invocation, host.error());
   }
   auto installed = runtime::install_bundles(
-      host->bundles(), *args.value("path"), [&host] { return host->new_identifier(); }, runtime::utc_now(), host->lua_modules());
+      host->bundles(), arguments.path_, [&host] { return host->new_identifier(); }, runtime::utc_now(), host->lua_modules());
   if (!installed) {
     return fail(invocation, installed.error());
   }
@@ -46,7 +45,7 @@ auto bundle_install(cli::arguments const& args, context& invocation) -> exit_cod
   return exit_code::ok;
 }
 
-auto bundle_list(cli::arguments const&, context& invocation) -> exit_code {
+auto bundle_list(context& invocation) -> exit_code {
   auto host = open_runtime(invocation);
   if (!host) {
     return fail(invocation, host.error());
@@ -85,11 +84,12 @@ auto bundle_list(cli::arguments const&, context& invocation) -> exit_code {
   return exit_code::ok;
 }
 
-auto bundle_lifecycle(cli::arguments const& args, context& invocation, bool publish) -> exit_code {
-  auto selector = parse_selector(*args.value("bundle"));
+namespace {
+
+auto bundle_lifecycle(context& invocation, bundle_selector_arguments const& arguments, bool publish) -> exit_code {
+  auto selector = parse_selector(arguments.bundle_);
   if (!selector || !selector->second) {
-    invocation.err_ << "error: name the bundle as name@version\n";
-    return exit_code::usage;
+    return refuse(invocation, exit_code::usage, "error: name the bundle as name@version");
   }
   auto host = open_runtime(invocation);
   if (!host) {
@@ -106,37 +106,12 @@ auto bundle_lifecycle(cli::arguments const& args, context& invocation, bool publ
 
 } // namespace
 
-auto add_bundle_commands(cli::application& application, runtime::runtime_options const& base, global_defaults const& defaults)
-    -> std::expected<void, std::string> {
-  application.describe({"bundle"}, "install and manage workflow bundles");
-  auto const                selector = cli::positional_spec{.name_ = "bundle", .help_ = "name@version"};
-  std::vector<cli::command> commands{
-      {.path_        = {"bundle", "install"},
-       .help_        = "install and publish a bundle directory, or a directory of them",
-       .positionals_ = {{.name_ = "path", .help_ = "bundle directory"}},
-       .handler_     = bind(base, defaults, bundle_install)},
-      {.path_    = {"bundle", "list"},
-       .help_    = "list the bundles the principal may start",
-       .handler_ = bind(base, defaults, bundle_list)},
-      {.path_        = {"bundle", "publish"},
-       .help_        = "make a version the one new starts select",
-       .positionals_ = {selector},
-       .handler_ =
-           bind(base, defaults,
-                [](cli::arguments const& args, context& invocation) { return bundle_lifecycle(args, invocation, true); })},
-      {.path_        = {"bundle", "retire"},
-       .help_        = "stop admitting runs of a version",
-       .positionals_ = {selector},
-       .handler_ =
-           bind(base, defaults,
-                [](cli::arguments const& args, context& invocation) { return bundle_lifecycle(args, invocation, false); })},
-  };
-  for (auto& added : commands) {
-    if (auto registered = application.add(std::move(added)); !registered) {
-      return registered;
-    }
-  }
-  return {};
+auto bundle_publish(context& invocation, bundle_selector_arguments const& arguments) -> exit_code {
+  return bundle_lifecycle(invocation, arguments, true);
+}
+
+auto bundle_retire(context& invocation, bundle_selector_arguments const& arguments) -> exit_code {
+  return bundle_lifecycle(invocation, arguments, false);
 }
 
 } // namespace centurion::engine::commands::handlers

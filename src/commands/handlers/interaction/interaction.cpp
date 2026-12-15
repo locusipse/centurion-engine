@@ -7,6 +7,7 @@ import centurion.engine.commands.context;
 import centurion.engine.commands.handlers.shared;
 import centurion.engine.crypto;
 import centurion.engine.json;
+import centurion.engine.runtime;
 import centurion.engine.store;
 
 namespace centurion::engine::commands::handlers {
@@ -25,17 +26,9 @@ auto type_name(store::interaction_type type) -> std::string_view {
   return "unknown";
 }
 
-auto status_of(std::string_view name) -> std::optional<store::interaction_status> {
-  if (name == "pending")
-    return store::interaction_status::pending;
-  if (name == "answered")
-    return store::interaction_status::answered;
-  if (name == "expired")
-    return store::interaction_status::expired;
-  if (name == "cancelled")
-    return store::interaction_status::cancelled;
-  return std::nullopt;
-}
+// The statuses in the order of `--status`'s candidates (interaction.cppm).
+constexpr auto statuses = std::array{store::interaction_status::pending, store::interaction_status::answered,
+                                     store::interaction_status::expired, store::interaction_status::cancelled};
 
 // What an answer may be, for the human-readable listing.
 auto answers(store::interaction_summary const& item) -> std::string {
@@ -62,13 +55,9 @@ auto answers(store::interaction_summary const& item) -> std::string {
 }
 
 // Lists the interactions of runs the principal owns, oldest first, reading every page.
-auto interaction_list(cli::arguments const& args, context& invocation) -> exit_code {
-  auto const status = status_of(args.value("status").value_or("pending"));
-  if (!status) {
-    invocation.err_ << "error: --status is pending, answered, expired or cancelled\n";
-    return exit_code::usage;
-  }
-  auto host = open_runtime(invocation);
+auto interaction_list_impl(context& invocation, interaction_list_arguments const& arguments) -> exit_code {
+  auto const status = statuses.at(arguments.status_);
+  auto       host   = open_runtime(invocation);
   if (!host) {
     return fail(invocation, host.error());
   }
@@ -77,8 +66,8 @@ auto interaction_list(cli::arguments const& args, context& invocation) -> exit_c
   std::optional<store::interaction_cursor> after;
   while (true) {
     auto page = host->interactions().page(store::interaction_page_request{.principal_   = invocation.principal_,
-                                                                          .lineage_ref_ = args.value("lineage"),
-                                                                          .status_      = *status,
+                                                                          .lineage_ref_ = arguments.lineage_,
+                                                                          .status_      = status,
                                                                           .after_       = after,
                                                                           .limit_       = page_size});
     if (!page) {
@@ -151,7 +140,7 @@ auto print_answer(context& invocation, std::string_view id, std::string_view run
 }
 
 // `interaction.answer` through the daemon (ADR-0026): none when it goes ahead in-process.
-auto answer_through_daemon(cli::arguments const& args, context& invocation, std::string_view response)
+auto answer_through_daemon(interaction_answer_arguments const& arguments, context& invocation, std::string_view response)
     -> std::optional<exit_code> {
   if (!through_daemon(invocation)) {
     return std::nullopt;
@@ -160,11 +149,11 @@ auto answer_through_daemon(cli::arguments const& args, context& invocation, std:
   auto request = json::writer{};
   request.begin_object()
       .key("interaction_id")
-      .value(*args.value("interaction"))
+      .value(arguments.interaction_)
       .key("answer")
       .value(answer->root())
       .key("request_key")
-      .value(args.value("key").value_or(crypto::random_hex_token()))
+      .value(arguments.key_.value_or(crypto::random_hex_token()))
       .end_object();
   auto sent = mutate_through_daemon(invocation, "interaction.answer", request.finish().value_or("{}"));
   if (!sent) {
@@ -197,23 +186,23 @@ auto answer_through_daemon(cli::arguments const& args, context& invocation, std:
 }
 
 // Answers one interaction: commits the answer and, when its run waits on it, makes the run runnable.
-auto interaction_answer(cli::arguments const& args, context& invocation) -> exit_code {
-  auto response = json::writer{}.value(std::string_view{*args.value("answer")}).finish();
+auto interaction_answer_impl(context& invocation, interaction_answer_arguments const& arguments) -> exit_code {
+  auto response = json::writer{}.value(std::string_view{arguments.answer_}).finish();
   if (!response) {
     return fail(invocation, std::format("the answer cannot be encoded: {}", response.error().message()));
   }
-  if (auto refused = refuse_lineage(invocation, args.value("lineage"))) {
+  if (auto refused = refuse_lineage(invocation, arguments.lineage_)) {
     return *refused;
   }
-  if (auto through = answer_through_daemon(args, invocation, *response)) {
+  if (auto through = answer_through_daemon(arguments, invocation, *response)) {
     return *through;
   }
   auto host = open_runtime(invocation);
   if (!host) {
     return fail(invocation, host.error());
   }
-  auto const id       = *args.value("interaction");
-  auto const lineage  = args.value("lineage");
+  auto const id       = arguments.interaction_;
+  auto const lineage  = arguments.lineage_;
   auto const digest   = crypto::sha256_hex(*response);
   auto       answered = host->interactions().answer(store::interaction_answer_request{
       .lineage_ref_           = lineage,
@@ -225,14 +214,14 @@ auto interaction_answer(cli::arguments const& args, context& invocation) -> exit
       .correlation_id_        = id,
       .answered_at_           = runtime::utc_now(),
       .request_               = store::request_identity{.scope_            = invocation.principal_,
-                                                        .key_              = args.value("key").value_or(host->new_identifier()),
+                                                        .key_              = arguments.key_.value_or(host->new_identifier()),
                                                         .operation_digest_ = crypto::sha256_hex(
                                                             std::format("answer\n{}\n{}\n{}", id, lineage.value_or(""), digest))},
   });
   if (!answered) {
     auto const& failure = answered.error();
-    invocation.err_ << "error: " << failure.message() << '\n';
-    return failure.code() == store::error_code::invalid_data ? exit_code::usage : exit_code::failure;
+    return refuse(invocation, failure.code() == store::error_code::invalid_data ? exit_code::usage : exit_code::failure,
+                  std::format("error: {}", failure.message()));
   }
   auto const outcome = answered->replayed_ ? "replayed" : answered->achieved_state_ ? "already answered" : "answered";
   return print_answer(invocation, answered->value_.id_, answered->value_.run_id_, outcome, answered->released_);
@@ -240,28 +229,12 @@ auto interaction_answer(cli::arguments const& args, context& invocation) -> exit
 
 } // namespace
 
-auto add_interaction_commands(cli::application& application, runtime::runtime_options const& base,
-                              global_defaults const& defaults) -> std::expected<void, std::string> {
-  application.describe({"interaction"}, "list and answer the questions runs ask (workflow.interact)");
-  auto const                lineage = cli::option_spec{.name_ = "lineage", .help_ = "lineage reference the caller acts through"};
-  std::vector<cli::command> commands{
-      {.path_    = {"interaction", "list"},
-       .help_    = "list interactions of runs you own, oldest first",
-       .options_ = {{.name_ = "status", .help_ = "pending, answered, expired or cancelled", .default_ = "pending"}, lineage},
-       .handler_ = bind(base, defaults, interaction_list)},
-      {.path_        = {"interaction", "answer"},
-       .help_        = "answer an interaction; its run continues at the next scheduler pass",
-       .positionals_ = {{.name_ = "interaction", .help_ = "interaction identifier"},
-                        {.name_ = "answer", .help_ = "the answer: approve or reject, one of the choices, or any text"}},
-       .options_     = {lineage, {.name_ = "key", .help_ = "idempotency key (default: a new one)"}},
-       .handler_     = bind(base, defaults, interaction_answer)},
-  };
-  for (auto& added : commands) {
-    if (auto registered = application.add(std::move(added)); !registered) {
-      return registered;
-    }
-  }
-  return {};
+auto interaction_list(context& invocation, interaction_list_arguments const& arguments) -> exit_code {
+  return interaction_list_impl(invocation, arguments);
+}
+
+auto interaction_answer(context& invocation, interaction_answer_arguments const& arguments) -> exit_code {
+  return interaction_answer_impl(invocation, arguments);
 }
 
 } // namespace centurion::engine::commands::handlers

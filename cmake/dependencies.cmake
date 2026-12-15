@@ -228,21 +228,20 @@ if(re2_ADDED)
     absl::synchronization)
 endif()
 
-# CLI11: argument parsing behind centurion.engine.cli (replaces etc.argpcli).
-# Header-only; used only in the CLI module's implementation unit.
+# etcli-cpp: the command-line library behind the engine's commands and every binary built on them (ADR-0037). It is a
+# first-party library that is a CMake project of its own: its modules `etcli` and `etcli.run` come as `etcli::etcli` and
+# `etcli::run`.
 CPMAddPackage(
-  NAME CLI11
-  VERSION 2.7.2
-  URL "https://codeload.github.com/CLIUtils/CLI11/tar.gz/refs/tags/v2.7.2"
-  URL_HASH "SHA256=46eef3101da70852ec7af026e09d485ccee81813331c8c6052d39344443b83da"
+  NAME etcli
+  VERSION 0.1.0
+  URL "https://github.com/locusipse/etcli-cpp/archive/refs/tags/v0.1.0.tar.gz"
+  URL_HASH "SHA256=1be8faa6a18090481a4be7c7eae4ef1bae79453902205e3b9cd94aefff9d3b2f"
   SYSTEM YES
+  EXCLUDE_FROM_ALL YES
   OPTIONS
-    "CLI11_BUILD_TESTS OFF"
-    "CLI11_BUILD_EXAMPLES OFF"
-    "CLI11_BUILD_DOCS OFF"
-    "CLI11_INSTALL OFF")
-if(NOT TARGET CLI11::CLI11)
-  message(FATAL_ERROR "CLI11::CLI11 was not provided by vendor/.")
+    "ETCLI_BUILD_TESTS OFF")
+if(NOT TARGET etcli::etcli OR NOT TARGET etcli::run)
+  message(FATAL_ERROR "etcli::etcli and etcli::run were not provided by vendor/.")
 endif()
 
 # Glaze: JSON parsing behind centurion.engine.json (replaces etc.json's

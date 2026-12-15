@@ -1,0 +1,9 @@
+* text=auto eol=lf
+
+*.cppm linguist-language=C++
+*.cpp  linguist-language=C++
+
+# Vendored dependency sources are not this repository's code and should not
+# skew language stats or show up in diffs by default.
+vendor/** linguist-vendored
+cmake/CPM.cmake linguist-vendored

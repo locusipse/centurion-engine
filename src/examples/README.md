@@ -25,6 +25,7 @@ other code.
 | [paced-steps](paced-steps/README.md) | Steps a durable sleep apart, and a publication time computed from the recorded start, on `lua-5.5-v8` (S10) |
 | [debounced-rescan](debounced-rescan/README.md) | Bursts of `photos.added` signals, debounced by a quiet window into one scan each, on `lua-5.5-v9` (S12) |
 | [lua-activity](lua-activity/README.md) | A Lua activity over two toy capabilities, a fake clock and a key-value lookup, retried call by call: a retry reuses what finished and calls afresh what says `fresh` (ADR-0030, ADR-0031) |
+| [custom-cli](custom-cli/README.md) | A consumer's own command line: some of the engine's command families composed with etcli-cpp under the binary's own defaults, and a command of its own that reads the same global options (ADR-0037) |
 
 ## Building and running
 

@@ -13,6 +13,7 @@ import centurion.engine.commands.handlers.shared;
 import centurion.engine.extension;
 import centurion.engine.client;
 import centurion.engine.json;
+import centurion.engine.runtime;
 import centurion.engine.transport;
 import centurion.engine.wire;
 
@@ -49,9 +50,9 @@ auto connect_served(context& invocation) -> std::expected<std::optional<client::
       return std::optional{std::move(*joined)};
     }
     if (std::chrono::steady_clock::now() >= deadline) {
-      invocation.err_ << std::format("error: unavailable: the daemon serving {} doesn't answer: {}\n", database.string(),
-                                     joined.error().message());
-      return std::unexpected(exit_code::failure);
+      return std::unexpected(refuse(invocation, exit_code::failure,
+                                    std::format("error: unavailable: the daemon serving {} doesn't answer: {}", database.string(),
+                                                joined.error().message())));
     }
     std::this_thread::sleep_for(stop_poll);
   }
@@ -66,48 +67,36 @@ auto not_served(context& invocation, std::string_view json_text) -> exit_code {
   return exit_code::ok;
 }
 
+} // namespace
+
 // ---------------------------------------------------------------------------
 // handlers
 
-auto serve(cli::arguments const& args, context& invocation) -> exit_code {
+auto serve(context& invocation, serve_arguments const& arguments) -> exit_code {
   auto options = transport::serve_options{};
-  if (auto socket = args.value("socket")) {
-    options.socket_ = *socket;
+  if (arguments.socket_) {
+    options.socket_ = *arguments.socket_;
   }
-  if (auto limit = args.value("max-frame-bytes")) {
-    auto bytes               = std::size_t{};
-    auto const [end, status] = std::from_chars(limit->data(), limit->data() + limit->size(), bytes);
-    if (status != std::errc{} || end != limit->data() + limit->size()) {
-      invocation.err_ << std::format("error: --max-frame-bytes is not a number: {}\n", *limit);
-      return exit_code::usage;
-    }
-    options.max_frame_bytes_ = bytes;
-  }
-  options.server_ = daemon_server(invocation);
-  if (auto cooldown = args.value("idle-exit")) {
-    auto parsed = parse_duration(*cooldown);
-    if (!parsed) {
-      invocation.err_ << std::format("error: --idle-exit is not a duration such as 0, 500ms, 60s or 5m: {}\n", *cooldown);
-      return exit_code::usage;
-    }
-    options.idle_exit_ = *parsed;
+  options.max_frame_bytes_ = static_cast<std::size_t>(arguments.max_frame_bytes_);
+  options.server_          = daemon_server(invocation);
+  if (arguments.idle_exit_) {
+    options.idle_exit_ = *arguments.idle_exit_;
   }
   // One daemon per database (ADR-0014): take the lock before opening anything.
   auto const database = invocation.options_.database_.path_;
   auto       lock     = transport::daemon_lock::acquire(database);
   if (!lock) {
     auto const conflict = lock.error().code() == transport::error_code::conflict;
-    invocation.err_ << std::format("error: {}{}\n", conflict ? "conflict: " : "", lock.error().message());
-    return exit_code::failure;
+    return refuse(invocation, exit_code::failure,
+                  std::format("error: {}{}", conflict ? "conflict: " : "", lock.error().message()));
   }
   // Remote contracts (ADR-0014, ADR-0028) are proxy extensions, registered before the runtime opens. The proxies wait
   // on their own executor, which outlives the runtime.
   auto proxies = std::optional<async::thread_executor>{};
-  if (auto file = args.value("remote-contracts")) {
+  if (auto const& file = arguments.remote_contracts_) {
     auto contracts = transport::read_remote_contracts(*file);
     if (!contracts) {
-      invocation.err_ << std::format("error: {}\n", contracts.error().message());
-      return exit_code::usage;
+      return refuse(invocation, exit_code::usage, std::format("error: {}", contracts.error().message()));
     }
     if (!invocation.options_.extensions_) {
       invocation.options_.extensions_ = std::make_shared<extension::registry>();
@@ -116,8 +105,7 @@ auto serve(cli::arguments const& args, context& invocation) -> exit_code {
     auto hub = transport::worker_hub::create(std::move(*contracts), *invocation.options_.extensions_, *proxies,
                                              invocation.options_.lease_duration_);
     if (!hub) {
-      invocation.err_ << std::format("error: {}\n", hub.error().message());
-      return exit_code::usage;
+      return refuse(invocation, exit_code::usage, std::format("error: {}", hub.error().message()));
     }
     options.workers_ = std::move(*hub);
   }
@@ -173,7 +161,7 @@ auto serve(cli::arguments const& args, context& invocation) -> exit_code {
 }
 
 // `serve status`: why the daemon is still up (ADR-0026, `daemon.status`).
-auto serve_status(cli::arguments const&, context& invocation) -> exit_code {
+auto serve_status(context& invocation) -> exit_code {
   auto daemon = connect_served(invocation);
   if (!daemon) {
     return daemon.error();
@@ -221,7 +209,7 @@ auto serve_status(cli::arguments const&, context& invocation) -> exit_code {
 }
 
 // `serve stop`: `daemon.stop`, then wait for the daemon to exit, which releases its lock (ADR-0026).
-auto serve_stop(cli::arguments const& args, context& invocation) -> exit_code {
+auto serve_stop(context& invocation, serve_stop_arguments const& arguments) -> exit_code {
   auto const database = std::filesystem::path{invocation.options_.database_.path_};
   auto const pid      = transport::served_by(database);
   auto       daemon   = connect_served(invocation);
@@ -237,7 +225,7 @@ auto serve_stop(cli::arguments const& args, context& invocation) -> exit_code {
     return fail(invocation, std::format("{}", stopped.error().message()));
   }
   daemon->reset();
-  auto const deadline = std::chrono::steady_clock::now() + wait_timeout(args);
+  auto const deadline = std::chrono::steady_clock::now() + wait_timeout(arguments.timeout_);
   while (transport::served_by(database)) {
     if (std::chrono::steady_clock::now() >= deadline) {
       return fail(invocation, std::format("the daemon serving {} is still stopping", database.string()));
@@ -250,38 +238,6 @@ auto serve_stop(cli::arguments const& args, context& invocation) -> exit_code {
     invocation.out_ << std::format("stopped pid {}\n", pid.value_or(0));
   }
   return exit_code::ok;
-}
-
-} // namespace
-
-auto add_serve_commands(cli::application& application, runtime::runtime_options const& base, global_defaults const& defaults)
-    -> std::expected<void, std::string> {
-  std::vector<cli::command> commands{
-      {.path_    = {"serve"},
-       .help_    = "take the daemon lock, recover, then run workflows and serve the socket until interrupted or, with "
-                   "--idle-exit, idle",
-       .options_ = {{.name_ = "socket", .help_ = "socket path (default: <database>.sock)"},
-                    {.name_ = "max-frame-bytes", .help_ = "largest protocol frame, at most 64 MiB", .default_ = "8388608"},
-                    {.name_ = "remote-contracts",
-                     .help_ = "JSON file of activity contracts remote workers may serve (docs/protocol.md)"},
-                    {.name_ = "idle-exit",
-                     .help_ = "retire once idle for this long, such as 0, 500ms, 60s or 5m (default: never, a long-running "
-                              "daemon)"}},
-       .handler_ = bind(base, defaults, serve)},
-      {.path_    = {"serve", "status"},
-       .help_    = "show the daemon serving the database: its mode, why it is still up, and its holds",
-       .handler_ = bind(base, defaults, serve_status)},
-      {.path_    = {"serve", "stop"},
-       .help_    = "stop the daemon serving the database, held or busy, and wait for it to exit",
-       .options_ = {{.name_ = "timeout", .help_ = "seconds to wait for it to exit", .default_ = "30"}},
-       .handler_ = bind(base, defaults, serve_stop)},
-  };
-  for (auto& added : commands) {
-    if (auto registered = application.add(std::move(added)); !registered) {
-      return registered;
-    }
-  }
-  return {};
 }
 
 } // namespace centurion::engine::commands::handlers

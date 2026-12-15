@@ -1,0 +1,142 @@
+#compdef tool
+# tool zsh completion (auto-generated)
+
+_tool() {
+    local cur prev path i value_prefix
+    cur="${words[CURRENT]}"
+    prev="${words[CURRENT-1]}"
+
+    path=""
+    for (( i=2; i<CURRENT; i++ )); do
+        case "${words[i]}" in
+            --level|-l)
+                (( i++ ))
+                ;;
+
+            --out)
+                (( i++ ))
+                ;;
+
+            --workdir)
+                (( i++ ))
+                ;;
+
+            --profile)
+                (( i++ ))
+                ;;
+
+            --count|-c)
+                (( i++ ))
+                ;;
+
+            --wait)
+                (( i++ ))
+                ;;
+
+            --mode)
+                (( i++ ))
+                ;;
+
+            -*) ;;
+            *)
+                if [[ -z "$path" ]]; then
+                    path="${words[i]}"
+                else
+                    path="$path ${words[i]}"
+                fi
+                ;;
+        esac
+    done
+    case "$path" in
+        "")
+            case "$cur" in
+                --workdir=*)
+                    value_prefix="${cur#*=}"
+                    compset -P "${cur%%=*}="
+                    _files -/; return ;;
+            esac
+            case "$prev" in
+                --workdir)
+                    _files -/; return ;;
+            esac
+            ;;
+        "group")
+            case "$cur" in
+                --workdir=*)
+                    value_prefix="${cur#*=}"
+                    compset -P "${cur%%=*}="
+                    _files -/; return ;;
+            esac
+            case "$prev" in
+                --workdir)
+                    _files -/; return ;;
+            esac
+            ;;
+        "group run")
+            case "$cur" in
+                --workdir=*)
+                    value_prefix="${cur#*=}"
+                    compset -P "${cur%%=*}="
+                    _files -/; return ;;
+                --mode=*)
+                    value_prefix="${cur#*=}"
+                    compset -P "${cur%%=*}="
+                    _values 'values' "fast" "slow"; return ;;
+            esac
+            case "$prev" in
+                --workdir)
+                    _files -/; return ;;
+                --mode)
+                    _values 'values' "fast" "slow"; return ;;
+            esac
+            ;;
+        "legacy")
+            case "$cur" in
+                --workdir=*)
+                    value_prefix="${cur#*=}"
+                    compset -P "${cur%%=*}="
+                    _files -/; return ;;
+            esac
+            case "$prev" in
+                --workdir)
+                    _files -/; return ;;
+            esac
+            ;;
+    esac
+
+    local -a cmds flags values
+    case "$path" in
+        "")
+            cmds=("group:Parent command" "legacy:Old command")
+            flags=("--global:Global flag" "-g:Global flag" "--old:Legacy flag" "--level:Verbosity level" "-l:Verbosity level" "--out:Write to C\:\\tmp \"quoted\"	and tabbed" "--workdir:Working directory" "--help:Show help" "-h:Show help")
+            values=()
+            ;;
+        "group")
+            cmds=("run:Leaf command")
+            flags=("--global:Global flag" "-g:Global flag" "--old:Legacy flag" "--level:Verbosity level" "-l:Verbosity level" "--out:Write to C\:\\tmp \"quoted\"	and tabbed" "--workdir:Working directory" "--profile:Profile name" "--help:Show help" "-h:Show help")
+            values=()
+            ;;
+        "group run")
+            cmds=()
+            flags=("--global:Global flag" "-g:Global flag" "--old:Legacy flag" "--level:Verbosity level" "-l:Verbosity level" "--out:Write to C\:\\tmp \"quoted\"	and tabbed" "--workdir:Working directory" "--profile:Profile name" "--count:Run count" "-c:Run count" "--wait:Wait" "--mode:Mode" "--help:Show help" "-h:Show help")
+            values=("alpha" "beta")
+            ;;
+        "legacy")
+            cmds=()
+            flags=("--global:Global flag" "-g:Global flag" "--old:Legacy flag" "--level:Verbosity level" "-l:Verbosity level" "--out:Write to C\:\\tmp \"quoted\"	and tabbed" "--workdir:Working directory" "--help:Show help" "-h:Show help")
+            values=()
+            ;;
+    esac
+
+    if [[ "$cur" == -* ]]; then
+        _describe -t flags 'flags' flags
+    else
+        if (( ${#cmds} )); then
+            _describe -t commands 'commands' cmds
+        else
+            _describe -t values 'values' values
+        fi
+    fi
+}
+
+_tool "$@"

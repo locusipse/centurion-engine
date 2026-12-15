@@ -1,123 +1,122 @@
 /// @file
-/// @brief Implements the invocation context.
+/// @brief Implements the invocation context, the session and failure reporting.
 module centurion.engine.commands.context;
 
 import std;
 
 namespace centurion::engine::commands {
 
-auto daemon_mode_name(daemon_mode mode) -> std::string_view {
-  switch (mode) {
-  case daemon_mode::never:
-    return "never";
-  case daemon_mode::join:
-    return "join";
-  case daemon_mode::automatic:
-    return "auto";
+namespace {
+
+constexpr auto named_codes = std::array{exit_code::ok,         exit_code::failure,     exit_code::usage,
+                                        exit_code::run_failed, exit_code::run_waiting, exit_code::diverged};
+
+} // namespace
+
+auto exit_code_name(exit_code code) -> std::string_view {
+  switch (code) {
+  case exit_code::ok:
+    return "ok";
+  case exit_code::failure:
+    return "failure";
+  case exit_code::usage:
+    return "usage";
+  case exit_code::run_failed:
+    return "run_failed";
+  case exit_code::run_waiting:
+    return "run_waiting";
+  case exit_code::diverged:
+    return "diverged";
   }
-  return "join";
+  return "failure";
 }
 
-auto parse_daemon_mode(std::string_view text) -> std::optional<daemon_mode> {
-  for (auto const mode : {daemon_mode::never, daemon_mode::join, daemon_mode::automatic}) {
-    if (text == daemon_mode_name(mode)) {
-      return mode;
+auto exit_code_named(std::string_view name) -> std::optional<exit_code> {
+  for (auto const code : named_codes) {
+    if (exit_code_name(code) == name) {
+      return code;
     }
   }
   return std::nullopt;
 }
 
-auto parse_duration(std::string_view text) -> std::optional<std::chrono::milliseconds> {
-  auto count               = std::int64_t{};
-  auto const [end, status] = std::from_chars(text.data(), text.data() + text.size(), count);
-  if (status != std::errc{} || count < 0) {
+ostream_writer::ostream_writer(std::ostream& stream) noexcept : _stream(&stream) {
+}
+
+auto ostream_writer::operator()(std::string_view text) const -> bool {
+  _stream->write(text.data(), static_cast<std::streamsize>(text.size()));
+  return !_stream->fail();
+}
+
+auto ostream_writer::flush() const -> bool {
+  _stream->flush();
+  return !_stream->fail();
+}
+
+auto process_environment::operator()(std::string_view name) const -> std::optional<std::string_view> {
+  auto const* value = std::getenv(std::string{name}.c_str());
+  if (value == nullptr || *value == '\0') {
     return std::nullopt;
   }
-  auto const unit = text.substr(static_cast<std::size_t>(end - text.data()));
-  auto const in   = [count](std::int64_t scale) -> std::optional<std::chrono::milliseconds> {
-    if (count > std::numeric_limits<std::int64_t>::max() / scale) {
-      return std::nullopt;
-    }
-    return std::chrono::milliseconds{count * scale};
-  };
-  if (unit == "ms") {
-    return in(1);
-  }
-  if (unit == "s") {
-    return in(1'000);
-  }
-  if (unit == "m") {
-    return in(60'000);
-  }
-  if (unit == "h") {
-    return in(3'600'000);
-  }
-  if (unit.empty() && count == 0) {
-    return std::chrono::milliseconds::zero();
-  }
-  return std::nullopt;
+  return std::string_view{value};
 }
 
-auto add_globals(cli::application& application, global_defaults const& defaults) -> std::expected<void, std::string> {
-  auto const* environment = defaults.database_variable_.empty() ? nullptr : std::getenv(defaults.database_variable_.c_str());
-  auto        database    = environment != nullptr && *environment != '\0' ? std::string{environment} : defaults.database_file_;
-  for (auto option : {
-           cli::option_spec{.name_ = "database", .help_ = "SQLite database file", .default_ = std::move(database)},
-           cli::option_spec{.name_ = "principal", .help_ = "acting principal", .default_ = defaults.principal_},
-           cli::option_spec{.name_ = "json", .help_ = "machine-readable output", .flag_ = true},
-           cli::option_spec{.name_    = "daemon",
-                            .help_    = "never (in-process), join (the daemon serving the database, else in-process) or "
-                                        "auto (that daemon, else one started on demand)",
-                            .default_ = std::string{daemon_mode_name(defaults.daemon_mode_)}},
-           cli::option_spec{
-               .name_ = "daemon-wait", .help_ = "how long to wait for a daemon to answer, such as 10s", .default_ = "10s"},
-       }) {
-    if (auto added = application.add_global(std::move(option)); !added) {
-      return added;
-    }
+auto failure_reporter::operator()(etcli::handler_failure const& failure, etcli::writer const& err) const -> std::optional<int> {
+  auto const code = exit_code_named(failure.name_);
+  if (!code) {
+    auto line = std::format("error: {}{}{}\n", failure.name_, failure.message_ ? ": " : "", failure.message_.value_or(""));
+    static_cast<void>(err(line));
+    return std::nullopt;
   }
-  return {};
+  if (failure.message_) {
+    auto line = std::string{*failure.message_};
+    line += '\n';
+    static_cast<void>(err(line));
+  }
+  return static_cast<int>(*code);
 }
 
-auto bind(runtime::runtime_options base, global_defaults const& defaults, handler implementation) -> cli::handler {
-  auto daemon = daemon_settings{.mode_      = defaults.daemon_mode_,
-                                .wait_      = std::chrono::seconds{10},
-                                .command_   = defaults.daemon_command_,
-                                .idle_exit_ = defaults.daemon_idle_exit_,
-                                .server_    = defaults.server_};
-  return [base = std::move(base), daemon = std::move(daemon),
-          implementation = std::move(implementation)](cli::arguments const& args, cli::streams& io) -> int {
-    context invocation{.options_   = base,
-                       .principal_ = args.value("principal").value_or("local"),
-                       .json_      = args.flag("json"),
-                       .out_       = io.out_,
-                       .err_       = io.err_,
-                       .daemon_    = daemon};
-    if (auto database = args.value("database")) {
-      invocation.options_.database_.path_ = std::move(*database);
-    }
-    if (auto mode = args.value("daemon")) {
-      auto parsed = parse_daemon_mode(*mode);
-      if (!parsed) {
-        io.err_ << std::format("error: --daemon is never, join or auto, not {}\n", *mode);
-        return static_cast<int>(exit_code::usage);
-      }
-      invocation.daemon_.mode_ = *parsed;
-    }
-    if (auto wait = args.value("daemon-wait")) {
-      auto parsed = parse_duration(*wait);
-      if (!parsed) {
-        io.err_ << std::format("error: --daemon-wait is not a duration such as 500ms, 10s or 1m: {}\n", *wait);
-        return static_cast<int>(exit_code::usage);
-      }
-      invocation.daemon_.wait_ = *parsed;
-    }
-    return static_cast<int>(implementation(args, invocation));
-  };
+session::session(runtime::runtime_options base, std::ostream& out, std::ostream& err, daemon_defaults daemon)
+    : _base(std::move(base)), _out(&out), _err(&err), _daemon(std::move(daemon)), _out_writer(out), _err_writer(err) {
 }
 
-auto bind(runtime::runtime_options base, handler implementation) -> cli::handler {
-  return commands::bind(std::move(base), global_defaults{}, std::move(implementation));
+auto session::open(globals const& given) const -> context {
+  auto invocation                     = context{.options_   = _base,
+                                                .principal_ = std::string{given.principal_},
+                                                .json_      = given.json_,
+                                                .out_       = *_out,
+                                                .err_       = *_err,
+                                                .daemon_    = daemon_settings{.mode_      = given.daemon_,
+                                                                              .wait_      = given.wait_,
+                                                                              .command_   = _daemon.command_,
+                                                                              .idle_exit_ = _daemon.idle_exit_,
+                                                                              .server_    = _daemon.server_}};
+  invocation.options_.database_.path_ = std::filesystem::path{given.database_};
+  return invocation;
+}
+
+auto session::finish(context& invocation, exit_code code) -> etcli::handler_result {
+  if (code == exit_code::ok) {
+    return {};
+  }
+  // The failure's text outlives this call, in the session, until the runner has reported it.
+  _failure = std::move(invocation.failure_);
+  return std::unexpected(etcli::handler_failure{
+      .name_ = exit_code_name(code), .message_ = _failure.empty() ? std::nullopt : std::optional<std::string_view>{_failure}});
+}
+
+auto session::usage(std::string line) -> etcli::handler_result {
+  _failure = std::move(line);
+  return std::unexpected(
+      etcli::handler_failure{.name_ = exit_code_name(exit_code::usage), .message_ = std::string_view{_failure}});
+}
+
+auto session::run_options(std::string_view version) -> etcli::run_options {
+  return etcli::run_options{.stdout_             = _out_writer,
+                            .stderr_             = _err_writer,
+                            .version_            = version,
+                            .on_handler_failure_ = _reporter,
+                            .environment_        = _environment};
 }
 
 } // namespace centurion::engine::commands
