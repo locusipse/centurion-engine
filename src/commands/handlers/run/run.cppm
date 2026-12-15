@@ -135,9 +135,13 @@ template <etcli::capacities Caps = tree_capacities>
 
 /// The `run` command and its subcommands, for a consumer's root.
 /// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
-/// @return The subtree.
-export template <etcli::capacities Caps = tree_capacities>
-[[nodiscard]] consteval auto run_family() -> etcli::command_tree<Caps> {
+/// @tparam Extra The consumer's own subcommands of the group: each an `etcli::command_tree<Caps>`, such as
+///         `declare_for<Caps>::cmd(...)` (ADR-0038).
+/// @param extra Placed in the group after the engine's own commands, in the order given. A name the group already
+///        has makes the tree invalid (`etcli::valid`), which stops the build.
+/// @return The subtree: with no extra commands, exactly the engine's own.
+export template <etcli::capacities Caps = tree_capacities, std::same_as<etcli::command_tree<Caps>>... Extra>
+[[nodiscard]] consteval auto run_family(Extra... extra) -> etcli::command_tree<Caps> {
   using profile = etcli::declaration_profile<Caps>;
   return profile::cmd(
       {.name_        = "run",
@@ -205,7 +209,8 @@ export template <etcli::capacities Caps = tree_capacities>
                 .positionals_ = profile::positionals(detail::run_positional<Caps>())}),
            profile::cmd({.name_        = "export",
                          .summary_     = "write a run's definition, history, activities and interactions as JSON lines",
-                         .positionals_ = profile::positionals(detail::run_positional<Caps>())}))});
+                         .positionals_ = profile::positionals(detail::run_positional<Caps>())}),
+           extra...)});
 }
 
 namespace detail {

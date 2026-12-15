@@ -42,9 +42,13 @@ auto bundle_retire(context& invocation, bundle_selector_arguments const& argumen
 
 /// The `bundle` command and its subcommands, for a consumer's root.
 /// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
-/// @return The subtree.
-export template <etcli::capacities Caps = tree_capacities>
-[[nodiscard]] consteval auto bundle_family() -> etcli::command_tree<Caps> {
+/// @tparam Extra The consumer's own subcommands of the group: each an `etcli::command_tree<Caps>`, such as
+///         `declare_for<Caps>::cmd(...)` (ADR-0038).
+/// @param extra Placed in the group after the engine's own commands, in the order given. A name the group already
+///        has makes the tree invalid (`etcli::valid`), which stops the build.
+/// @return The subtree: with no extra commands, exactly the engine's own.
+export template <etcli::capacities Caps = tree_capacities, std::same_as<etcli::command_tree<Caps>>... Extra>
+[[nodiscard]] consteval auto bundle_family(Extra... extra) -> etcli::command_tree<Caps> {
   using profile = etcli::declaration_profile<Caps>;
   return profile::cmd(
       {.name_        = "bundle",
@@ -62,7 +66,8 @@ export template <etcli::capacities Caps = tree_capacities>
            profile::cmd(
                {.name_        = "retire",
                 .summary_     = "stop admitting runs of a version",
-                .positionals_ = profile::positionals(profile::pos({.name_ = "bundle", .description_ = "name@version"}))}))});
+                .positionals_ = profile::positionals(profile::pos({.name_ = "bundle", .description_ = "name@version"}))}),
+           extra...)});
 }
 
 /// The handlers of the `bundle` commands, bound to @p host, for `handlers_of`. The consumer's tree must declare
