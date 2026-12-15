@@ -48,9 +48,10 @@ chosen when the package is added.
 
 None at present.
 
-`etc.error`, `etc.json` and `etc.log` are replaced by `centurion.engine.error`,
-`.json` (Glaze) and `.log` (Quill); see [libraries](libs/README.md).
-Why `etc` is replaced rather than vendored is recorded in
+The error, JSON and logging modules of a private utility library, which the
+engine no longer uses, are replaced by `centurion.engine.error`, `.json`
+(Glaze) and `.log` (Quill); see [libraries](libs/README.md).
+Why that library is replaced rather than vendored is recorded in
 ADR-0001.
 
 ## Adding or updating a package

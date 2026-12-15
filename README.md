@@ -91,6 +91,8 @@ list does not allow. Modules are named `centurion.engine.<name>`.
 
 ## Contributing
 
+This repository is public, under the MIT license, and accepts contributions from outside.
+
 Read [CONTRIBUTING.md](CONTRIBUTING.md) first. The code of conduct and the
 security policy are the organization's, in its public
 [.github](https://github.com/locusipse/.github) repository.

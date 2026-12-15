@@ -41,25 +41,25 @@ read from that checkout. Where this plan goes beyond the code, it says so.
 
 ### Library modules (`src/lib/`)
 
-| Module | Lines | Imports (Centurion modules, `etc`) | Engine? |
+| Module | Lines | Imports (Centurion modules, utility library) | Engine? |
 |---|---:|---|---|
 | `async` | 1,868 | none (links libuv) | **core** |
 | `notify` | 678 | none | **core** |
 | `crypto` | 181 | none (links Botan, uuidv7) | **core** |
 | `identity` | 34 | none | **core** |
-| `store` | 25,213 | crypto, identity, `etc.error` (links SQLite) | **core, split** (see 3.2) |
-| `workflow` | 1,186 | async, notify, store, `etc.error/json/log` | **core** |
-| `lua` | 855 | async, crypto, extension, store, workflow, `etc.json` (links Lua 5.5.0) | **core** |
-| `activity` | 866 | async, crypto, store, `etc.error` | **core** |
-| `extension` | 1,745 | activity, async, crypto, store, `etc.error/json` | **core** |
-| `host` | 3,000 | config, crypto, extension, store, `etc.json` | later (on-demand shared host; tied to the daemon's socket) |
+| `store` | 25,213 | crypto, identity, `utility.error` (links SQLite) | **core, split** (see 3.2) |
+| `workflow` | 1,186 | async, notify, store, `utility.error/json/log` | **core** |
+| `lua` | 855 | async, crypto, extension, store, workflow, `utility.json` (links Lua 5.5.0) | **core** |
+| `activity` | 866 | async, crypto, store, `utility.error` | **core** |
+| `extension` | 1,745 | activity, async, crypto, store, `utility.error/json` | **core** |
+| `host` | 3,000 | config, crypto, extension, store, `utility.json` | later (on-demand shared host; tied to the daemon's socket) |
 | `runtime` | 5,518 | everything, including model, http and daemon.model | **no**: replaced by a minimal composition (3.4) |
 | `config`, `client`, `daemon_model`, `daemon_service`, `http`, `model`, `protocol` | ~26,000 | — | **no**: stay in Centurion |
 | `src/cmd/cli` (FTXUI console over gRPC) | — | — | **no**: the engine gets a new CLI |
 
 The core set's dependencies close over themselves: async, notify, crypto,
 identity, store, workflow, lua, activity and extension import nothing outside
-that set except `etc`.
+that set except the utility library.
 
 ### Engine semantics (from `docs/workflow-engine.md`)
 
@@ -90,16 +90,18 @@ that set except `etc`.
 ### Third-party dependencies
 
 Vendored in Centurion: spdlog, simdjson, sqlite, lua 5.5.0, libuv, curl,
-ftxui, Catch2, Botan, uuidv7, `etc`, abseil, protobuf, grpc (+ zlib, c-ares,
+ftxui, Catch2, Botan, uuidv7, a private utility library, abseil, protobuf, grpc (+ zlib, c-ares,
 re2, BoringSSL).
 
 The engine needs: **sqlite, lua, Botan (minimised) + uuidv7, Catch2** (no libuv: see [dependencies](dependencies.md)),
-plus public replacements for what `etc` provides (JSON, logging, argument
+plus public replacements for what the utility library provides (JSON, logging, argument
 parsing; see [dependencies](dependencies.md#planned-packages)). It drops gRPC, protobuf,
 abseil, BoringSSL, curl and FTXUI.
 
-`etc` is a **private** repository (Centurion ADR-0028). The engine uses
-`etc.error`, `etc.json`, `etc.log` and (for the CLI) `etc.argpcli`.
+The utility library is a private library of Centurion's (Centurion
+ADR-0028) that the engine no longer uses; in this history its modules are
+written `utility.<name>`. The engine used
+`utility.error`, `utility.json`, `utility.log` and (for the CLI) `utility.argpcli`.
 **Decided:** the engine replaces them with first-party modules over public
 packages (ADR-0001,
 [dependencies](dependencies.md#planned-packages)), which also removes the
@@ -253,7 +255,7 @@ Each phase ends with a green build and green tests on the `debug` and
 | P4 Runtime and CLI | the minimal composition (3.4), `centurion_engine::cli` (since replaced by etcli-cpp, ADR-0037), the `centurion-workflow` binary, an end-to-end test: install a bundle, run it, replay it, export it | `script run` completes a sample workflow; `run replay` reports no divergence; a forced edit reports `nondeterministic` |
 | P5 Centurion consumes the engine | Per Centurion ADR-0058 (accepted 2026-12-05), which replaces the earlier plan for this phase. The old daemon's code, console, gRPC and embedded engine retire (tagged `legacy/daemon-final`), and Centurion is rebuilt on the engine as a submodule with the engine's toolchain and libraries. `centuriond` comes back later on the engine's daemon (ADR-0014) and an on-demand lifecycle, not as part of P5. No schema baseline, backfill or store split: no Centurion database is migrated. | `make test-all` and `make test PRESET=asan` pass in Centurion against a pinned engine commit; its `centurion` binary runs a bundle and a script; a Centurion-registered activity runs from a Lua workflow |
 | P6 Gaps for impulsor | engine ADRs and implementations for G1 and G8 (and G2/G6 as decided) | impulsor's T-071 scenario runs against fake activities |
-| P7 Public release | resolve the `etc` blocker, add the licence and DCO, documentation | the repository can be made public. When is the maintainers' decision |
+| P7 Public release | resolve the utility-library blocker (done: the engine does not use it), add the licence and DCO, documentation | the repository can be made public. When is the maintainers' decision |
 
 P5 can run in parallel with P6. Nothing in impulsor waits on P5.
 
@@ -264,8 +266,8 @@ P5 can run in parallel with P6. Nothing in impulsor waits on P5.
   P2's mapping before moving anything.
 - **Schema identity across two projects.** No longer applies: under
   Centurion ADR-0058 no Centurion database is migrated.
-- **Replacing `etc`** adds package choices to P1 to P4 and means every move
-  rewrites its `etc` imports.
+- **Replacing the utility library** adds package choices to P1 to P4 and
+  means every move rewrites its `utility` imports.
 - **C++26:** Centurion has to move from C++23 to C++26 before P5, because
   clang won't import modules built for another standard.
 - **Toolchain:** the build needs LLVM clang 23+ with its libc++ modules and
@@ -278,7 +280,7 @@ P5 can run in parallel with P6. Nothing in impulsor waits on P5.
 
 Decided on 2026-11-29 and recorded in
 ADR-0001: replace
-`etc` with public libraries; module names `centurion.engine.*`; CLI binary
+the utility library with public libraries; module names `centurion.engine.*`; CLI binary
 `centurion-workflow`; the shared C++ conventions with C++26.
 
 Open when the plan was written, answered since:
@@ -311,9 +313,9 @@ the state of the repository at that date.
 | `notify` | lib | `centurion.notify` | P1 | built |
 | `wire` | lib | (new, ADR-0014) the daemon protocol's framing, handshake and envelope ([protocol](protocol.md)) | after P4 | built |
 | `crypto` | lib | `centurion.crypto` | P1 | built |
-| `error` | lib | `etc.error` | before P2 | built |
-| `json` | lib | `etc.json` (over Glaze) | before P2 | built |
-| `log` | lib | `etc.log` (over Quill) | before P2 | built |
+| `error` | lib | `utility.error` | before P2 | built |
+| `json` | lib | `utility.json` (over Glaze) | before P2 | built |
+| `log` | lib | `utility.log` (over Quill) | before P2 | built |
 | `store.sqlite` | domain | the SQLite layer of `centurion.store` (connection, transactions, helpers, migrator) | P2a | built |
 | `store` | domain | engine part of `centurion.store`: the schema (P2a), the workflow and activity repositories (P2b), run control, interactions and bundles (P2c) | P2 | built |
 | `workflow` | domain | `centurion.workflow` | P3 | built |
@@ -325,7 +327,7 @@ the state of the repository at that date.
 | `runtime` | domain | minimal composition (plan 3.4): recovery, bundle loading and starts, and starting the scheduler | P4 | built |
 | `client` | domain | (new, ADR-0014) the daemon's C++ client: connect, handshake, call an operation, follow a run, and serve activities as a remote worker ([protocol](protocol.md)) | after P4 | built |
 | `transport` | domain | (new, ADR-0014) the daemon lock and the Unix-socket server: handshake, principals, reads, following, mutations posted to the scheduler's thread, and remote workers through proxy extensions ([protocol](protocol.md), ADR-0028) | after P4 | phase 3 worker operations built |
-| `cli` | lib | `etc.argpcli` (over CLI11): command trees, global options, help and usage | P4 | removed: the commands are etcli-cpp trees (ADR-0037) |
+| `cli` | lib | `utility.argpcli` (over CLI11): command trees, global options, help and usage | P4 | removed: the commands are etcli-cpp trees (ADR-0037) |
 | `commands` | domain | (new, ADR-0025) the command families, one per domain, for any binary ([CLI](cli.md#layout)) | after P4 | built |
 | `centurion-workflow` | cmd | (new) the engine's binary: every command family with its own defaults ([CLI](cli.md)) | P4 | built |
 

@@ -25,7 +25,7 @@ that a reader needs is stated in the document it is cited from.
 | How it is built: layers, module names, where code goes | [src/CMakeLists.txt](src/CMakeLists.txt) (build order and allowed domain edges), [cmake/architecture.cmake](cmake/architecture.cmake) (the layer check), [README.md](README.md#source-layout) |
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
-| The `src/libs/` modules, and how `error`, `json` and `log` differ from `etc` | [docs/libs/README.md](docs/libs/README.md) |
+| The `src/libs/` modules, and how `error`, `json` and `log` differ from the private utility library they replaced | [docs/libs/README.md](docs/libs/README.md) |
 | Third-party packages and how to add one | [docs/dependencies.md](docs/dependencies.md) + [vendor/README.md](vendor/README.md) |
 | Tables, relationships and state machines (with diagrams) | [docs/data-model.md](docs/data-model.md) |
 | The engine schema's migrations, and what consumers may do with it | [docs/schema.md](docs/schema.md), [shared SQL migration rules](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |

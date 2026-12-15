@@ -9,17 +9,17 @@ replaced. The layers and the module map are in the [source layout](../../README.
 
 `basic_error<Code>`: the one classified-error carrier every module aliases
 (`using error = error::basic_error<error_code>;`), carried in
-`std::expected`. Same surface as `etc::basic_error` (`code()`, `message()`,
-`location()`), so moved code changes only its import.
+`std::expected`. Same surface as the earlier private error type (`code()`, `message()`,
+`location()`), so moved code changed only its import.
 
 ## `centurion.engine.json`
 
-Replaces `etc.json` for the parts the engine uses: `document::parse`,
+Replaces the earlier private JSON module for the parts the engine uses: `document::parse`,
 `value` (`type`, `get<T>`, `get_object`, `get_array`, `at_pointer`,
 `at_key`), `object` and `array` iteration, and `writer`. Parsing goes
 through Glaze's generic DOM; Glaze stays in the implementation unit.
 
-What it keeps from `etc.json`:
+What it keeps from that module:
 
 - **Number classification:** an integer is `signed_integer` when it fits
   `int64_t` and `unsigned_integer` when it fits only `uint64_t`; a number
@@ -36,7 +36,7 @@ What it keeps from `etc.json`:
 
 Where it differs, deliberately:
 
-| | `etc.json` (simdjson) | `centurion.engine.json` |
+| | earlier private module (simdjson) | `centurion.engine.json` |
 |---|---|---|
 | Maximum nesting | 1024 | 256 (Glaze's limit) |
 | Duplicate keys | kept; lookups return the first | one entry; the last occurrence wins, as in JavaScript and Python |
@@ -47,7 +47,7 @@ The tests in `src/libs/json/json.t.cpp` are the contract.
 
 ## `centurion.engine.log`
 
-Replaces `etc.log` for the engine: `trace` to `critical`, a minimum level
+Replaces the earlier private logging module for the engine: `trace` to `critical`, a minimum level
 (`info` by default), and a replaceable sink. A consumer calls `set_sink` to
 route engine records into its own logging; without one, records go to stderr
 through Quill's background thread, which starts on the first record the
