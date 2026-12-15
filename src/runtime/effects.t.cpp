@@ -124,9 +124,9 @@ auto grant(std::string name, std::string limits = "{}") -> st::capability_grant 
 }
 
 struct harness {
-  centurion::engine::async::thread_executor executor{};
-  std::shared_ptr<rt::runtime*>             slot = std::make_shared<rt::runtime*>(nullptr);
-  std::optional<rt::runtime>                host;
+  centurion::engine::async::thread_executor executor_{};
+  std::shared_ptr<rt::runtime*>             slot_ = std::make_shared<rt::runtime*>(nullptr);
+  std::optional<rt::runtime>                host_;
 
   harness() {
     auto registry = std::make_shared<ext::registry>();
@@ -141,7 +141,7 @@ struct harness {
                                              .effect_                  = st::activity_effect::idempotent,
                                              .required_capabilities_   = {"kv.lookup"},
                                              .max_concurrent_attempts_ = 4},
-                    [slot = slot] { return std::make_unique<lookup>(slot); }, executor)
+                    [slot = slot_] { return std::make_unique<lookup>(slot); }, executor_)
                 .has_value());
     REQUIRE(registry->authorize("test.lookup@1", {"kv.lookup"}).has_value());
     auto opened = rt::runtime::open(
@@ -149,22 +149,22 @@ struct harness {
                             .extensions_   = registry,
                             .capabilities_ = {std::make_shared<kv_lookup>(), std::make_shared<clock_capability>()}});
     REQUIRE(opened.has_value());
-    host.emplace(std::move(*opened));
-    *slot = &*host;
+    host_.emplace(std::move(*opened));
+    *slot_ = &*host_;
   }
 
   auto run(rt::run_effects effects = {}, rt::run_budget budget = {}) -> st::workflow_run {
     auto started = rt::start_script_run(
-        *host, rt::script_start{.source_         = R"lua(return workflow.complete(workflow.activity("look", "test.lookup@1",
+        *host_, rt::script_start{.source_         = R"lua(return workflow.complete(workflow.activity("look", "test.lookup@1",
   '{"keys":["a","z"]}')))lua",
-                                .name_           = "lookup",
-                                .engine_version_ = "lua-5.5-v5",
-                                .principal_      = "local",
-                                .budget_         = budget,
-                                .grants_         = {grant("clock"), grant("kv.lookup", R"({"keys":["a"]})")},
-                                .effects_        = effects});
+                                 .name_           = "lookup",
+                                 .engine_version_ = "lua-5.5-v5",
+                                 .principal_      = "local",
+                                 .budget_         = budget,
+                                 .grants_         = {grant("clock"), grant("kv.lookup", R"({"keys":["a"]})")},
+                                 .effects_        = effects});
     REQUIRE(started.has_value());
-    auto settled = host->run_until_settled(started->id_, std::chrono::seconds{20});
+    auto settled = host_->run_until_settled(started->id_, std::chrono::seconds{20});
     REQUIRE(settled.has_value());
     REQUIRE(settled->run_.has_value());
     INFO(settled->run_->error_json_.value_or(""));
@@ -174,7 +174,7 @@ struct harness {
 
   auto rows(std::string_view sql) -> std::vector<std::string> {
     sqlite3_stmt* query = nullptr;
-    REQUIRE(sqlite3_prepare_v2(host->database().native_handle(), std::string{sql}.c_str(), -1, &query, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_prepare_v2(host_->database().native_handle(), std::string{sql}.c_str(), -1, &query, nullptr) == SQLITE_OK);
     auto out = std::vector<std::string>{};
     while (sqlite3_step(query) == SQLITE_ROW) {
       auto const* text = sqlite3_column_text(query, 0);
@@ -186,7 +186,7 @@ struct harness {
 
   auto refused(std::string_view sql) -> bool {
     char* message = nullptr;
-    auto  failed  = sqlite3_exec(host->database().native_handle(), std::string{sql}.c_str(), nullptr, nullptr, &message);
+    auto  failed  = sqlite3_exec(host_->database().native_handle(), std::string{sql}.c_str(), nullptr, nullptr, &message);
     sqlite3_free(message);
     return failed != SQLITE_OK;
   }
@@ -200,7 +200,7 @@ TEST_CASE("every capability call is recorded around the call, in order, in its r
   auto    run = test.run();
   CHECK(run.result_json_.value_or("") == R"({"seen":["secret-a","key_not_allowed"],"clock":true})");
 
-  auto calls = test.host->effects().calls(run.id_).value();
+  auto calls = test.host_->effects().calls(run.id_).value();
   REQUIRE(calls.size() == 3U);
   CHECK(calls[0].capability_ == "kv.lookup");
   CHECK(calls[0].capability_version_ == 2U);
@@ -227,9 +227,9 @@ TEST_CASE("every capability call is recorded around the call, in order, in its r
   CHECK(calls[2].activity_id_ == calls[0].activity_id_);
   CHECK(calls[2].attempt_id_ == calls[0].attempt_id_);
 
-  CHECK(test.host->effects().calls(run.id_, calls[0].activity_id_).value().size() == 3U);
-  CHECK(test.host->effects().calls(run.id_, std::string(36, '0')).value().empty());
-  CHECK(test.host->effects().settings(run.id_).value() == st::effect_settings{});
+  CHECK(test.host_->effects().calls(run.id_, calls[0].activity_id_).value().size() == 3U);
+  CHECK(test.host_->effects().calls(run.id_, std::string(36, '0')).value().empty());
+  CHECK(test.host_->effects().settings(run.id_).value() == st::effect_settings{});
 
   auto as_json = rt::effects_json(calls);
   CHECK(as_json.contains(R"("output":{"value":"[redacted]"})"));
@@ -240,7 +240,7 @@ TEST_CASE("every capability call is recorded around the call, in order, in its r
 TEST_CASE("a run that captures metadata records no payloads (ADR-0032 §3)", "[runtime][effects]") {
   harness test;
   auto    run   = test.run(rt::run_effects{.capture_ = st::effect_capture::metadata});
-  auto    calls = test.host->effects().calls(run.id_).value();
+  auto    calls = test.host_->effects().calls(run.id_).value();
   REQUIRE(calls.size() == 3U);
   for (auto const& call : calls) {
     CHECK(call.capture_ == st::payload_capture::metadata);
@@ -249,14 +249,14 @@ TEST_CASE("a run that captures metadata records no payloads (ADR-0032 §3)", "[r
     CHECK(call.input_digest_.size() == 64U);
   }
   CHECK(calls[1].failure_json_.has_value());
-  CHECK(test.host->effects().settings(run.id_).value().capture_ == st::effect_capture::metadata);
+  CHECK(test.host_->effects().settings(run.id_).value().capture_ == st::effect_capture::metadata);
 }
 
 TEST_CASE("a call whose payloads would pass the run's ceiling is recorded without them (ADR-0032 §5)", "[runtime][effects]") {
   harness test;
   // The first input (11 bytes) fits; its output (22) doesn't, so that call loses both.
   auto run   = test.run({}, rt::run_budget{.effect_log_bytes_ = 25});
-  auto calls = test.host->effects().calls(run.id_).value();
+  auto calls = test.host_->effects().calls(run.id_).value();
   REQUIRE(calls.size() == 3U);
   CHECK(calls[0].state_ == st::call_state::finished);
   CHECK(calls[0].capture_ == st::payload_capture::ceiling);
@@ -264,7 +264,7 @@ TEST_CASE("a call whose payloads would pass the run's ceiling is recorded withou
   CHECK_FALSE(calls[0].output_json_.has_value());
   CHECK(calls[1].capture_ == st::payload_capture::full);
   CHECK(calls[1].input_json_ == std::optional<std::string>{R"({"key":"z"})"});
-  CHECK(test.host->effects().settings(run.id_).value().byte_ceiling_ == 25U);
+  CHECK(test.host_->effects().settings(run.id_).value().byte_ceiling_ == 25U);
 }
 
 TEST_CASE("retention prunes settled payloads and keeps the rows (ADR-0032 §4)", "[runtime][effects]") {
@@ -273,8 +273,8 @@ TEST_CASE("retention prunes settled payloads and keeps the rows (ADR-0032 §4)",
   auto    pruned = test.run(rt::run_effects{.retention_ = std::chrono::milliseconds{1}});
 
   auto const later = rt::utc_now() + std::chrono::hours{1};
-  CHECK(test.host->effects().prune(later).value() == 3U); // the pruned run's three calls; the kept run's stay
-  auto calls = test.host->effects().calls(pruned.id_).value();
+  CHECK(test.host_->effects().prune(later).value() == 3U); // the pruned run's three calls; the kept run's stay
+  auto calls = test.host_->effects().calls(pruned.id_).value();
   REQUIRE(calls.size() == 3U);
   for (auto const& call : calls) {
     CHECK_FALSE(call.input_json_.has_value());
@@ -282,8 +282,8 @@ TEST_CASE("retention prunes settled payloads and keeps the rows (ADR-0032 §4)",
   }
   CHECK(calls[0].capture_ == st::payload_capture::pruned);
   CHECK(calls[1].failure_json_.has_value()); // a failure is metadata, and stays
-  CHECK(test.host->effects().calls(kept.id_).value()[0].output_json_.has_value());
-  CHECK(test.host->effects().prune(later).value() == 0U);
+  CHECK(test.host_->effects().calls(kept.id_).value()[0].output_json_.has_value());
+  CHECK(test.host_->effects().prune(later).value() == 0U);
 }
 
 TEST_CASE("recorded calls settle once and are never deleted; run settings are fixed (ADR-0032 §1)", "[runtime][effects]") {
@@ -299,8 +299,8 @@ TEST_CASE("recorded calls settle once and are never deleted; run settings are fi
   CHECK(test.rows("SELECT count(*) FROM capability_calls") == std::vector<std::string>{"3"});
 
   // A finished call can't be finished again, and only a finished call of the same activity can be reused.
-  auto calls = test.host->effects().calls(run.id_).value();
-  CHECK_FALSE(test.host->effects().finish(calls[0].id_, "{}", rt::utc_now()).has_value());
+  auto calls = test.host_->effects().calls(run.id_).value();
+  CHECK_FALSE(test.host_->effects().finish(calls[0].id_, "{}", rt::utc_now()).has_value());
   auto again = st::capability_call_start{.run_id_             = run.id_,
                                          .activity_id_        = calls[0].activity_id_,
                                          .attempt_id_         = calls[0].attempt_id_,
@@ -312,14 +312,14 @@ TEST_CASE("recorded calls settle once and are never deleted; run settings are fi
                                          .input_json_         = R"({"key":"a"})",
                                          .input_digest_       = calls[0].input_digest_,
                                          .started_at_         = rt::utc_now()};
-  CHECK_FALSE(test.host->effects().memoize(again, calls[1].id_).has_value());
-  auto memoized = test.host->effects().memoize(again, calls[0].id_);
+  CHECK_FALSE(test.host_->effects().memoize(again, calls[1].id_).has_value());
+  auto memoized = test.host_->effects().memoize(again, calls[0].id_);
   REQUIRE(memoized.has_value());
   CHECK(memoized->state_ == st::call_state::memoized);
   CHECK(memoized->reuses_ == std::optional{calls[0].id_});
   CHECK_FALSE(memoized->input_json_.has_value());
   // The attempt already recorded that position.
-  auto duplicate = test.host->effects().memoize(again, calls[0].id_);
+  auto duplicate = test.host_->effects().memoize(again, calls[0].id_);
   REQUIRE_FALSE(duplicate.has_value());
   CHECK(duplicate.error().code() == st::error_code::conflict);
 }
@@ -327,15 +327,15 @@ TEST_CASE("recorded calls settle once and are never deleted; run settings are fi
 TEST_CASE("effect settings come from the start, and a request key covers them (ADR-0032 §3–4)", "[runtime][effects]") {
   harness test;
   auto    start = [&](rt::run_effects effects) {
-    return rt::start_script_run(*test.host, rt::script_start{.source_      = "workflow.complete('{}')",
-                                                             .name_        = "keyed",
-                                                             .principal_   = "local",
-                                                             .request_key_ = "same",
-                                                             .effects_     = effects});
+    return rt::start_script_run(*test.host_, rt::script_start{.source_      = "workflow.complete('{}')",
+                                                              .name_        = "keyed",
+                                                              .principal_   = "local",
+                                                              .request_key_ = "same",
+                                                              .effects_     = effects});
   };
   auto first = start({.capture_ = st::effect_capture::metadata, .retention_ = std::chrono::hours{24}});
   REQUIRE(first.has_value());
-  auto settings = test.host->effects().settings(first->id_).value();
+  auto settings = test.host_->effects().settings(first->id_).value();
   CHECK(settings.capture_ == st::effect_capture::metadata);
   CHECK(settings.retention_ == std::optional{std::chrono::milliseconds{std::chrono::hours{24}}});
   CHECK(start({.capture_ = st::effect_capture::metadata, .retention_ = std::chrono::hours{24}})->id_ == first->id_);
@@ -355,33 +355,33 @@ TEST_CASE("a child run holds its parent's effect settings (ADR-0032)", "[runtime
   harness    test;
   auto const parents_settings = rt::run_effects{.capture_ = st::effect_capture::metadata, .unclear_ = st::unclear_call::fail};
   auto       parent           = rt::start_script_run(
-      *test.host,
+      *test.host_,
       rt::script_start{.source_ = "workflow.complete('{}')", .name_ = "p", .principal_ = "local", .effects_ = parents_settings});
   REQUIRE(parent.has_value());
   auto const child = [&](std::optional<st::effect_settings> effects, std::string key) {
-    auto const id = test.host->new_identifier();
-    return test.host->workflows().create_run(st::new_workflow_run{.id_                    = id,
-                                                                  .definition_id_         = parent->definition_id_,
-                                                                  .parent_run_id_         = parent->id_,
-                                                                  .root_run_id_           = std::nullopt,
-                                                                  .continued_from_run_id_ = std::nullopt,
-                                                                  .history_generation_    = 0,
-                                                                  .parent_command_key_    = std::move(key),
-                                                                  .input_json_            = "{}",
-                                                                  .policy_snapshot_json_  = "{}",
-                                                                  .budget_snapshot_json_  = "{}",
-                                                                  .auto_resume_           = true,
-                                                                  .event_id_              = test.host->new_identifier(),
-                                                                  .correlation_id_        = id,
-                                                                  .started_payload_json_  = "{}",
-                                                                  .created_at_            = rt::utc_now(),
-                                                                  .grants_                = std::nullopt,
-                                                                  .effects_               = std::move(effects)});
+    auto const id = test.host_->new_identifier();
+    return test.host_->workflows().create_run(st::new_workflow_run{.id_                    = id,
+                                                                   .definition_id_         = parent->definition_id_,
+                                                                   .parent_run_id_         = parent->id_,
+                                                                   .root_run_id_           = std::nullopt,
+                                                                   .continued_from_run_id_ = std::nullopt,
+                                                                   .history_generation_    = 0,
+                                                                   .parent_command_key_    = std::move(key),
+                                                                   .input_json_            = "{}",
+                                                                   .policy_snapshot_json_  = "{}",
+                                                                   .budget_snapshot_json_  = "{}",
+                                                                   .auto_resume_           = true,
+                                                                   .event_id_              = test.host_->new_identifier(),
+                                                                   .correlation_id_        = id,
+                                                                   .started_payload_json_  = "{}",
+                                                                   .created_at_            = rt::utc_now(),
+                                                                   .grants_                = std::nullopt,
+                                                                   .effects_               = std::move(effects)});
   };
   auto const expected  = st::effect_settings{.capture_ = st::effect_capture::metadata, .unclear_ = st::unclear_call::fail};
   auto       inherited = child(std::nullopt, "inherited");
   REQUIRE(inherited.has_value());
-  CHECK(test.host->effects().settings(inherited->id_).value() == expected);
+  CHECK(test.host_->effects().settings(inherited->id_).value() == expected);
   CHECK(child(expected, "same").has_value());
   auto other = child(st::effect_settings{}, "other");
   REQUIRE_FALSE(other.has_value());

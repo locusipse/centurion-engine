@@ -40,22 +40,22 @@ auto scalar(st::database& connection, std::string const& statement) -> std::stri
 
 /// A database, a definition, and a root run moved to `running`, owned by one principal.
 struct fixture {
-  st::testing::memory_database workspace{"children"};
-  st::database                 connection = [this] {
-    auto opened = st::database::open(st::options{.path_ = workspace.database_path()});
+  st::testing::memory_database workspace_{"children"};
+  st::database                 connection_ = [this] {
+    auto opened = st::database::open(st::options{.path_ = workspace_.database_path()});
     REQUIRE(opened.has_value());
     REQUIRE(st::migrate(*opened).has_value());
     return std::move(*opened);
   }();
-  st::workflow_repository workflows{connection};
-  std::uint64_t           next_id{0x100};
-  std::string             definition_id = uuid(1);
-  std::string             root_id       = uuid(2);
+  st::workflow_repository workflows_{connection_};
+  std::uint64_t           next_id_{0x100};
+  std::string             definition_id_ = uuid(1);
+  std::string             root_id_       = uuid(2);
 
   fixture() {
-    REQUIRE(workflows
+    REQUIRE(workflows_
                 .insert_definition(st::workflow_definition{
-                    .id_                    = definition_id,
+                    .id_                    = definition_id_,
                     .name_                  = "children-tests",
                     .version_               = 1,
                     .source_                = "return 1\n",
@@ -69,22 +69,22 @@ struct fixture {
                     .created_at_            = child_time(),
                 })
                 .has_value());
-    create(root_id, std::nullopt, std::nullopt);
-    sql(connection, std::format("insert into run_owners (run_id, principal, lineage_kind, created_at) "
-                                "values ('{}', 'ada', 'bundle', 1)",
-                                root_id));
-    move(root_id, st::run_status::runnable);
-    move(root_id, st::run_status::running);
+    create(root_id_, std::nullopt, std::nullopt);
+    sql(connection_, std::format("insert into run_owners (run_id, principal, lineage_kind, created_at) "
+                                 "values ('{}', 'ada', 'bundle', 1)",
+                                 root_id_));
+    move(root_id_, st::run_status::runnable);
+    move(root_id_, st::run_status::running);
   }
 
   auto id() -> std::string {
-    return uuid(next_id++);
+    return uuid(next_id_++);
   }
 
   auto create(std::string const& run_id, std::optional<std::string> parent, std::optional<std::string> key) -> void {
-    auto created = workflows.create_run(st::new_workflow_run{
+    auto created = workflows_.create_run(st::new_workflow_run{
         .id_                    = run_id,
-        .definition_id_         = definition_id,
+        .definition_id_         = definition_id_,
         .parent_run_id_         = std::move(parent),
         .root_run_id_           = std::nullopt,
         .continued_from_run_id_ = std::nullopt,
@@ -104,7 +104,7 @@ struct fixture {
   }
 
   auto read(std::string const& run_id) -> st::workflow_run {
-    auto found = workflows.run(run_id);
+    auto found = workflows_.run(run_id);
     REQUIRE(found.has_value());
     REQUIRE(found->has_value());
     return **found;
@@ -112,7 +112,7 @@ struct fixture {
 
   auto move(std::string const& run_id, st::run_status target) -> st::workflow_run {
     auto current = read(run_id);
-    auto moved   = workflows.transition_run(st::run_transition{
+    auto moved   = workflows_.transition_run(st::run_transition{
         .run_id_             = run_id,
         .expected_status_    = current.status_,
         .expected_sequence_  = current.last_event_sequence_,
@@ -146,7 +146,7 @@ struct fixture {
       items.push_back(st::child_item_request{
           .item_key_      = std::format("{}-{:02}", prefix, index + 1),
           .workflow_ref_  = "media.gallery_ingestion",
-          .definition_id_ = definition_id,
+          .definition_id_ = definition_id_,
           .input_json_    = std::format(R"({{"gallery":{}}})", index + 1),
           .refusal_json_  = std::nullopt,
       });
@@ -156,36 +156,36 @@ struct fixture {
 
   auto request(std::vector<st::child_item_request> items, st::child_failure_mode mode, std::uint32_t concurrency,
                std::string const& key = "ingest") -> std::expected<st::workflow_run, st::error> {
-    auto parent = read(root_id);
-    return workflows.request_children(st::request_children_request{
-        .run_id_            = root_id,
+    auto parent = read(root_id_);
+    return workflows_.request_children(st::request_children_request{
+        .run_id_            = root_id_,
         .expected_sequence_ = parent.last_event_sequence_,
         .command_key_       = key,
         .on_failure_        = mode,
         .concurrency_       = concurrency,
         .items_             = std::move(items),
         .event_id_          = id(),
-        .correlation_id_    = root_id,
+        .correlation_id_    = root_id_,
         .created_at_        = child_time(3),
     });
   }
 
   auto start(std::string const& key = "ingest") -> std::optional<st::child_item> {
-    auto started = workflows.start_next_child(root_id, key, id(), id(), child_time(4));
+    auto started = workflows_.start_next_child(root_id_, key, id(), id(), child_time(4));
     INFO((started.has_value() ? std::string_view{} : started.error().message()));
     REQUIRE(started.has_value());
     return *started;
   }
 
   auto resolve(std::string const& key = "ingest") -> std::optional<st::child_group_resolution> {
-    auto resolved = workflows.resolve_child_group(root_id, key, id(), child_time(5));
+    auto resolved = workflows_.resolve_child_group(root_id_, key, id(), child_time(5));
     INFO((resolved.has_value() ? std::string_view{} : resolved.error().message()));
     REQUIRE(resolved.has_value());
     return *resolved;
   }
 
   auto last_event() -> st::workflow_event {
-    auto history = workflows.events(root_id);
+    auto history = workflows_.events(root_id_);
     REQUIRE(history.has_value());
     REQUIRE_FALSE(history->empty());
     return history->back();
@@ -206,7 +206,7 @@ TEST_CASE("a running run waits on a child group, recorded with its items and one
   REQUIRE(waiting.has_value());
   CHECK(waiting->status_ == st::run_status::waiting_children);
 
-  auto group = at.workflows.child_group(at.root_id, "ingest");
+  auto group = at.workflows_.child_group(at.root_id_, "ingest");
   REQUIRE(group.has_value());
   REQUIRE(group->has_value());
   CHECK((**group).open_);
@@ -214,7 +214,7 @@ TEST_CASE("a running run waits on a child group, recorded with its items and one
   CHECK((**group).concurrency_ == 2U);
   CHECK((**group).group_digest_ == digest);
 
-  auto stored = at.workflows.child_items(at.root_id, "ingest");
+  auto stored = at.workflows_.child_items(at.root_id_, "ingest");
   REQUIRE(stored.has_value());
   REQUIRE(stored->size() == 3U);
   CHECK((*stored)[0].status_ == st::child_item_status::waiting);
@@ -229,15 +229,15 @@ TEST_CASE("a running run waits on a child group, recorded with its items and one
   CHECK(event.payload_json_.contains(digest));
 
   // The fence: an evaluation that read an older sequence records nothing.
-  auto again = at.workflows.request_children(st::request_children_request{
-      .run_id_            = at.root_id,
+  auto again = at.workflows_.request_children(st::request_children_request{
+      .run_id_            = at.root_id_,
       .expected_sequence_ = 1,
       .command_key_       = "other",
       .on_failure_        = st::child_failure_mode::collect_all,
       .concurrency_       = 1,
       .items_             = at.items(1),
       .event_id_          = at.id(),
-      .correlation_id_    = at.root_id,
+      .correlation_id_    = at.root_id_,
       .created_at_        = st::timestamp{},
   });
   REQUIRE_FALSE(again.has_value());
@@ -258,12 +258,12 @@ TEST_CASE("children start in order within the group's concurrency, as owned runs
   CHECK_FALSE(at.start().has_value()); // two live: the concurrency is full
 
   auto child = at.read(*first->child_run_id_);
-  CHECK(child.parent_run_id_ == std::optional{at.root_id});
-  CHECK(child.root_run_id_ == at.root_id);
+  CHECK(child.parent_run_id_ == std::optional{at.root_id_});
+  CHECK(child.root_run_id_ == at.root_id_);
   CHECK(child.parent_command_key_ == std::optional<std::string>{"ingest"});
   CHECK(child.input_json_ == R"({"gallery":1})");
   CHECK(child.status_ == st::run_status::pending);
-  CHECK(scalar(at.connection, std::format("select principal from run_owners where run_id = '{}'", child.id_)) == "ada");
+  CHECK(scalar(at.connection_, std::format("select principal from run_owners where run_id = '{}'", child.id_)) == "ada");
 
   at.finish(*first->child_run_id_, st::run_status::completed);
   auto third = at.start();
@@ -280,7 +280,7 @@ TEST_CASE("a child's terminal transition settles its item, and the group resolve
   REQUIRE((first && second));
 
   at.finish(*second->child_run_id_, st::run_status::failed);
-  auto items = at.workflows.child_items(at.root_id, "ingest");
+  auto items = at.workflows_.child_items(at.root_id_, "ingest");
   REQUIRE(items.has_value());
   CHECK((*items)[1].status_ == st::child_item_status::settled);
   CHECK((*items)[1].terminal_status_ == std::optional<std::string>{"failed"});
@@ -317,17 +317,17 @@ TEST_CASE("a fail_fast group resolves at its first failure, skips what hasn't st
   CHECK(resolved->group_.triggered_by_ == std::optional<std::string>{"g-01"});
   CHECK(resolved->group_.settled_through_ == std::optional<std::uint64_t>{1});
   CHECK(resolved->unsettled_children_ == std::vector<std::string>{*second->child_run_id_});
-  auto items = at.workflows.child_items(at.root_id, "ingest");
+  auto items = at.workflows_.child_items(at.root_id_, "ingest");
   REQUIRE(items.has_value());
   CHECK((*items)[2].status_ == st::child_item_status::skipped);
   CHECK((*items)[3].status_ == st::child_item_status::skipped);
 
   // The cancellation the resolution asks for settles g-02 after the outcome: its ordinal is past settled_through.
   at.move(*second->child_run_id_, st::run_status::runnable);
-  sql(at.connection, std::format("update workflow_runs set status = 'cancelled', control_intent = 'cancel', "
-                                 "control_origin_run_id = '{0}', control_requested_at = 9 where id = '{1}'",
-                                 at.root_id, *second->child_run_id_));
-  items = at.workflows.child_items(at.root_id, "ingest");
+  sql(at.connection_, std::format("update workflow_runs set status = 'cancelled', control_intent = 'cancel', "
+                                  "control_origin_run_id = '{0}', control_requested_at = 9 where id = '{1}'",
+                                  at.root_id_, *second->child_run_id_));
+  items = at.workflows_.child_items(at.root_id_, "ingest");
   REQUIRE(items.has_value());
   CHECK((*items)[1].terminal_status_ == std::optional<std::string>{"cancelled"});
   CHECK((*items)[1].settle_ordinal_ == std::optional<std::uint64_t>{2});
@@ -336,7 +336,7 @@ TEST_CASE("a fail_fast group resolves at its first failure, skips what hasn't st
 TEST_CASE("a new root's bounded budget carries the default child ceiling of 64 (ADR-0015)", "[store][children]") {
   fixture    at;
   auto const budget = [&](std::string_view column) {
-    return scalar(at.connection, std::format("select {} from run_resource_budgets where run_id = '{}'", column, at.root_id));
+    return scalar(at.connection_, std::format("select {} from run_resource_budgets where run_id = '{}'", column, at.root_id_));
   };
   CHECK(budget("legacy_unbounded") == "0");
   CHECK(budget("child_ceiling") == "64");
@@ -347,8 +347,8 @@ TEST_CASE("past the root's child ceiling, or 8 levels deep, an item is refused i
           "[store][children]") {
   SECTION("child ceiling") {
     fixture at;
-    sql(at.connection,
-        std::format("update run_resource_budgets set legacy_unbounded = 0, child_ceiling = 1 where run_id = '{}'", at.root_id));
+    sql(at.connection_,
+        std::format("update run_resource_budgets set legacy_unbounded = 0, child_ceiling = 1 where run_id = '{}'", at.root_id_));
     REQUIRE(at.request(at.items(2), st::child_failure_mode::collect_all, 2).has_value());
     auto first  = at.start();
     auto second = at.start();
@@ -362,7 +362,7 @@ TEST_CASE("past the root's child ceiling, or 8 levels deep, an item is refused i
   SECTION("depth") {
     fixture at;
     // Eight runs below the root already: a child of the deepest would sit nine levels down.
-    auto parent = at.root_id;
+    auto parent = at.root_id_;
     for (int level = 1; level <= 8; ++level) {
       auto below = at.id();
       at.create(below, parent, std::format("level-{}", level));
@@ -371,7 +371,7 @@ TEST_CASE("past the root's child ceiling, or 8 levels deep, an item is refused i
     at.move(parent, st::run_status::runnable);
     at.move(parent, st::run_status::running);
     auto deepest = at.read(parent);
-    auto waiting = at.workflows.request_children(st::request_children_request{
+    auto waiting = at.workflows_.request_children(st::request_children_request{
         .run_id_            = parent,
         .expected_sequence_ = deepest.last_event_sequence_,
         .command_key_       = "deeper",
@@ -379,11 +379,11 @@ TEST_CASE("past the root's child ceiling, or 8 levels deep, an item is refused i
         .concurrency_       = 1,
         .items_             = at.items(1),
         .event_id_          = at.id(),
-        .correlation_id_    = at.root_id,
+        .correlation_id_    = at.root_id_,
         .created_at_        = child_time(3),
     });
     REQUIRE(waiting.has_value());
-    auto refused = at.workflows.start_next_child(parent, "deeper", at.id(), at.id(), child_time(4));
+    auto refused = at.workflows_.start_next_child(parent, "deeper", at.id(), at.id(), child_time(4));
     REQUIRE(refused.has_value());
     REQUIRE(refused->has_value());
     CHECK((**refused).terminal_status_ == std::optional<std::string>{"refused"});
@@ -395,10 +395,10 @@ TEST_CASE("a parent that ends skips its group's items that haven't started (ADR-
   fixture at;
   REQUIRE(at.request(at.items(3), st::child_failure_mode::collect_all, 1).has_value());
   REQUIRE(at.start().has_value());
-  sql(at.connection, std::format("update workflow_runs set status = 'cancelled', control_intent = 'cancel', "
-                                 "control_origin_run_id = id, control_requested_at = 9 where id = '{}'",
-                                 at.root_id));
-  auto items = at.workflows.child_items(at.root_id, "ingest");
+  sql(at.connection_, std::format("update workflow_runs set status = 'cancelled', control_intent = 'cancel', "
+                                  "control_origin_run_id = id, control_requested_at = 9 where id = '{}'",
+                                  at.root_id_));
+  auto items = at.workflows_.child_items(at.root_id_, "ingest");
   REQUIRE(items.has_value());
   CHECK((*items)[0].status_ == st::child_item_status::started);
   CHECK((*items)[1].status_ == st::child_item_status::skipped);

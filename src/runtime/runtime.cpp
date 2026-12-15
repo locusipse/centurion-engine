@@ -126,62 +126,62 @@ struct run_reading {
 struct runtime::state {
   // Lua activities (ADR-0031): an attempt starts on `lua_home`, where its capability calls run, and its Lua runs on
   // `lua_threads`, which it blocks. Declared first, so they are destroyed after everything that posts to them.
-  std::unique_ptr<async::thread_executor>   lua_home;
-  std::unique_ptr<async::blocking_executor> lua_threads;
+  std::unique_ptr<async::thread_executor>   lua_home_;
+  std::unique_ptr<async::blocking_executor> lua_threads_;
   // Values of finished capability calls whose record isn't the value, for retries in this process (ADR-0032 §4).
-  capability::value_memory                       values;
-  runtime_options                                options;
-  crypto::uuid_v7_source                         uuids;
-  std::function<std::string()>                   identifiers;
-  std::function<store::timestamp()>              clock_override;
-  std::function<store::timestamp()>              clock;
-  store::database                                database;
-  notify::run_notifier                           notifier;
-  std::unique_ptr<store::workflow_repository>    workflows;
-  std::unique_ptr<store::activity_repository>    activities;
-  std::unique_ptr<store::run_control_repository> controls;
-  std::unique_ptr<store::interaction_repository> interactions;
-  std::unique_ptr<store::bundle_repository>      bundles;
-  std::unique_ptr<store::effect_repository>      effects;
-  workflow::evaluator_registry                   evaluators;
-  capability::registry                           capabilities;
-  activity::activity_registry                    activity_registry;
-  std::unique_ptr<workflow::workflow_worker>     workflow_worker;
-  std::unique_ptr<activity::activity_worker>     activity_worker;
-  std::string                                    default_engine_version;
-  std::vector<std::string>                       resolvable_contracts;
-  std::vector<std::string>                       contract_names; // the extension contracts served, sorted
-  std::unique_ptr<async::thread_executor>        executor;
-  std::unique_ptr<scheduler::scheduler>          scheduler;
-  std::unique_ptr<async::task_scope>             scope;
-  std::mutex                                     outcome_mutex;
-  std::optional<std::string>                     scheduler_failure;
+  capability::value_memory                       values_;
+  runtime_options                                options_;
+  crypto::uuid_v7_source                         uuids_;
+  std::function<std::string()>                   identifiers_;
+  std::function<store::timestamp()>              clock_override_;
+  std::function<store::timestamp()>              clock_;
+  store::database                                database_;
+  notify::run_notifier                           notifier_;
+  std::unique_ptr<store::workflow_repository>    workflows_;
+  std::unique_ptr<store::activity_repository>    activities_;
+  std::unique_ptr<store::run_control_repository> controls_;
+  std::unique_ptr<store::interaction_repository> interactions_;
+  std::unique_ptr<store::bundle_repository>      bundles_;
+  std::unique_ptr<store::effect_repository>      effects_;
+  workflow::evaluator_registry                   evaluators_;
+  capability::registry                           capabilities_;
+  activity::activity_registry                    activity_registry_;
+  std::unique_ptr<workflow::workflow_worker>     workflow_worker_;
+  std::unique_ptr<activity::activity_worker>     activity_worker_;
+  std::string                                    default_engine_version_;
+  std::vector<std::string>                       resolvable_contracts_;
+  std::vector<std::string>                       contract_names_; // the extension contracts served, sorted
+  std::unique_ptr<async::thread_executor>        executor_;
+  std::unique_ptr<scheduler::scheduler>          scheduler_;
+  std::unique_ptr<async::task_scope>             scope_;
+  std::mutex                                     outcome_mutex_;
+  std::optional<std::string>                     scheduler_failure_;
   // Work posted to run on the scheduler's thread between passes (`post`), while the loop accepts it.
-  std::mutex                        jobs_mutex;
-  std::deque<std::function<void()>> jobs;
-  bool                              jobs_accepted{};
+  std::mutex                        jobs_mutex_;
+  std::deque<std::function<void()>> jobs_;
+  bool                              jobs_accepted_{};
   // The idle check's state (ADR-0026), under `jobs_mutex`: a post makes it busy at once.
-  idle_state idleness;
+  idle_state idleness_;
   // What `run_until_settled` watches: the latest pass, and whether the loop has ended.
-  std::mutex                            watch_mutex;
-  std::condition_variable               watch_cv;
-  std::optional<scheduler::pass_report> latest_pass;
-  bool                                  loop_ended{};
+  std::mutex                            watch_mutex_;
+  std::condition_variable               watch_cv_;
+  std::optional<scheduler::pass_report> latest_pass_;
+  bool                                  loop_ended_{};
   // The runs waits are watching, with their waiter counts, and each one's reading from the latest pass.
   // The pass callback takes the readings on the scheduler's thread, never the waiter's (ADR-0013).
-  std::map<std::string, std::size_t, std::less<>> watched;
-  std::map<std::string, run_reading, std::less<>> readings;
+  std::map<std::string, std::size_t, std::less<>> watched_;
+  std::map<std::string, run_reading, std::less<>> readings_;
   // The `immediate` policy's executor and scheduler, kept between drains; declared in this order so
   // the scheduler, whose children run on the executor, is destroyed first.
-  std::unique_ptr<async::manual_executor> manual;
-  std::unique_ptr<scheduler::scheduler>   immediate;
-  std::optional<store::timestamp>         manual_epoch;
+  std::unique_ptr<async::manual_executor> manual_;
+  std::unique_ptr<scheduler::scheduler>   immediate_;
+  std::optional<store::timestamp>         manual_epoch_;
 
   explicit state(runtime_options configured, store::database opened)
-      : options(std::move(configured)), database(std::move(opened)) {
-    identifiers = [this] { return uuids(); };
+      : options_(std::move(configured)), database_(std::move(opened)) {
+    identifiers_ = [this] { return uuids_(); };
     // Everything that reads time reads it through here, so `drain` can lend the caller's clock.
-    clock = [this] { return clock_override ? clock_override() : utc_now(); };
+    clock_ = [this] { return clock_override_ ? clock_override_() : utc_now(); };
   }
 };
 /// @endcond
@@ -213,7 +213,7 @@ struct internals {
   // A run's frozen definition, as a capability sees it (ADR-0036).
   static auto definition_of(runtime::state& s, std::string const& definition_id)
       -> std::expected<capability::caller_definition, error> {
-    auto definition = s.workflows->definition(definition_id);
+    auto definition = s.workflows_->definition(definition_id);
     if (!definition || !*definition) {
       return std::unexpected(error(error_code::store, "the run's definition can't be read"));
     }
@@ -228,13 +228,13 @@ struct internals {
   // is used.
   static auto calls_for(runtime::state& s, store::activity_claim const& claim, std::stop_token cancellation,
                         async::executor* store_executor) -> std::expected<capability::attempt_calls, error> {
-    auto grants = s.workflows->grants(claim.activity_.run_id_);
+    auto grants = s.workflows_->grants(claim.activity_.run_id_);
     if (!grants) {
       return std::unexpected(
           error(error_code::store, std::format("the run's grants can't be read: {}", grants.error().message())));
     }
     // Who calls: the run's root and its frozen definition (ADR-0036), read from what the run already holds.
-    auto run = s.workflows->run(claim.activity_.run_id_);
+    auto run = s.workflows_->run(claim.activity_.run_id_);
     if (!run || !*run) {
       return std::unexpected(error(error_code::store, "the run's projection can't be read"));
     }
@@ -247,19 +247,19 @@ struct internals {
     // so follow the starter's lineage until a run that nobody started.
     auto source = **run;
     for (;;) {
-      auto root = s.workflows->run(source.root_run_id_);
+      auto root = s.workflows_->run(source.root_run_id_);
       if (!root || !*root) {
         return std::unexpected(error(error_code::store, "the run's root can't be read"));
       }
       source       = std::move(**root);
-      auto starter = s.workflows->started_by(source.id_);
+      auto starter = s.workflows_->started_by(source.id_);
       if (!starter) {
         return std::unexpected(error(error_code::store, "the run's starter can't be read"));
       }
       if (!*starter) {
         break;
       }
-      auto starting = s.workflows->run(**starter);
+      auto starting = s.workflows_->run(**starter);
       if (!starting || !*starting) {
         return std::unexpected(error(error_code::store, "the run's starter can't be read"));
       }
@@ -270,7 +270,7 @@ struct internals {
       return std::unexpected(std::move(granted_by.error()));
     }
     return capability::attempt_calls(
-        s.capabilities, *s.effects,
+        s.capabilities_, *s.effects_,
         capability::attempt_scope{.run_id_         = claim.activity_.run_id_,
                                   .root_run_id_    = (*run)->root_run_id_,
                                   .caller_         = std::move(*caller),
@@ -283,15 +283,15 @@ struct internals {
                                   .deadline_       = std::nullopt,
                                   .store_executor_ = store_executor},
         [] { return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()); },
-        std::addressof(s.values));
+        std::addressof(s.values_));
   }
 
   static auto store_executor(runtime::state& s) -> async::executor* {
     // The scheduler's thread while it runs, else the drain's executor, which the draining thread runs.
-    if (s.executor) {
-      return s.executor.get();
+    if (s.executor_) {
+      return s.executor_.get();
     }
-    return s.manual.get();
+    return s.manual_.get();
   }
 
   // Runs a capability call on @p target and blocks the calling thread until it is done: a Lua activity's thread blocks
@@ -367,7 +367,7 @@ struct internals {
       }
       auto offered =
           store::lua_activity_code{.surface_ = _source.surface_, .source_ = _source.source_, .modules_ = _source.modules_};
-      for (auto const& module : s.options.lua_modules_) {
+      for (auto const& module : s.options_.lua_modules_) {
         if (!std::ranges::contains(offered.modules_, module.name_, &store::definition_module::name_)) {
           offered.modules_.push_back(store::definition_module{
               .name_ = module.name_, .source_sha256_ = crypto::sha256_hex(module.source_), .source_ = module.source_});
@@ -375,7 +375,7 @@ struct internals {
       }
       std::ranges::sort(offered.modules_, {}, &store::definition_module::name_);
       auto const& activity_id = context.claim_.activity_.id_;
-      auto        pinned = co_await on_store(store, [&] { return s.effects->pin_lua_code(activity_id, offered, s.clock()); });
+      auto        pinned = co_await on_store(store, [&] { return s.effects_->pin_lua_code(activity_id, offered, s.clock_()); });
       if (!pinned) {
         co_return failed("effect_log_unavailable",
                          std::format("the activity's code can't be pinned: {}", pinned.error().message()), true);
@@ -385,7 +385,7 @@ struct internals {
         co_return failed("effect_log_unavailable", "the run's effect settings can't be read", true);
       }
 
-      auto& home   = *s.lua_home;
+      auto& home   = *s.lua_home_;
       auto  bridge = lua::activity_bridge{
           .call_ = [&](std::string const& name, json::value input,
                        capability::call_options const& options) { return block_on(home, calls->call(name, input, options)); },
@@ -397,7 +397,7 @@ struct internals {
           .instructions_ = _source.instructions_ != 0U ? _source.instructions_ : lua::activity_limits{}.instructions_,
       };
       // The Lua runs on its own thread and blocks there on each call; the calls run here, on the home executor.
-      co_await async::resume_on(*s.lua_threads);
+      co_await async::resume_on(*s.lua_threads_);
       auto outcome = lua::run_activity(*pinned, context.claim_.activity_.input_json_, bridge, limits, context.cancellation_);
       co_await async::reschedule();
 
@@ -450,43 +450,43 @@ struct internals {
       return;
     }
     // A thread for every attempt that may run at once, so a Lua attempt never waits for, or is refused, a thread.
-    s.lua_home    = std::make_unique<async::thread_executor>();
-    s.lua_threads = std::make_unique<async::blocking_executor>(
+    s.lua_home_    = std::make_unique<async::thread_executor>();
+    s.lua_threads_ = std::make_unique<async::blocking_executor>(
         async::blocking_executor_config{.worker_count_ = slots, .queue_capacity_ = slots});
     auto* const state = std::addressof(s);
     extensions.bind_lua_activities(
         [state](std::string const&, extension::lua_activity_source const& source) -> extension::activity_factory {
           return [state, source] { return std::make_unique<lua_handler>(*state, source); };
         },
-        *s.lua_home);
+        *s.lua_home_);
   }
 
   static auto scheduler_parts(runtime::state& s) -> scheduler::parts {
     return scheduler::parts{
-        .workflows_       = s.workflows.get(),
-        .activities_      = s.activities.get(),
-        .controls_        = s.controls.get(),
-        .interactions_    = s.interactions.get(),
-        .workflow_worker_ = s.workflow_worker.get(),
-        .activity_worker_ = s.activity_worker.get(),
-        .clock_           = s.clock,
-        .identifiers_     = s.identifiers,
-        .notifier_        = &s.notifier,
+        .workflows_       = s.workflows_.get(),
+        .activities_      = s.activities_.get(),
+        .controls_        = s.controls_.get(),
+        .interactions_    = s.interactions_.get(),
+        .workflow_worker_ = s.workflow_worker_.get(),
+        .activity_worker_ = s.activity_worker_.get(),
+        .clock_           = s.clock_,
+        .identifiers_     = s.identifiers_,
+        .notifier_        = &s.notifier_,
         .after_recovery_ =
-            [&s](store::activity_recovery recovered) { settle_recovered_activities(*s.activities, s.identifiers, recovered); },
+            [&s](store::activity_recovery recovered) { settle_recovered_activities(*s.activities_, s.identifiers_, recovered); },
     };
   }
 
   static auto run_scheduler(runtime::state& s) -> async::task<void> {
-    auto result = co_await s.scheduler->run(s.options.scheduling_, [&s](scheduler::pass_report const& report) {
+    auto result = co_await s.scheduler_->run(s.options_.scheduling_, [&s](scheduler::pass_report const& report) {
       // Between passes, on the scheduler's thread: the only thread that uses the connection while it runs.
       // Posted work runs first, so the readings below see what it did.
       auto const ran = run_jobs(s);
       record_idleness(s, report, ran);
       auto ids = std::vector<std::string>{};
       {
-        std::scoped_lock lock(s.watch_mutex);
-        for (auto const& [id, waiters] : s.watched) {
+        std::scoped_lock lock(s.watch_mutex_);
+        for (auto const& [id, waiters] : s.watched_) {
           ids.push_back(id);
         }
       }
@@ -494,7 +494,7 @@ struct internals {
       for (auto const& id : ids) {
         auto reading =
             run_reading{.ordinal_ = report.ordinal_, .run_ = std::optional<store::workflow_run>{}, .blocked_reason_ = {}};
-        if (auto run = s.workflows->run(id); !run) {
+        if (auto run = s.workflows_->run(id); !run) {
           reading.run_ = std::unexpected(std::string(run.error().message()));
         } else {
           auto const& found = *run;
@@ -506,35 +506,35 @@ struct internals {
         taken.insert_or_assign(id, std::move(reading));
       }
       {
-        std::scoped_lock lock(s.watch_mutex);
-        s.latest_pass = report;
+        std::scoped_lock lock(s.watch_mutex_);
+        s.latest_pass_ = report;
         for (auto& [id, reading] : taken) {
-          if (s.watched.contains(id)) {
-            s.readings.insert_or_assign(id, std::move(reading));
+          if (s.watched_.contains(id)) {
+            s.readings_.insert_or_assign(id, std::move(reading));
           }
         }
       }
-      s.watch_cv.notify_all();
+      s.watch_cv_.notify_all();
     });
     if (!result) {
       // Said now, when it happens: `stop()` and a wait return it too, but only when a caller gets there.
       runtime_log.error("scheduler stopped on an error: no run moves until it is started again",
                         {{"error", result.error().message()}});
-      std::scoped_lock lock(s.outcome_mutex);
-      s.scheduler_failure = std::format("scheduler: {}", result.error().message());
+      std::scoped_lock lock(s.outcome_mutex_);
+      s.scheduler_failure_ = std::format("scheduler: {}", result.error().message());
     }
     // Work posted before the loop stopped accepting it still runs, here, once: the loop has ended, so the connection
     // is free. From now on `post` runs work on its caller's thread.
     {
-      std::scoped_lock lock(s.jobs_mutex);
-      s.jobs_accepted = false;
+      std::scoped_lock lock(s.jobs_mutex_);
+      s.jobs_accepted_ = false;
     }
     run_jobs(s);
     {
-      std::scoped_lock lock(s.watch_mutex);
-      s.loop_ended = true;
+      std::scoped_lock lock(s.watch_mutex_);
+      s.loop_ended_ = true;
     }
-    s.watch_cv.notify_all();
+    s.watch_cv_.notify_all();
   }
 
   // The idle check (ADR-0026), on the scheduler's thread after a pass and the posted work it ran. A pass that moved
@@ -545,7 +545,7 @@ struct internals {
                         report.interactions_expired_ == 0U;
     auto       reason = quiet ? busy_reason::none : busy_reason::active_work;
     if (reason == busy_reason::none) {
-      auto const armed = s.activities->armed_timers();
+      auto const armed = s.activities_->armed_timers();
       if (!armed) {
         runtime_log.warn("armed timers not counted for the idle check", {{"error", armed.error().message()}});
       }
@@ -553,15 +553,15 @@ struct internals {
         reason = busy_reason::armed_timer;
       }
     }
-    std::scoped_lock lock(s.jobs_mutex);
+    std::scoped_lock lock(s.jobs_mutex_);
     // Work posted since `run_jobs` took the queue is not in this pass's report.
-    if (!s.jobs.empty()) {
+    if (!s.jobs_.empty()) {
       reason = busy_reason::active_work;
     }
     if (reason != busy_reason::none) {
-      s.idleness = idle_state{.reason_ = reason, .since_ = std::nullopt};
-    } else if (!s.idleness.since_) {
-      s.idleness = idle_state{.reason_ = busy_reason::none, .since_ = std::chrono::steady_clock::now()};
+      s.idleness_ = idle_state{.reason_ = reason, .since_ = std::nullopt};
+    } else if (!s.idleness_.since_) {
+      s.idleness_ = idle_state{.reason_ = busy_reason::none, .since_ = std::chrono::steady_clock::now()};
     }
   }
 
@@ -569,8 +569,8 @@ struct internals {
   static auto run_jobs(runtime::state& s) -> std::size_t {
     auto taken = std::deque<std::function<void()>>{};
     {
-      std::scoped_lock lock(s.jobs_mutex);
-      taken.swap(s.jobs);
+      std::scoped_lock lock(s.jobs_mutex_);
+      taken.swap(s.jobs_);
     }
     for (auto& job : taken) {
       job();
@@ -582,7 +582,7 @@ struct internals {
   static auto blocked_reason(runtime::state& s, store::workflow_run const& run) -> std::string {
     switch (run.status_) {
     case store::run_status::waiting_activity: {
-      auto groups = s.activities->pending_activities(s.activity_registry.served(), s.resolvable_contracts, run.id_);
+      auto groups = s.activities_->pending_activities(s.activity_registry_.served(), s.resolvable_contracts_, run.id_);
       if (groups) {
         for (auto const& group : *groups) {
           if (!group.served_) {
@@ -602,7 +602,7 @@ struct internals {
       return "it waits for a signal (run signal) that hasn't been sent";
     case store::run_status::waiting_children: {
       // ADR-0015: the run waits on its owned children, and each of those is blocked for a reason of its own.
-      auto live = s.workflows->live_children(run.id_);
+      auto live = s.workflows_->live_children(run.id_);
       if (live && *live != 0U) {
         return std::format("it waits on {} owned child run(s), none of which this process can move (see run list)", *live);
       }
@@ -619,7 +619,7 @@ struct internals {
     case store::run_status::pending:
       return run.control_intent_ ? "it is pending under a pause or cancel request" : "it is pending and was not admitted";
     case store::run_status::runnable: {
-      auto definition = s.workflows->definition(run.definition_id_);
+      auto definition = s.workflows_->definition(run.definition_id_);
       if (definition && *definition) {
         return std::format("it is runnable, but no evaluator in this process serves {}", (**definition).engine_version_);
       }
@@ -639,11 +639,11 @@ runtime::~runtime() {
   if (_state) {
     static_cast<void>(stop());
     auto& s = *_state;
-    s.workflows->clear_event_hook();
-    s.activities->clear_event_hook();
-    s.controls->clear_event_hook();
-    s.interactions->clear_event_hook();
-    s.notifier.quiesce();
+    s.workflows_->clear_event_hook();
+    s.activities_->clear_event_hook();
+    s.controls_->clear_event_hook();
+    s.interactions_->clear_event_hook();
+    s.notifier_.quiesce();
   }
 }
 
@@ -673,31 +673,31 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   auto  composed = std::make_unique<state>(std::move(options), std::move(*opened));
   auto& s        = *composed;
   // ADR-0030: the capabilities this runtime serves, one per name.
-  for (auto const& implementation : s.options.capabilities_) {
-    if (auto added = s.capabilities.add(implementation); !added) {
+  for (auto const& implementation : s.options_.capabilities_) {
+    if (auto added = s.capabilities_.add(implementation); !added) {
       return std::unexpected(error(error_code::registration, std::move(added.error())));
     }
   }
-  auto hook = [notifier = &s.notifier](std::string_view run_id, std::uint64_t sequence) { notifier->publish(run_id, sequence); };
-  s.workflows    = std::make_unique<store::workflow_repository>(s.database, hook);
-  s.activities   = std::make_unique<store::activity_repository>(s.database, hook);
-  s.controls     = std::make_unique<store::run_control_repository>(s.database, hook);
-  s.interactions = std::make_unique<store::interaction_repository>(s.database, hook);
-  s.bundles      = std::make_unique<store::bundle_repository>(s.database);
-  s.effects      = std::make_unique<store::effect_repository>(s.database);
+  auto hook = [notifier = &s.notifier_](std::string_view run_id, std::uint64_t sequence) { notifier->publish(run_id, sequence); };
+  s.workflows_    = std::make_unique<store::workflow_repository>(s.database_, hook);
+  s.activities_   = std::make_unique<store::activity_repository>(s.database_, hook);
+  s.controls_     = std::make_unique<store::run_control_repository>(s.database_, hook);
+  s.interactions_ = std::make_unique<store::interaction_repository>(s.database_, hook);
+  s.bundles_      = std::make_unique<store::bundle_repository>(s.database_);
+  s.effects_      = std::make_unique<store::effect_repository>(s.database_);
 
   auto const register_lua = [&s](lua::host_api api, std::expected<workflow::evaluator, std::string> evaluator,
                                  bool default_surface = true) -> std::expected<void, error> {
     if (!evaluator) {
       return std::unexpected(error(error_code::registration, evaluator.error()));
     }
-    auto registered = s.evaluators.register_evaluator(workflow::evaluator_registration{
+    auto registered = s.evaluators_.register_evaluator(workflow::evaluator_registration{
         .engine_version_ = std::string(lua::engine_version(api)), .handler_ = std::move(*evaluator)});
     if (!registered) {
       return std::unexpected(error(error_code::registration, std::string(registered.error().message())));
     }
     if (default_surface) {
-      s.default_engine_version = std::string(lua::engine_version(api));
+      s.default_engine_version_ = std::string(lua::engine_version(api));
     }
     return {};
   };
@@ -712,10 +712,10 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   // only the contracts this process can resolve.
   std::optional<std::vector<std::string>>      resolvable_contracts;
   std::unordered_map<std::string, std::string> recorded_contract_ids;
-  if (s.options.extensions_) {
-    internals::bind_lua_activities(s, *s.options.extensions_);
-    auto const& extensions   = *s.options.extensions_;
-    auto        contract_ids = extension::record_contract_ids(extensions, *s.activities, s.identifiers, utc_now());
+  if (s.options_.extensions_) {
+    internals::bind_lua_activities(s, *s.options_.extensions_);
+    auto const& extensions   = *s.options_.extensions_;
+    auto        contract_ids = extension::record_contract_ids(extensions, *s.activities_, s.identifiers_, utc_now());
     if (!contract_ids) {
       return std::unexpected(
           error(error_code::registration, std::format("record extension contracts: {}", contract_ids.error().message())));
@@ -727,15 +727,15 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
         return std::unexpected(
             error(error_code::registration, std::format("adapt extension {}: {}", qualified_name, adapted.error().message())));
       }
-      if (auto registered = s.activity_registry.register_activity(std::move(*adapted)); !registered) {
+      if (auto registered = s.activity_registry_.register_activity(std::move(*adapted)); !registered) {
         return std::unexpected(error(error_code::registration,
                                      std::format("register extension {}: {}", qualified_name, registered.error().message())));
       }
       resolvable_contracts->push_back(contract_id);
-      s.resolvable_contracts.push_back(contract_id);
-      s.contract_names.push_back(qualified_name);
+      s.resolvable_contracts_.push_back(contract_id);
+      s.contract_names_.push_back(qualified_name);
     }
-    std::ranges::sort(s.contract_names);
+    std::ranges::sort(s.contract_names_);
     recorded_contract_ids = *contract_ids;
     for (auto const api : {lua::host_api::durable_v3, lua::host_api::durable_v4}) {
       if (auto registered = register_lua(api, lua::make_evaluator(api, lua::make_contract_resolver(extensions, *contract_ids)));
@@ -748,8 +748,9 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   // `lua-5.5-v5` (ADR-0007) is served always. Without extensions its resolver registers nothing, so a v5 script
   // that schedules an activity is refused as v4's is. It isn't the default surface: a script picks it by name,
   // so a script written for the default keeps the surface it was written for.
-  auto v5_resolver = s.options.extensions_ ? lua::make_contract_resolver(*s.options.extensions_, std::move(recorded_contract_ids))
-                                           : lua::contract_resolver{[](std::string_view) { return lua::contract_lookup{}; }};
+  auto v5_resolver = s.options_.extensions_
+                         ? lua::make_contract_resolver(*s.options_.extensions_, std::move(recorded_contract_ids))
+                         : lua::contract_resolver{[](std::string_view) { return lua::contract_lookup{}; }};
   // `lua-5.5-v6` (ADR-0015) is v5 plus child workflows, with the same resolver. Like v5, a script picks it by name.
   auto v6_resolver = v5_resolver;
   // `lua-5.5-v7` (ADR-0020) is v6 plus per-call options and failures as values, with the same resolver.
@@ -799,45 +800,45 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   }
 
   auto workflow_worker = workflow::workflow_worker::create(
-      *s.workflows, *s.activities, s.evaluators, s.clock, s.identifiers, s.interactions.get(),
-      workflow::workflow_worker_options{.worker_id_        = s.options.worker_id_,
-                                        .evaluation_lease_ = s.options.evaluation_lease_,
-                                        .child_resolver_   = make_child_resolver(*s.bundles, *s.workflows)});
+      *s.workflows_, *s.activities_, s.evaluators_, s.clock_, s.identifiers_, s.interactions_.get(),
+      workflow::workflow_worker_options{.worker_id_        = s.options_.worker_id_,
+                                        .evaluation_lease_ = s.options_.evaluation_lease_,
+                                        .child_resolver_   = make_child_resolver(*s.bundles_, *s.workflows_)});
   if (!workflow_worker) {
     return std::unexpected(error(error_code::registration, std::string(workflow_worker.error().message())));
   }
-  s.workflow_worker    = std::make_unique<workflow::workflow_worker>(std::move(*workflow_worker));
+  s.workflow_worker_   = std::make_unique<workflow::workflow_worker>(std::move(*workflow_worker));
   auto activity_worker = activity::activity_worker::create(
-      *s.activities, s.activity_registry,
+      *s.activities_, s.activity_registry_,
       activity::worker_config{
-          .worker_id_          = s.options.worker_id_,
-          .lease_duration_     = s.options.lease_duration_,
-          .heartbeat_interval_ = s.options.heartbeat_interval_,
+          .worker_id_          = s.options_.worker_id_,
+          .lease_duration_     = s.options_.lease_duration_,
+          .heartbeat_interval_ = s.options_.heartbeat_interval_,
           .resolvable_contracts_ =
               resolvable_contracts
                   ? std::function<std::vector<std::string>()>{[contracts = *resolvable_contracts] { return contracts; }}
                   : std::function<std::vector<std::string>()>{},
       },
-      s.clock, s.identifiers);
+      s.clock_, s.identifiers_);
   if (!activity_worker) {
     return std::unexpected(error(error_code::registration, std::string(activity_worker.error().message())));
   }
-  s.activity_worker = std::make_unique<activity::activity_worker>(std::move(*activity_worker));
+  s.activity_worker_ = std::make_unique<activity::activity_worker>(std::move(*activity_worker));
   return runtime(std::move(composed));
 }
 
 auto runtime::recover() -> std::expected<recovery_summary, error> {
   auto& s         = *_state;
-  auto  recovered = recover_workflows(*s.workflows, s.identifiers, s.clock);
+  auto  recovered = recover_workflows(*s.workflows_, s.identifiers_, s.clock_);
   if (!recovered) {
     return std::unexpected(error(error_code::recovery, std::string(recovered.error().message())));
   }
-  auto expired = s.activities->recover_expired(utc_now());
+  auto expired = s.activities_->recover_expired(utc_now());
   if (!expired) {
     return std::unexpected(error(error_code::recovery, std::string(expired.error().message())));
   }
-  settle_recovered_activities(*s.activities, s.identifiers, *expired);
-  if (auto fired = s.activities->fire_due_timers(utc_now()); !fired) {
+  settle_recovered_activities(*s.activities_, s.identifiers_, *expired);
+  if (auto fired = s.activities_->fire_due_timers(utc_now()); !fired) {
     return std::unexpected(error(error_code::recovery, std::string(fired.error().message())));
   }
   return *recovered;
@@ -845,37 +846,37 @@ auto runtime::recover() -> std::expected<recovery_summary, error> {
 
 auto runtime::start() -> std::expected<void, error> {
   auto& s = *_state;
-  if (s.scope) {
+  if (s.scope_) {
     return {};
   }
-  if (s.immediate) {
-    if (s.immediate->in_flight() != 0U) {
+  if (s.immediate_) {
+    if (s.immediate_->in_flight() != 0U) {
       return std::unexpected(error(error_code::execution, "drain until nothing is in flight before starting the scheduler"));
     }
-    s.immediate.reset();
-    s.manual.reset();
-    s.manual_epoch.reset();
+    s.immediate_.reset();
+    s.manual_.reset();
+    s.manual_epoch_.reset();
   }
-  s.executor     = std::make_unique<async::thread_executor>();
-  auto scheduler = scheduler::scheduler::create(internals::scheduler_parts(s), *s.executor);
+  s.executor_    = std::make_unique<async::thread_executor>();
+  auto scheduler = scheduler::scheduler::create(internals::scheduler_parts(s), *s.executor_);
   if (!scheduler) {
     return std::unexpected(error(error_code::execution, std::string(scheduler.error().message())));
   }
-  s.scheduler = std::make_unique<scheduler::scheduler>(std::move(*scheduler));
+  s.scheduler_ = std::make_unique<scheduler::scheduler>(std::move(*scheduler));
   {
-    std::scoped_lock lock(s.watch_mutex);
-    s.latest_pass.reset();
-    s.loop_ended = false;
+    std::scoped_lock lock(s.watch_mutex_);
+    s.latest_pass_.reset();
+    s.loop_ended_ = false;
   }
   {
-    std::scoped_lock lock(s.jobs_mutex);
-    s.jobs_accepted = true;
-    s.idleness      = idle_state{};
+    std::scoped_lock lock(s.jobs_mutex_);
+    s.jobs_accepted_ = true;
+    s.idleness_      = idle_state{};
   }
-  s.scope = std::make_unique<async::task_scope>(*s.executor);
-  if (!s.scope->spawn(internals::run_scheduler(s))) {
-    std::scoped_lock lock(s.jobs_mutex);
-    s.jobs_accepted = false;
+  s.scope_ = std::make_unique<async::task_scope>(*s.executor_);
+  if (!s.scope_->spawn(internals::run_scheduler(s))) {
+    std::scoped_lock lock(s.jobs_mutex_);
+    s.jobs_accepted_ = false;
     return std::unexpected(error(error_code::execution, "the runtime scope refused the scheduler"));
   }
   return {};
@@ -883,23 +884,23 @@ auto runtime::start() -> std::expected<void, error> {
 
 auto runtime::stop() -> std::expected<void, error> {
   auto& s = *_state;
-  s.immediate.reset();
-  s.manual.reset();
-  s.manual_epoch.reset();
-  if (!s.scope) {
+  s.immediate_.reset();
+  s.manual_.reset();
+  s.manual_epoch_.reset();
+  if (!s.scope_) {
     return {};
   }
-  s.scope->request_stop();
-  auto joined = s.scope->join();
-  s.scope.reset();
-  s.scheduler.reset();
-  s.executor.reset();
+  s.scope_->request_stop();
+  auto joined = s.scope_->join();
+  s.scope_.reset();
+  s.scheduler_.reset();
+  s.executor_.reset();
   if (!joined.failures_.empty()) {
     return std::unexpected(error(error_code::shutdown, "the scheduler ended with an exception"));
   }
-  std::scoped_lock lock(s.outcome_mutex);
-  if (s.scheduler_failure) {
-    return std::unexpected(error(error_code::shutdown, *s.scheduler_failure));
+  std::scoped_lock lock(s.outcome_mutex_);
+  if (s.scheduler_failure_) {
+    return std::unexpected(error(error_code::shutdown, *s.scheduler_failure_));
   }
   return {};
 }
@@ -907,12 +908,12 @@ auto runtime::stop() -> std::expected<void, error> {
 auto runtime::post(std::function<void()> job) -> void {
   auto& s = *_state;
   {
-    std::scoped_lock lock(s.jobs_mutex);
-    if (s.jobs_accepted) {
-      s.jobs.push_back(std::move(job));
-      s.idleness = idle_state{};
+    std::scoped_lock lock(s.jobs_mutex_);
+    if (s.jobs_accepted_) {
+      s.jobs_.push_back(std::move(job));
+      s.idleness_ = idle_state{};
       // Under the lock: the loop can't end, and the scheduler can't go away, until it is released.
-      s.scheduler->wake();
+      s.scheduler_->wake();
       return;
     }
   }
@@ -921,15 +922,15 @@ auto runtime::post(std::function<void()> job) -> void {
 
 auto runtime::idle() const -> idle_state {
   auto&            s = *_state;
-  std::scoped_lock lock(s.jobs_mutex);
-  if (!s.jobs_accepted) {
+  std::scoped_lock lock(s.jobs_mutex_);
+  if (!s.jobs_accepted_) {
     return idle_state{};
   }
-  return s.idleness;
+  return s.idleness_;
 }
 
 auto runtime::running() const noexcept -> bool {
-  return _state && _state->scope != nullptr;
+  return _state && _state->scope_ != nullptr;
 }
 
 auto runtime::run_until_settled(std::string_view run_id, std::chrono::milliseconds timeout)
@@ -951,7 +952,7 @@ auto runtime::run_until_settled(std::string_view run_id, std::chrono::millisecon
   std::optional<store::workflow_run> last;
   bool const                         started_here = !running();
   if (started_here) {
-    auto initial = s.workflows->run(run_id);
+    auto initial = s.workflows_->run(run_id);
     if (!initial) {
       return std::unexpected(error(error_code::store, std::string(initial.error().message())));
     }
@@ -967,8 +968,8 @@ auto runtime::run_until_settled(std::string_view run_id, std::chrono::millisecon
   // From here on the scheduler's thread reads the run after each pass (ADR-0013).
   auto const id = std::string(run_id);
   {
-    std::scoped_lock lock(s.watch_mutex);
-    ++s.watched[id];
+    std::scoped_lock lock(s.watch_mutex_);
+    ++s.watched_[id];
   }
   struct unwatch {
     runtime::state&    s_;
@@ -978,10 +979,10 @@ auto runtime::run_until_settled(std::string_view run_id, std::chrono::millisecon
       if (!std::exchange(armed_, false)) {
         return;
       }
-      std::scoped_lock lock(s_.watch_mutex);
-      if (auto found = s_.watched.find(id_); found != s_.watched.end() && --found->second == 0U) {
-        s_.watched.erase(found);
-        s_.readings.erase(id_);
+      std::scoped_lock lock(s_.watch_mutex_);
+      if (auto found = s_.watched_.find(id_); found != s_.watched_.end() && --found->second == 0U) {
+        s_.watched_.erase(found);
+        s_.readings_.erase(id_);
       }
     }
     unwatch(runtime::state& s, std::string const& id) : s_(s), id_(id) {
@@ -1010,31 +1011,31 @@ auto runtime::run_until_settled(std::string_view run_id, std::chrono::millisecon
   };
 
   // Only a pass that began after this point is known to have seen the run as it is now.
-  auto       seen       = s.scheduler->passes_begun();
+  auto       seen       = s.scheduler_->passes_begun();
   auto const until      = std::chrono::steady_clock::now() + timeout;
-  auto const until_wall = s.clock() + timeout;
-  s.scheduler->wake();
+  auto const until_wall = s.clock_() + timeout;
+  s.scheduler_->wake();
   while (true) {
     std::optional<scheduler::pass_report> pass;
     std::optional<run_reading>            reading;
     bool                                  ended = false;
     {
-      std::unique_lock lock(s.watch_mutex);
+      std::unique_lock lock(s.watch_mutex_);
       auto const       fresh = [&] {
-        auto const found = s.readings.find(id);
-        return s.latest_pass && s.latest_pass->ordinal_ > seen && found != s.readings.end() &&
-               found->second.ordinal_ == s.latest_pass->ordinal_;
+        auto const found = s.readings_.find(id);
+        return s.latest_pass_ && s.latest_pass_->ordinal_ > seen && found != s.readings_.end() &&
+               found->second.ordinal_ == s.latest_pass_->ordinal_;
       };
-      s.watch_cv.wait_until(lock, until, [&] { return s.loop_ended || fresh(); });
-      ended = s.loop_ended;
+      s.watch_cv_.wait_until(lock, until, [&] { return s.loop_ended_ || fresh(); });
+      ended = s.loop_ended_;
       if (fresh()) {
-        pass    = s.latest_pass;
-        reading = s.readings.at(id);
+        pass    = s.latest_pass_;
+        reading = s.readings_.at(id);
       }
     }
     if (ended) {
-      std::scoped_lock lock(s.outcome_mutex);
-      return finish(std::unexpected(error(error_code::execution, s.scheduler_failure.value_or("the scheduler stopped"))));
+      std::scoped_lock lock(s.outcome_mutex_);
+      return finish(std::unexpected(error(error_code::execution, s.scheduler_failure_.value_or("the scheduler stopped"))));
     }
     if (!reading) {
       return finish(report(scheduler::wait_outcome::timed_out, std::move(last)));
@@ -1062,43 +1063,43 @@ auto runtime::drain(std::function<store::timestamp()> clock) -> std::expected<sc
     return std::unexpected(
         error(error_code::execution, "drain runs passes on the calling thread; stop the scheduler's thread first"));
   }
-  if (!s.immediate) {
-    s.manual     = std::make_unique<async::manual_executor>();
-    auto created = scheduler::scheduler::create(internals::scheduler_parts(s), *s.manual);
+  if (!s.immediate_) {
+    s.manual_    = std::make_unique<async::manual_executor>();
+    auto created = scheduler::scheduler::create(internals::scheduler_parts(s), *s.manual_);
     if (!created) {
-      s.manual.reset();
+      s.manual_.reset();
       return std::unexpected(error(error_code::execution, std::string(created.error().message())));
     }
-    s.immediate = std::make_unique<scheduler::scheduler>(std::move(*created));
+    s.immediate_ = std::make_unique<scheduler::scheduler>(std::move(*created));
   }
   struct lend_clock {
     state& s_;
     ~lend_clock() {
-      s_.clock_override = {};
+      s_.clock_override_ = {};
     }
   } const restore{s};
-  s.clock_override = std::move(clock);
-  if (s.clock_override) {
+  s.clock_override_ = std::move(clock);
+  if (s.clock_override_) {
     // Executor time follows the lent clock from the first drain that lent one.
-    auto const now = s.clock_override();
-    if (!s.manual_epoch) {
-      s.manual_epoch = now;
+    auto const now = s.clock_override_();
+    if (!s.manual_epoch_) {
+      s.manual_epoch_ = now;
     }
     auto const target = std::chrono::steady_clock::time_point{} +
-                        std::chrono::duration_cast<std::chrono::steady_clock::duration>(now - *s.manual_epoch);
-    if (target > s.manual->now()) {
-      s.manual->advance_to(target);
+                        std::chrono::duration_cast<std::chrono::steady_clock::duration>(now - *s.manual_epoch_);
+    if (target > s.manual_->now()) {
+      s.manual_->advance_to(target);
     }
   }
   scheduler::pass_report last;
   while (true) {
-    auto pass = s.immediate->pass(s.options.scheduling_.limits_);
+    auto pass = s.immediate_->pass(s.options_.scheduling_.limits_);
     if (!pass) {
       return std::unexpected(error(error_code::store, std::string(pass.error().message())));
     }
     last           = *pass;
-    auto const ran = s.manual->run_until_idle();
-    if (s.immediate->child_failed()) {
+    auto const ran = s.manual_->run_until_idle();
+    if (s.immediate_->child_failed()) {
       return std::unexpected(error(error_code::execution, "an evaluation or activity child ended with an exception"));
     }
     if (pass->idle() && ran == 0U) { // idle() counts child-workflow progress too (ADR-0015)
@@ -1108,7 +1109,7 @@ auto runtime::drain(std::function<store::timestamp()> clock) -> std::expected<sc
   return scheduler::wait_report{
       .outcome_       = scheduler::wait_outcome::quiescent,
       .next_deadline_ = last.next_deadline_,
-      .in_flight_     = s.immediate->in_flight(),
+      .in_flight_     = s.immediate_->in_flight(),
   };
 }
 
@@ -1120,8 +1121,8 @@ auto runtime::replay(std::string_view run_id, std::optional<std::string> source)
   {
     async::task_scope scope(executor);
     auto              body = [&]() -> async::task<void> {
-      outcome =
-          co_await workflow::replay(*s.workflows, *s.activities, s.interactions.get(), s.evaluators, run_id, std::move(source));
+      outcome = co_await workflow::replay(*s.workflows_, *s.activities_, s.interactions_.get(), s.evaluators_, run_id,
+                                          std::move(source));
     };
     if (!scope.spawn(body())) {
       return std::unexpected(error(error_code::execution, "the replay scope refused the evaluation"));
@@ -1141,27 +1142,27 @@ auto runtime::replay(std::string_view run_id, std::optional<std::string> source)
 }
 
 auto runtime::database() noexcept -> store::database& {
-  return _state->database;
+  return _state->database_;
 }
 
 auto runtime::workflows() noexcept -> store::workflow_repository& {
-  return *_state->workflows;
+  return *_state->workflows_;
 }
 
 auto runtime::activities() noexcept -> store::activity_repository& {
-  return *_state->activities;
+  return *_state->activities_;
 }
 
 auto runtime::controls() noexcept -> store::run_control_repository& {
-  return *_state->controls;
+  return *_state->controls_;
 }
 
 auto runtime::interactions() noexcept -> store::interaction_repository& {
-  return *_state->interactions;
+  return *_state->interactions_;
 }
 
 auto runtime::bundles() noexcept -> store::bundle_repository& {
-  return *_state->bundles;
+  return *_state->bundles_;
 }
 
 auto runtime::store_executor() noexcept -> async::executor* {
@@ -1169,7 +1170,7 @@ auto runtime::store_executor() noexcept -> async::executor* {
 }
 
 auto runtime::effects() noexcept -> store::effect_repository& {
-  return *_state->effects;
+  return *_state->effects_;
 }
 
 auto runtime::attempt_calls_for(store::activity_claim const& claim, std::stop_token cancellation)
@@ -1180,7 +1181,7 @@ auto runtime::attempt_calls_for(store::activity_claim const& claim, std::stop_to
 auto runtime::pending_activities(std::optional<std::string_view> run_id)
     -> std::expected<std::vector<store::pending_activity_group>, error> {
   auto& s      = *_state;
-  auto  groups = s.activities->pending_activities(s.activity_registry.served(), s.resolvable_contracts, run_id);
+  auto  groups = s.activities_->pending_activities(s.activity_registry_.served(), s.resolvable_contracts_, run_id);
   if (!groups) {
     return std::unexpected(error(error_code::store, std::string(groups.error().message())));
   }
@@ -1188,23 +1189,23 @@ auto runtime::pending_activities(std::optional<std::string_view> run_id)
 }
 
 auto runtime::contract_names() const -> std::span<std::string const> {
-  return _state->contract_names;
+  return _state->contract_names_;
 }
 
 auto runtime::served() const -> served_activities {
-  return served_activities{.activities_ = _state->activity_registry.served(), .contracts_ = _state->resolvable_contracts};
+  return served_activities{.activities_ = _state->activity_registry_.served(), .contracts_ = _state->resolvable_contracts_};
 }
 
 auto runtime::notifier() noexcept -> notify::run_notifier& {
-  return _state->notifier;
+  return _state->notifier_;
 }
 
 auto runtime::evaluators() noexcept -> workflow::evaluator_registry& {
-  return _state->evaluators;
+  return _state->evaluators_;
 }
 
 auto runtime::new_identifier() -> std::string {
-  return _state->uuids();
+  return _state->uuids_();
 }
 
 auto runtime::signal(signal_send const& request) -> std::expected<store::signal_send_result, error> {
@@ -1237,27 +1238,27 @@ auto runtime::signal(signal_send const& request) -> std::expected<store::signal_
 }
 
 auto runtime::default_engine_version() const -> std::string {
-  return _state->default_engine_version;
+  return _state->default_engine_version_;
 }
 
 auto runtime::budget() const noexcept -> run_budget const& {
-  return _state->options.budget_;
+  return _state->options_.budget_;
 }
 
 auto runtime::lua_modules() const noexcept -> std::span<const lua_module> {
-  return _state->options.lua_modules_;
+  return _state->options_.lua_modules_;
 }
 
 auto runtime::capabilities() const noexcept -> capability::registry const& {
-  return _state->capabilities;
+  return _state->capabilities_;
 }
 
 auto runtime::admit_grants(std::string_view principal, std::span<const store::capability_grant> grants) const
     -> std::expected<void, error> {
-  if (!_state->options.grant_policy_) {
+  if (!_state->options_.grant_policy_) {
     return {};
   }
-  if (auto allowed = _state->options.grant_policy_(principal, grants); !allowed) {
+  if (auto allowed = _state->options_.grant_policy_(principal, grants); !allowed) {
     return std::unexpected(error(error_code::refused, std::format("grant_refused\n{}", allowed.error())));
   }
   return {};

@@ -173,20 +173,20 @@ auto reconcile_run_controls(store::run_control_repository& controls, workflow::w
 // finished child, cancellation) requests stop on whichever source is armed, so one that arrives during
 // the pass ends the following sleep at once and is never lost.
 struct scheduler::wake_state {
-  std::mutex                        mutex;
-  std::shared_ptr<std::stop_source> armed{std::make_shared<std::stop_source>()};
+  std::mutex                        mutex_;
+  std::shared_ptr<std::stop_source> armed_{std::make_shared<std::stop_source>()};
 
   auto arm() -> std::stop_token {
-    std::scoped_lock lock(mutex);
-    armed = std::make_shared<std::stop_source>();
-    return armed->get_token();
+    std::scoped_lock lock(mutex_);
+    armed_ = std::make_shared<std::stop_source>();
+    return armed_->get_token();
   }
 
   auto wake() -> void {
     std::shared_ptr<std::stop_source> current;
     {
-      std::scoped_lock lock(mutex);
-      current = armed;
+      std::scoped_lock lock(mutex_);
+      current = armed_;
     }
     current->request_stop();
   }

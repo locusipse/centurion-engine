@@ -70,15 +70,15 @@ auto install_echo(workspace const& space, rt::runtime& host) -> void {
 
 // The threads the runtime's connection ran statements on, recorded while armed.
 struct statement_threads {
-  std::mutex                   mutex;
-  std::vector<std::thread::id> seen;
-  std::atomic<bool>            armed{false};
+  std::mutex                   mutex_;
+  std::vector<std::thread::id> seen_;
+  std::atomic<bool>            armed_{false};
 
   static auto record(unsigned /*event*/, void* self, void* /*statement*/, void* /*sql*/) -> int {
     auto& threads = *static_cast<statement_threads*>(self);
-    if (threads.armed) {
-      std::scoped_lock lock(threads.mutex);
-      threads.seen.push_back(std::this_thread::get_id());
+    if (threads.armed_) {
+      std::scoped_lock lock(threads.mutex_);
+      threads.seen_.push_back(std::this_thread::get_id());
     }
     return 0;
   }
@@ -195,9 +195,9 @@ TEST_CASE("a wait while the scheduler runs reads nothing on the calling thread (
   auto* const       connection = host.database().native_handle();
   statement_threads threads;
   REQUIRE(sqlite3_trace_v2(connection, SQLITE_TRACE_STMT, &statement_threads::record, &threads) == SQLITE_OK);
-  threads.armed = true;
-  auto waited   = host.run_until_settled(run->id_, std::chrono::seconds{20});
-  threads.armed = false;
+  threads.armed_ = true;
+  auto waited    = host.run_until_settled(run->id_, std::chrono::seconds{20});
+  threads.armed_ = false;
   REQUIRE(host.stop().has_value());
   sqlite3_trace_v2(connection, 0, nullptr, nullptr);
   REQUIRE(waited.has_value());
@@ -205,8 +205,8 @@ TEST_CASE("a wait while the scheduler runs reads nothing on the calling thread (
   REQUIRE(waited->run_.has_value());
   CHECK(waited->run_->status_ == st::run_status::completed);
   // The scheduler's thread read the run; the calling thread, sharing its connection, read nothing.
-  CHECK_FALSE(threads.seen.empty());
-  CHECK(std::ranges::count(threads.seen, std::this_thread::get_id()) == 0);
+  CHECK_FALSE(threads.seen_.empty());
+  CHECK(std::ranges::count(threads.seen_, std::this_thread::get_id()) == 0);
 }
 
 TEST_CASE("a started runtime runs a bundle to completion and replays it", "[runtime]") {
@@ -579,14 +579,14 @@ TEST_CASE("the runtime logs the error that ends its scheduler", "[runtime][sched
   // later `stop()`, or a host sees runs stop moving with nothing said.
   namespace log = centurion::engine::log;
   struct captured {
-    std::mutex               mutex;
-    std::vector<std::string> errors;
+    std::mutex               mutex_;
+    std::vector<std::string> errors_;
   };
   auto seen = std::make_shared<captured>();
   log::set_sink([seen](log::record const& record) {
     if (record.level_ == log::level::error) {
-      std::scoped_lock lock(seen->mutex);
-      seen->errors.emplace_back(record.message_);
+      std::scoped_lock lock(seen->mutex_);
+      seen->errors_.emplace_back(record.message_);
     }
   });
   struct restore_sink {
@@ -608,8 +608,8 @@ TEST_CASE("the runtime logs the error that ends its scheduler", "[runtime][sched
 
   auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
   auto const logged   = [&] {
-    std::scoped_lock lock(seen->mutex);
-    return !seen->errors.empty();
+    std::scoped_lock lock(seen->mutex_);
+    return !seen->errors_.empty();
   };
   while (!logged() && std::chrono::steady_clock::now() < deadline) {
     std::this_thread::sleep_for(std::chrono::milliseconds{20});
@@ -617,9 +617,9 @@ TEST_CASE("the runtime logs the error that ends its scheduler", "[runtime][sched
   auto const stopped = host.stop();
   CHECK_FALSE(stopped.has_value());
   REQUIRE(logged());
-  std::scoped_lock lock(seen->mutex);
-  INFO(seen->errors.front());
-  CHECK(seen->errors.front().find("scheduler") != std::string::npos);
+  std::scoped_lock lock(seen->mutex_);
+  INFO(seen->errors_.front());
+  CHECK(seen->errors_.front().find("scheduler") != std::string::npos);
 }
 
 TEST_CASE("recovery leaves a run another runtime is evaluating to that runtime (ADR-0018)", "[runtime][recovery][lease]") {

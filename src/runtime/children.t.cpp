@@ -97,45 +97,45 @@ return workflow.complete(json.encode({ total = outcome.total, succeeded = outcom
 )lua";
 
 struct host_fixture {
-  workspace   space;
-  rt::runtime host = [this] {
-    space.write("bundles/gallery/bundle.json", gallery_manifest);
-    space.write("bundles/gallery/main.lua", gallery_source);
-    space.write("bundles/scan/bundle.json", scan_manifest);
-    space.write("bundles/scan/main.lua", scan_source);
-    auto opened = rt::runtime::open(rt::runtime_options{.database_ = st::options{.path_ = space.path() / "engine.db"}});
+  workspace   space_;
+  rt::runtime host_ = [this] {
+    space_.write("bundles/gallery/bundle.json", gallery_manifest);
+    space_.write("bundles/gallery/main.lua", gallery_source);
+    space_.write("bundles/scan/bundle.json", scan_manifest);
+    space_.write("bundles/scan/main.lua", scan_source);
+    auto opened = rt::runtime::open(rt::runtime_options{.database_ = st::options{.path_ = space_.path() / "engine.db"}});
     REQUIRE(opened.has_value());
     auto installed = rt::install_bundles(
-        opened->bundles(), space.path() / "bundles", [&opened] { return opened->new_identifier(); }, rt::utc_now());
+        opened->bundles(), space_.path() / "bundles", [&opened] { return opened->new_identifier(); }, rt::utc_now());
     REQUIRE(installed.has_value());
     return std::move(*opened);
   }();
 
   auto start(std::string_view mode, std::string_view ns) -> std::string {
-    auto run = rt::start_bundle_run(host, rt::bundle_start{.name_        = "scan",
-                                                           .input_json_  = std::format(R"({{"mode":"{}","ns":{}}})", mode, ns),
-                                                           .principal_   = "local",
-                                                           .request_key_ = host.new_identifier()});
+    auto run = rt::start_bundle_run(host_, rt::bundle_start{.name_        = "scan",
+                                                            .input_json_  = std::format(R"({{"mode":"{}","ns":{}}})", mode, ns),
+                                                            .principal_   = "local",
+                                                            .request_key_ = host_.new_identifier()});
     INFO((run.has_value() ? std::string_view{} : run.error().message()));
     REQUIRE(run.has_value());
     return run->id_;
   }
 
   auto drain() -> void {
-    auto drained = host.drain();
+    auto drained = host_.drain();
     INFO((drained.has_value() ? std::string_view{} : drained.error().message()));
     REQUIRE(drained.has_value());
   }
 
   auto read(std::string const& id) -> st::workflow_run {
-    auto found = host.workflows().run(id);
+    auto found = host_.workflows().run(id);
     REQUIRE(found.has_value());
     REQUIRE(found->has_value());
     return **found;
   }
 
   auto child(std::string const& parent, std::string_view item) -> st::workflow_run {
-    auto items = host.workflows().child_items(parent, "galleries");
+    auto items = host_.workflows().child_items(parent, "galleries");
     REQUIRE(items.has_value());
     auto const found = std::ranges::find(*items, item, &st::child_item::item_key_);
     REQUIRE(found != items->end());
@@ -144,7 +144,7 @@ struct host_fixture {
   }
 
   auto control(st::run_control_operation operation, std::string const& run_id) -> void {
-    auto result = host.controls().control(st::run_control_request{
+    auto result = host_.controls().control(st::run_control_request{
         .operation_               = operation,
         .lineage_ref_             = std::nullopt,
         .run_id_                  = run_id,
@@ -153,12 +153,12 @@ struct host_fixture {
         .reason_                  = "test",
         .requested_at_            = rt::utc_now(),
         .request_ =
-            st::request_identity{.scope_ = "local", .key_ = host.new_identifier(), .operation_digest_ = std::string(64, 'c')},
+            st::request_identity{.scope_ = "local", .key_ = host_.new_identifier(), .operation_digest_ = std::string(64, 'c')},
         .event_factory_ = [this](std::string_view, std::string_view event_type, std::optional<std::string_view>,
                                  std::uint64_t generation,
                                  std::uint64_t) -> std::expected<st::run_control_event_values, st::error> {
           return st::run_control_event_values{
-              .id_           = host.new_identifier(),
+              .id_           = host_.new_identifier(),
               .payload_json_ = std::format(R"json({{"schema_version":1,"control_generation":{},"event_type":"{}"}})json",
                                            generation, event_type)};
         },
@@ -184,12 +184,12 @@ TEST_CASE("a collect_all fan-out runs its children and completes with their outc
   CHECK(first.status_ == st::run_status::completed);
   CHECK(at.child(parent, "g2").status_ == st::run_status::failed);
 
-  auto items = at.host.workflows().child_items(parent, "galleries");
+  auto items = at.host_.workflows().child_items(parent, "galleries");
   REQUIRE(items.has_value());
   CHECK((*items)[3].terminal_status_ == std::optional<std::string>{"refused"});
   CHECK((*items)[3].refusal_json_->contains("not_found"));
 
-  auto replayed = at.host.replay(parent);
+  auto replayed = at.host_.replay(parent);
   REQUIRE(replayed.has_value());
   CHECK(replayed->verdict_ == centurion::engine::workflow::replay_verdict::consistent);
 }
@@ -204,7 +204,7 @@ TEST_CASE("a fail_fast group resolves at its first failure and the engine cancel
   CHECK(done.result_json_ == std::optional<std::string>{R"({"cancelled":0,"failed":1,"first":"failed","skipped":2,)"
                                                         R"("succeeded":0,"total":3,"triggered_by":"g2"})"});
   CHECK(at.child(parent, "g9").status_ == st::run_status::cancelled);
-  auto items = at.host.workflows().child_items(parent, "galleries");
+  auto items = at.host_.workflows().child_items(parent, "galleries");
   REQUIRE(items.has_value());
   CHECK((*items)[1].terminal_status_ == std::optional<std::string>{"cancelled"});
   CHECK((*items)[2].status_ == st::child_item_status::skipped);

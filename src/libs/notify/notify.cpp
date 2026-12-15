@@ -190,10 +190,10 @@ auto run_notifier::publish_key(std::string_view run_id, std::uint64_t sequence) 
     // self-unsubscribe detection in remove_global() / remove_run() is
     // correct even if the callback throws.
     struct tl_scope {
-      callback_guard*& ref;
-      callback_guard*  saved;
+      callback_guard*& ref_;
+      callback_guard*  saved_;
       ~tl_scope() noexcept {
-        ref = saved;
+        ref_ = saved_;
       }
     } tl_guard{tl_active_guard, tl_active_guard};
     tl_active_guard = item.guard_.get();
@@ -202,13 +202,13 @@ auto run_notifier::publish_key(std::string_view run_id, std::uint64_t sequence) 
     // exit, guaranteeing cleanup whether the callback returns normally or
     // throws (contained below).
     struct count_scope {
-      std::shared_ptr<callback_guard> guard;
+      std::shared_ptr<callback_guard> guard_;
       ~count_scope() noexcept {
         {
-          std::lock_guard g(guard->mutex_);
-          guard->count_--;
+          std::lock_guard g(guard_->mutex_);
+          guard_->count_--;
         }
-        guard->cv_.notify_all();
+        guard_->cv_.notify_all();
       }
     } count_guard{item.guard_};
 
@@ -271,15 +271,15 @@ auto run_notifier::wait_key(std::string_view run_id, std::uint64_t after_sequenc
   // captures references to members by pointer so that it is safe to
   // declare it while the lock is held and to execute it on stack unwind.
   struct waiter_scope {
-    std::unordered_map<std::string, int>&                       waiters;
-    std::unordered_map<std::string, std::uint64_t>&             hwm;
-    std::unordered_map<std::string, std::vector<subscription>>& per_run;
-    const std::string&                                          key;
+    std::unordered_map<std::string, int>&                       waiters_;
+    std::unordered_map<std::string, std::uint64_t>&             hwm_;
+    std::unordered_map<std::string, std::vector<subscription>>& per_run_;
+    const std::string&                                          key_;
     ~waiter_scope() noexcept {
-      if (--waiters[key] == 0) {
-        waiters.erase(key);
-        if (per_run.find(key) == per_run.end()) {
-          hwm.erase(key);
+      if (--waiters_[key_] == 0) {
+        waiters_.erase(key_);
+        if (per_run_.find(key_) == per_run_.end()) {
+          hwm_.erase(key_);
         }
       }
     }

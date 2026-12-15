@@ -20,28 +20,28 @@ using namespace centurion::engine::store::sqlite;
 
 // One run of a controlled tree, with its depth from the controlled root.
 struct control_tree_entry {
-  workflow_run run;
-  std::size_t  depth;
+  workflow_run run_;
+  std::size_t  depth_;
 };
 
 // The admission decision for one engine request (ADR-0002): a new running row,
 // or a replay of a recorded outcome.
 struct engine_request_admission {
-  std::optional<std::string> replay_ref;
-  std::optional<std::string> replay_kind;
-  std::optional<error>       replay_failure;
-  std::int64_t               row_id{};
+  std::optional<std::string> replay_ref_;
+  std::optional<std::string> replay_kind_;
+  std::optional<error>       replay_failure_;
+  std::int64_t               row_id_{};
 };
 
 // One engine_requests row, as a replay reads it (ADR-0002).
 struct recorded_request {
-  std::int64_t               id;
-  std::string                operation;
-  std::string                operation_digest;
-  std::string                status;
-  std::optional<std::string> outcome_ref;
-  std::optional<std::string> error_code;
-  std::optional<std::string> error_message;
+  std::int64_t               id_;
+  std::string                operation_;
+  std::string                operation_digest_;
+  std::string                status_;
+  std::optional<std::string> outcome_ref_;
+  std::optional<std::string> error_code_;
+  std::optional<std::string> error_message_;
 };
 
 auto insert_run_resource_budget(sqlite3* connection, std::string_view root_run_id, std::string_view policy_snapshot,
@@ -1342,13 +1342,13 @@ FROM engine_requests WHERE scope = ?1 AND request_key = ?2
     return std::unexpected(error(error_code::sqlite, "engine request row is malformed"));
   }
   return std::optional<recorded_request>{recorded_request{
-      .id               = sqlite3_column_int64(query.get(), 0),
-      .operation        = std::move(*operation),
-      .operation_digest = std::move(*digest),
-      .status           = std::move(*status),
-      .outcome_ref      = optional_text(query.get(), 4),
-      .error_code       = optional_text(query.get(), 5),
-      .error_message    = optional_text(query.get(), 6),
+      .id_               = sqlite3_column_int64(query.get(), 0),
+      .operation_        = std::move(*operation),
+      .operation_digest_ = std::move(*digest),
+      .status_           = std::move(*status),
+      .outcome_ref_      = optional_text(query.get(), 4),
+      .error_code_       = optional_text(query.get(), 5),
+      .error_message_    = optional_text(query.get(), 6),
   }};
 }
 
@@ -1638,7 +1638,7 @@ ORDER BY tree.depth, run.id
     auto run = read_run_row(query.get());
     if (!run)
       return std::unexpected(std::move(run.error()));
-    result.push_back({.run = std::move(*run), .depth = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 27))});
+    result.push_back({.run_ = std::move(*run), .depth_ = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 27))});
   }
 }
 
@@ -2329,45 +2329,45 @@ auto admit_engine_request(sqlite3* connection, const request_identity& identity,
   }
   if (*existing) {
     auto& recorded = **existing;
-    if (recorded.operation != operation || recorded.operation_digest != identity.operation_digest_) {
+    if (recorded.operation_ != operation || recorded.operation_digest_ != identity.operation_digest_) {
       return std::unexpected(error(error_code::conflict, "request key was already used for a different operation"));
     }
-    if (recorded.status == "failed") {
-      if (!recorded.error_code || !recorded.error_message) {
+    if (recorded.status_ == "failed") {
+      if (!recorded.error_code_ || !recorded.error_message_) {
         return std::unexpected(error(error_code::sqlite, "recorded request refusal is malformed"));
       }
       if (preserve_failure_type) {
-        auto const& code        = *recorded.error_code;
+        auto const& code        = *recorded.error_code_;
         auto const  stored_code = code == "not_found"             ? error_code::not_found
                                   : code == "conflict"            ? error_code::conflict
                                   : code == "invalid_argument"    ? error_code::invalid_data
                                   : code == "failed_precondition" ? error_code::invalid_state
                                                                   : error_code::invalid_state;
         if (defer_replay_failure) {
-          return engine_request_admission{.replay_ref     = std::nullopt,
-                                          .replay_kind    = std::nullopt,
-                                          .replay_failure = error(stored_code, std::move(*recorded.error_message)),
-                                          .row_id         = recorded.id};
+          return engine_request_admission{.replay_ref_     = std::nullopt,
+                                          .replay_kind_    = std::nullopt,
+                                          .replay_failure_ = error(stored_code, std::move(*recorded.error_message_)),
+                                          .row_id_         = recorded.id_};
         }
-        return std::unexpected(error(stored_code, std::move(*recorded.error_message)));
+        return std::unexpected(error(stored_code, std::move(*recorded.error_message_)));
       }
       return std::unexpected(
-          error(error_code::invalid_state, std::format("{}\n{}", *recorded.error_code, *recorded.error_message)));
+          error(error_code::invalid_state, std::format("{}\n{}", *recorded.error_code_, *recorded.error_message_)));
     }
-    if (recorded.status != "completed" || !recorded.outcome_ref) {
+    if (recorded.status_ != "completed" || !recorded.outcome_ref_) {
       return std::unexpected(error(error_code::invalid_state, "recorded request outcome is not replayable"));
     }
     statement kind;
     if (auto prepared = kind.prepare(connection, "SELECT outcome_kind FROM engine_requests WHERE id = ?1"); !prepared) {
       return std::unexpected(std::move(prepared.error()));
     }
-    if (sqlite3_bind_int64(kind.get(), 1, recorded.id) != SQLITE_OK || sqlite3_step(kind.get()) != SQLITE_ROW) {
+    if (sqlite3_bind_int64(kind.get(), 1, recorded.id_) != SQLITE_OK || sqlite3_step(kind.get()) != SQLITE_ROW) {
       return std::unexpected(sqlite_error(connection, "read recorded request outcome kind"));
     }
-    return engine_request_admission{.replay_ref     = std::move(recorded.outcome_ref),
-                                    .replay_kind    = optional_text(kind.get(), 0),
-                                    .replay_failure = std::nullopt,
-                                    .row_id         = recorded.id};
+    return engine_request_admission{.replay_ref_     = std::move(recorded.outcome_ref_),
+                                    .replay_kind_    = optional_text(kind.get(), 0),
+                                    .replay_failure_ = std::nullopt,
+                                    .row_id_         = recorded.id_};
   }
   statement insert;
   if (auto prepared = insert.prepare(connection, R"sql(
@@ -2391,10 +2391,10 @@ VALUES (?1, ?2, ?3, ?4, 'running', ?5)
       sqlite3_step(insert.get()) != SQLITE_DONE) {
     return std::unexpected(constraint_error(connection, "admit engine request"));
   }
-  return engine_request_admission{.replay_ref     = std::nullopt,
-                                  .replay_kind    = std::nullopt,
-                                  .replay_failure = std::nullopt,
-                                  .row_id         = sqlite3_last_insert_rowid(connection)};
+  return engine_request_admission{.replay_ref_     = std::nullopt,
+                                  .replay_kind_    = std::nullopt,
+                                  .replay_failure_ = std::nullopt,
+                                  .row_id_         = sqlite3_last_insert_rowid(connection)};
 }
 
 auto complete_engine_request(sqlite3* connection, std::int64_t row_id, std::string_view outcome_ref,

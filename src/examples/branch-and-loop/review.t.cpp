@@ -17,10 +17,10 @@ namespace rt      = centurion::engine::runtime;
 namespace st      = centurion::engine::store;
 
 struct fixture {
-  centurion::engine::async::thread_executor executor;
-  rt::runtime                               host;
+  centurion::engine::async::thread_executor executor_;
+  rt::runtime                               host_;
 
-  fixture() : host(open(executor)) {
+  fixture() : host_(open(executor_)) {
   }
 
   static auto open(centurion::engine::async::executor& on) -> rt::runtime {
@@ -33,8 +33,8 @@ struct fixture {
 
   auto review(int approve_at, int max_rounds) -> st::workflow_run {
     auto run = example::support::run_script(
-        host, {.file_       = example::branch_and_loop::workflow_file(),
-               .input_json_ = std::format(R"({{"topic":"notes","approve_at":{},"max_rounds":{}}})", approve_at, max_rounds)});
+        host_, {.file_       = example::branch_and_loop::workflow_file(),
+                .input_json_ = std::format(R"({{"topic":"notes","approve_at":{},"max_rounds":{}}})", approve_at, max_rounds)});
     REQUIRE(run.has_value());
     return std::move(*run);
   }
@@ -59,7 +59,7 @@ TEST_CASE("branch-and-loop gives up at its cap", "[example][branch_and_loop]") {
 TEST_CASE("branch-and-loop replays to the same decisions", "[example][branch_and_loop]") {
   auto       test   = fixture{};
   auto const run    = test.review(3, 5);
-  auto const replay = test.host.replay(run.id_);
+  auto const replay = test.host_.replay(run.id_);
   REQUIRE(replay.has_value());
   CHECK(replay->verdict_ == centurion::engine::workflow::replay_verdict::consistent);
   CHECK(replay->commands_ == 6); // three rounds, a draft and a review each
