@@ -1,5 +1,5 @@
 # First-party targets. Libraries come before the domains and commands that
-# use them. See the engine's architecture (in products) for the layers and module names.
+# use them.
 
 add_subdirectory(libs)
 add_subdirectory(store)

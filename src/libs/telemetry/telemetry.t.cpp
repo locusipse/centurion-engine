@@ -287,10 +287,10 @@ TEST_CASE("settings: the endpoint, the service name and the remote opt-in", "[te
   CHECK_FALSE((*local)->allow_remote_);
 
   auto const named = telemetry::settings_from(
-      lookup_of({{"OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318"}, {"OTEL_SERVICE_NAME", "media-vault"}}),
+      lookup_of({{"OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318"}, {"OTEL_SERVICE_NAME", "library-app"}}),
       "centurion-workflow");
   REQUIRE(named);
-  CHECK((*named)->service_name_ == "media-vault");
+  CHECK((*named)->service_name_ == "library-app");
 
   auto const refused =
       telemetry::settings_from(lookup_of({{"OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.example:4318"}}), "x");
