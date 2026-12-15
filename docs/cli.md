@@ -625,8 +625,8 @@ runtime composition that carries its extensions
 (`runtime_options::extensions_`, which turns on the contract-resolving host
 surfaces) goes to a `session`, and the session builds the options `etcli::run`
 takes. The [custom-cli example](../src/examples/custom-cli/README.md) is a
-complete binary that composes `db`, `bundle` and `run` with one command of its
-own; these are its pieces.
+complete binary that composes `db`, `bundle` and `run` with a command of its own
+and a command in `run`'s group; these are its pieces.
 
 The defaults that sit in the tree are a constant, because the tree is
 (`tree_defaults`). The ones that don't (the daemon `--daemon auto` starts, its
@@ -646,7 +646,7 @@ shared options and `global_options` are generic over it (`db_family<Caps>()`,
 `global_options<defaults, Caps>()`, `declare_for<Caps>`), and the default,
 `tree_capacities`, is the one `centurion-workflow` uses, so a call without
 `<Caps>` gives that profile. A binary chooses its own when its tree is larger
-or smaller than the default; this one needs fewer commands:
+or smaller than the default; this one needs fewer commands (24):
 
 ```cpp
 inline constexpr etcli::capacities capacities{.max_text_          = 80,
@@ -668,17 +668,19 @@ The tree places each family's subtree under the root, next to the global options
 every binary has) and any command of its own:
 
 ```cpp
-inline constexpr auto tree = declare::cmd(
-    {.name_        = "custom-cli",
-     .summary_     = "A command line built from some of the engine's commands",
-     .options_     = commands::global_options<defaults, capacities>(),
-     .subcommands_ = declare::subcommands(
-         commands::db_family<capacities>(), commands::bundle_family<capacities>(), commands::run_family<capacities>(),
-         declare::cmd({.name_    = "tally",
-                       .summary_ = "count the runs the principal owns",
-                       .options_ = declare::options(declare::opt({.long_name_   = "--live",
-                                                                  .description_ = "only runs that are not finished",
-                                                                  .value_       = etcli::value_kind::boolean}))}))});
+inline constexpr auto tree =
+    declare::cmd({.name_        = "custom-cli",
+                  .summary_     = "A command line built from some of the engine's commands",
+                  .options_     = commands::global_options<defaults, capacities>(),
+                  .subcommands_ = declare::subcommands(
+                      commands::db_family<capacities>(), commands::bundle_family<capacities>(),
+                      commands::run_family<capacities>(
+                          declare::cmd({.name_ = "latest", .summary_ = "show the newest run the principal owns"})),
+                      declare::cmd({.name_    = "tally",
+                                    .summary_ = "count the runs the principal owns",
+                                    .options_ = declare::options(declare::opt({.long_name_   = "--live",
+                                                                               .description_ = "only runs that are not finished",
+                                                                               .value_       = etcli::value_kind::boolean}))}))});
 ```
 
 A command of its own declares its options with kinds
@@ -716,6 +718,57 @@ auto tally(cmd::context& invocation, tally_arguments const& arguments) -> cmd::e
 }
 ```
 
+A family function takes, after its capacity profile, subcommands of the
+consumer's own and places them in the family's group, after the engine's
+commands ([ADR-0038](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0038-a-consumer-adds-commands-to-a-family.md)).
+The tree above adds `run latest` to the engine's `run` group this way. Every
+family function takes them: `db_family`, `bundle_family`,
+`script_family`, `definition_family`, `run_family`, `interaction_family` and
+`serve_family`. Called with none, it returns the engine's own subtree, as
+`centurion-workflow` uses it. The signature is
+
+```cpp
+template <etcli::capacities Caps = tree_capacities, std::same_as<etcli::command_tree<Caps>>... Extra>
+[[nodiscard]] consteval auto run_family(Extra... extra) -> etcli::command_tree<Caps>;
+```
+
+so each extra command is a `declare_for<Caps>::cmd(...)` in the same profile,
+and one may itself have subcommands. The engine's help for the group lists the
+engine's commands, then the consumer's. A consumer cannot replace or remove one
+of the engine's commands: a name the group already has, an engine command's or
+another extra's, makes `etcli::valid` fail, which stops the build wherever the
+tree is used (`commands.t.cpp` checks it with `STATIC_CHECK_FALSE`).
+
+The extra commands' handlers are the consumer's, written as for a command of
+its own and composed in the same table with `handlers_of`, beside the
+family's entries (`run_entries` still binds `run` and the engine's `run`
+commands). `run latest` reads no values, so its handler is a plain function,
+bound with `handle`:
+
+```cpp
+// `run latest`: a command of this binary's in the engine's `run` group. It reads no values of its own, so the handler is
+// plain; it opens the same context as the engine's `run` commands.
+auto run_latest(cmd::context& invocation) -> cmd::exit_code {
+  auto host = runtime::runtime::open(invocation.options_);
+  if (!host) {
+    invocation.failure_ = std::format("error: {}", host.error().message());
+    return cmd::exit_code::failure;
+  }
+  auto runs = host->workflows().owned_runs_page(invocation.principal_,
+                                                store::run_filter{.live_only_ = false, .status_ = std::nullopt}, std::nullopt, 1);
+  if (!runs) {
+    invocation.failure_ = std::format("error: {}", runs.error().message());
+    return cmd::exit_code::failure;
+  }
+  if (runs->empty()) {
+    invocation.failure_ = "error: the principal owns no run";
+    return cmd::exit_code::failure;
+  }
+  invocation.out_ << runs->front().id_ << '\n' << std::flush;
+  return cmd::exit_code::ok;
+}
+```
+
 `run` builds the session, then one handler table from the entries of the
 families and of the command, and runs it. `handlers_of<tree>` is checked by
 etcli when it compiles: a path that names no command, a command named twice
@@ -724,12 +777,12 @@ whose subtree the tree lacks does too.
 
 ```cpp
 auto run(std::span<char const* const> argv, std::ostream& out, std::ostream& err) -> int {
-  auto       host = cmd::session{runtime::runtime_options{}, out, err};
-  auto const table =
-      cmd::handlers_of<tree>(etcli::on<"">(cmd::group(host)), cmd::db_entries(host), cmd::bundle_entries(host),
-                             cmd::run_entries(host), etcli::on<"tally">(cmd::handle(host, &tally, [](auto const& call) {
-                               return tally_arguments{cmd::field<"--live">(call)};
-                             })));
+  auto       host  = cmd::session{runtime::runtime_options{}, out, err};
+  auto const table = cmd::handlers_of<tree>(etcli::on<"">(cmd::group(host)), cmd::db_entries(host), cmd::bundle_entries(host),
+                                            cmd::run_entries(host), etcli::on<"run latest">(cmd::handle(host, &run_latest)),
+                                            etcli::on<"tally">(cmd::handle(host, &tally, [](auto const& call) {
+                                              return tally_arguments{cmd::field<"--live">(call)};
+                                            })));
   return etcli::run(tree, table, etcli::borrowed_arguments::from_process(static_cast<int>(argv.size()), argv.data()),
                     host.run_options());
 }
