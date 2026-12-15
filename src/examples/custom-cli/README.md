@@ -1,7 +1,7 @@
 # custom-cli
 
 A consumer's own command line, built from some of the engine's command
-families and one command of its own ([ADR-0037](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0037-commands-as-etcli-cpp-trees.md)).
+families and two commands of its own ([ADR-0037](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0037-commands-as-etcli-cpp-trees.md)).
 It composes `db`, `bundle` and `run` under its own defaults and adds `tally`,
 which counts the runs the principal owns, and `run latest`, a command of its own
 in the engine's `run` group
@@ -35,7 +35,7 @@ words.
 | [cli.cpp](cli.cpp) | `tally`, which reads its typed option, and `run latest`, which reads none; each opens the same context the families get; and `run`, which builds the session and the handler table and runs them with etcli |
 | [main.cpp](main.cpp) | A thin `main` over `run` |
 | [bundles/greet/](bundles/greet/bundle.json) | A bundle with no activity, so the binary needs no extension of its own |
-| [cli.t.cpp](cli.t.cpp) | Runs the command line end to end: the composed families, the families left out, the exit codes and a parse error |
+| [cli.t.cpp](cli.t.cpp) | Runs the command line end to end: the composed families, `run latest` (with no run and with one, and its place in `run`'s help), the families left out, the exit codes and a parse error |
 
 ## Walkthrough
 
@@ -67,8 +67,9 @@ parse errors are etcli's.
 
 ## Using it as a starting point
 
-Replace `tally` with your commands, add the activities your bundles call to
-the runtime options the session starts from (`runtime_options::extensions_`, as
+Replace `tally` and `run latest` with your commands (one for an engine group
+goes in the family function's arguments, as `run latest` does), add the
+activities your bundles call to the runtime options the session starts from (`runtime_options::extensions_`, as
 [hello-activity](../hello-activity/README.md) does), and give the binary its
 own module prefix and defaults. The families and the way a tree is composed
 are described in [building another binary](../../../docs/cli.md#building-another-binary).

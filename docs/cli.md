@@ -596,11 +596,13 @@ src/cmds/centurion-workflow/
   application.cppm                 tree: centurion-workflow's global options plus every family; run()
   command-surface.txt              the command paths and option names taken before ADR-0037, as test data
   centurion_workflow.t.cpp         end-to-end tests, and the surface test, through run()
-src/examples/custom-cli/           a consumer's own command line: some families and a command of its own
+src/examples/custom-cli/           a consumer's own command line: some families, a command of its own and one in `run`'s group
 ```
 
 Each `handlers/<domain>/` directory owns one command family, in three
-parts. `<domain>_family()` returns its subtree, a compile-time value. `<domain>_entries(session&)`
+parts. `<domain>_family()` returns its subtree, a compile-time value, and takes a
+consumer's extra subcommands for its group ([ADR-0038](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0038-a-consumer-adds-commands-to-a-family.md);
+[building another binary](#building-another-binary)). `<domain>_entries(session&)`
 returns its handlers, bound to a [session](#building-another-binary), as a
 tuple of `etcli::on<"path">(handler)` entries. The handlers behind them take
 `(context&, <command>_arguments const&)` and return an `exit_code`: the
