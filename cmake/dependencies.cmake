@@ -244,23 +244,6 @@ if(NOT TARGET etcli::etcli OR NOT TARGET etcli::run)
   message(FATAL_ERROR "etcli::etcli and etcli::run were not provided by vendor/.")
 endif()
 
-# CLI11: argument parsing behind centurion.engine.cli (replaces etc.argpcli).
-# Header-only; used only in the CLI module's implementation unit.
-CPMAddPackage(
-  NAME CLI11
-  VERSION 2.7.2
-  URL "https://codeload.github.com/CLIUtils/CLI11/tar.gz/refs/tags/v2.7.2"
-  URL_HASH "SHA256=46eef3101da70852ec7af026e09d485ccee81813331c8c6052d39344443b83da"
-  SYSTEM YES
-  OPTIONS
-    "CLI11_BUILD_TESTS OFF"
-    "CLI11_BUILD_EXAMPLES OFF"
-    "CLI11_BUILD_DOCS OFF"
-    "CLI11_INSTALL OFF")
-if(NOT TARGET CLI11::CLI11)
-  message(FATAL_ERROR "CLI11::CLI11 was not provided by vendor/.")
-endif()
-
 # Glaze: JSON parsing behind centurion.engine.json (replaces etc.json's
 # simdjson). Header-only; used only in the module's implementation unit.
 CPMAddPackage(
