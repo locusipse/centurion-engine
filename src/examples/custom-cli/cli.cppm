@@ -21,19 +21,35 @@ export inline constexpr commands::tree_defaults defaults{.database_variable_ = "
                                                          .principal_         = "local",
                                                          .daemon_mode_       = commands::daemon_mode::never};
 
+/// This binary's capacity profile. It holds the `db`, `bundle` and `run` families and `tally`, 23 commands, so it is
+/// smaller than the profile of `centurion-workflow` (40 commands, `commands::tree_capacities`), and its compiled tree
+/// and every handler's type are smaller with it. A consumer with more commands than the default holds chooses a larger
+/// one in the same way.
+export inline constexpr etcli::capacities capacities{.max_text_          = 80,
+                                                     .max_aliases_       = 1,
+                                                     .max_candidates_    = 4,
+                                                     .max_options_       = 6,
+                                                     .max_positionals_   = 2,
+                                                     .max_group_members_ = 2,
+                                                     .max_constraints_   = 1,
+                                                     .max_children_      = 16,
+                                                     .max_nodes_         = 24};
+
+/// The declaration helpers of that profile.
+using declare = commands::declare_for<capacities>;
+
 /// The command tree: the global options, three of the engine's families, and `tally`.
-export inline constexpr auto tree = commands::declare::cmd(
+export inline constexpr auto tree = declare::cmd(
     {.name_        = "custom-cli",
      .summary_     = "A command line built from some of the engine's commands",
-     .options_     = commands::global_options<defaults>(),
-     .subcommands_ = commands::declare::subcommands(
-         commands::db_family(), commands::bundle_family(), commands::run_family(),
-         commands::declare::cmd(
-             {.name_    = "tally",
-              .summary_ = "count the runs the principal owns",
-              .options_ = commands::declare::options(commands::declare::opt({.long_name_   = "--live",
-                                                                             .description_ = "only runs that are not finished",
-                                                                             .value_       = etcli::value_kind::boolean}))}))});
+     .options_     = commands::global_options<defaults, capacities>(),
+     .subcommands_ = declare::subcommands(
+         commands::db_family<capacities>(), commands::bundle_family<capacities>(), commands::run_family<capacities>(),
+         declare::cmd({.name_    = "tally",
+                       .summary_ = "count the runs the principal owns",
+                       .options_ = declare::options(declare::opt({.long_name_   = "--live",
+                                                                  .description_ = "only runs that are not finished",
+                                                                  .value_       = etcli::value_kind::boolean}))}))});
 
 /// Runs the command line @p argv selects.
 /// @param argv The program name, then its arguments.

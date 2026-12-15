@@ -41,25 +41,28 @@ auto bundle_publish(context& invocation, bundle_selector_arguments const& argume
 auto bundle_retire(context& invocation, bundle_selector_arguments const& arguments) -> exit_code;
 
 /// The `bundle` command and its subcommands, for a consumer's root.
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The subtree.
-export [[nodiscard]] consteval auto bundle_family() -> subtree {
-  return declare::cmd(
+export template <etcli::capacities Caps = tree_capacities>
+[[nodiscard]] consteval auto bundle_family() -> etcli::command_tree<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::cmd(
       {.name_        = "bundle",
        .summary_     = "install and manage workflow bundles",
-       .subcommands_ = declare::subcommands(
-           declare::cmd(
+       .subcommands_ = profile::subcommands(
+           profile::cmd(
                {.name_        = "install",
                 .summary_     = "install and publish a bundle directory, or a directory of them",
-                .positionals_ = declare::positionals(declare::pos({.name_ = "path", .description_ = "bundle directory"}))}),
-           declare::cmd({.name_ = "list", .summary_ = "list the bundles the principal may start"}),
-           declare::cmd(
+                .positionals_ = profile::positionals(profile::pos({.name_ = "path", .description_ = "bundle directory"}))}),
+           profile::cmd({.name_ = "list", .summary_ = "list the bundles the principal may start"}),
+           profile::cmd(
                {.name_        = "publish",
                 .summary_     = "make a version the one new starts select",
-                .positionals_ = declare::positionals(declare::pos({.name_ = "bundle", .description_ = "name@version"}))}),
-           declare::cmd(
+                .positionals_ = profile::positionals(profile::pos({.name_ = "bundle", .description_ = "name@version"}))}),
+           profile::cmd(
                {.name_        = "retire",
                 .summary_     = "stop admitting runs of a version",
-                .positionals_ = declare::positionals(declare::pos({.name_ = "bundle", .description_ = "name@version"}))}))});
+                .positionals_ = profile::positionals(profile::pos({.name_ = "bundle", .description_ = "name@version"}))}))});
 }
 
 /// The handlers of the `bundle` commands, bound to @p host, for `handlers_of`. The consumer's tree must declare

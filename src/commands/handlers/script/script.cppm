@@ -45,18 +45,23 @@ auto script_run(context& invocation, script_run_arguments const& arguments) -> e
 namespace detail {
 
 /// `--engine-version`, shared by `script check` and `script run`.
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The option.
-consteval auto engine_version_option() -> option {
-  return declare::opt({.long_name_   = "--engine-version",
+template <etcli::capacities Caps = tree_capacities>
+[[nodiscard]] consteval auto engine_version_option() -> etcli::option_node<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::opt({.long_name_   = "--engine-version",
                        .description_ = "Lua host surface, such as lua-5.5-v5 (default: the newest this binary serves)",
                        .value_       = etcli::value_kind::text,
                        .validator_   = non_empty});
 }
 
 /// `--modules`, shared by `script check` and `script run`.
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The option.
-consteval auto modules_option() -> option {
-  return declare::opt({.long_name_   = "--modules",
+template <etcli::capacities Caps = tree_capacities> [[nodiscard]] consteval auto modules_option() -> etcli::option_node<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::opt({.long_name_   = "--modules",
                        .description_ = "directory of the script's Lua modules (`require`, lua-5.5-v10 and later)",
                        .value_       = etcli::value_kind::path,
                        .validator_   = non_empty});
@@ -65,26 +70,30 @@ consteval auto modules_option() -> option {
 } // namespace detail
 
 /// The `script` command and its subcommands, for a consumer's root.
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The subtree.
-export [[nodiscard]] consteval auto script_family() -> subtree {
-  return declare::cmd(
+export template <etcli::capacities Caps = tree_capacities>
+[[nodiscard]] consteval auto script_family() -> etcli::command_tree<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::cmd(
       {.name_        = "script",
        .summary_     = "check or run a Lua script directly",
-       .subcommands_ = declare::subcommands(
-           declare::cmd({.name_    = "check",
-                         .summary_ = "evaluate a script once against an empty history, storing nothing",
-                         .options_ = declare::options(input_option(), detail::engine_version_option(), detail::modules_option()),
-                         .positionals_ = declare::positionals(declare::pos({.name_ = "file", .description_ = "Lua script"}))}),
-           declare::cmd({.name_    = "run",
+       .subcommands_ = profile::subcommands(
+           profile::cmd({.name_        = "check",
+                         .summary_     = "evaluate a script once against an empty history, storing nothing",
+                         .options_     = profile::options(input_option<Caps>(), detail::engine_version_option<Caps>(),
+                                                          detail::modules_option<Caps>()),
+                         .positionals_ = profile::positionals(profile::pos({.name_ = "file", .description_ = "Lua script"}))}),
+           profile::cmd({.name_    = "run",
                          .summary_ = "install a script as a generated definition and start a run of it",
-                         .options_ = declare::options(
-                             input_option(), detail::engine_version_option(), detail::modules_option(),
-                             declare::opt({.long_name_   = "--grants",
+                         .options_ = profile::options(
+                             input_option<Caps>(), detail::engine_version_option<Caps>(), detail::modules_option<Caps>(),
+                             profile::opt({.long_name_   = "--grants",
                                            .description_ = "the run's capability grants, as a JSON array of {capability, limits}",
                                            .value_       = etcli::value_kind::text,
                                            .validator_   = non_empty}),
-                             effects_option(), wait_option(), timeout_option(), local_option()),
-                         .positionals_ = declare::positionals(declare::pos({.name_ = "file", .description_ = "Lua script"}))}))});
+                             effects_option<Caps>(), wait_option<Caps>(), timeout_option<Caps>(), local_option<Caps>()),
+                         .positionals_ = profile::positionals(profile::pos({.name_ = "file", .description_ = "Lua script"}))}))});
 }
 
 /// The handlers of the `script` commands, bound to @p host, for `handlers_of`. The consumer's tree must declare

@@ -23,19 +23,22 @@ struct definition_modules_arguments {
 auto definition_modules(context& invocation, definition_modules_arguments const& arguments) -> exit_code;
 
 /// The `definition` command and its subcommands, for a consumer's root.
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The subtree.
-export [[nodiscard]] consteval auto definition_family() -> subtree {
-  return declare::cmd(
+export template <etcli::capacities Caps = tree_capacities>
+[[nodiscard]] consteval auto definition_family() -> etcli::command_tree<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::cmd(
       {.name_        = "definition",
        .summary_     = "inspect installed workflow definitions",
-       .subcommands_ = declare::subcommands(declare::cmd(
+       .subcommands_ = profile::subcommands(profile::cmd(
            {.name_        = "modules",
             .summary_     = "list a definition's frozen Lua modules, or print one's source",
-            .options_     = declare::options(declare::opt({.long_name_   = "--source",
+            .options_     = profile::options(profile::opt({.long_name_   = "--source",
                                                            .description_ = "print this module's stored source",
                                                            .value_       = etcli::value_kind::text,
                                                            .validator_   = non_empty})),
-            .positionals_ = declare::positionals(declare::pos({.name_ = "definition", .description_ = "definition id"}))}))});
+            .positionals_ = profile::positionals(profile::pos({.name_ = "definition", .description_ = "definition id"}))}))});
 }
 
 /// The handlers of the `definition` commands, bound to @p host, for `handlers_of`. The consumer's tree must declare

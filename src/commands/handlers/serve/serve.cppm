@@ -40,32 +40,35 @@ auto serve_stop(context& invocation, serve_stop_arguments const& arguments) -> e
 
 /// The `serve` command, with `serve status` and `serve stop`, for a consumer's root. A consumer whose daemon is
 /// another program may leave it out, or declare it again under a name of its own.
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The subtree.
-export [[nodiscard]] consteval auto serve_family() -> subtree {
-  return declare::cmd(
+export template <etcli::capacities Caps = tree_capacities>
+[[nodiscard]] consteval auto serve_family() -> etcli::command_tree<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::cmd(
       {.name_    = "serve",
        .summary_ = "run workflows and serve the socket until interrupted or idle (--idle-exit)",
-       .options_ = declare::options(declare::opt({.long_name_   = "--socket",
+       .options_ = profile::options(profile::opt({.long_name_   = "--socket",
                                                   .description_ = "socket path (default: <database>.sock)",
                                                   .value_       = etcli::value_kind::path,
                                                   .validator_   = non_empty}),
-                                    declare::opt({.long_name_     = "--max-frame-bytes",
+                                    profile::opt({.long_name_     = "--max-frame-bytes",
                                                   .description_   = "largest protocol frame, at most 64 MiB",
                                                   .value_         = etcli::value_kind::unsigned_integer,
                                                   .default_value_ = "8388608"}),
-                                    declare::opt({.long_name_   = "--remote-contracts",
+                                    profile::opt({.long_name_   = "--remote-contracts",
                                                   .description_ = "JSON file of activity contracts remote workers may serve",
                                                   .value_       = etcli::value_kind::path,
                                                   .validator_   = non_empty}),
-                                    declare::opt({.long_name_   = "--idle-exit",
+                                    profile::opt({.long_name_   = "--idle-exit",
                                                   .description_ = "retire once idle for this long, such as 0, 500ms, 60s or 5m",
                                                   .value_       = etcli::value_kind::duration})),
-       .subcommands_ = declare::subcommands(
-           declare::cmd(
+       .subcommands_ = profile::subcommands(
+           profile::cmd(
                {.name_ = "status", .summary_ = "show the daemon serving the database: its mode, why it is up, its holds"}),
-           declare::cmd({.name_    = "stop",
+           profile::cmd({.name_    = "stop",
                          .summary_ = "stop the daemon serving the database, and wait for it to exit",
-                         .options_ = declare::options(declare::opt({.long_name_     = "--timeout",
+                         .options_ = profile::options(profile::opt({.long_name_     = "--timeout",
                                                                     .description_   = "seconds to wait for it to exit",
                                                                     .value_         = etcli::value_kind::unsigned_integer,
                                                                     .default_value_ = "30"}))}))});

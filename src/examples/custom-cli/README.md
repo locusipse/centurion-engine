@@ -27,7 +27,7 @@ words.
 
 | File | What it is |
 |---|---|
-| [cli.cppm](cli.cppm) | The binary's defaults, its command tree (the global options, three families and `tally`) and `run` |
+| [cli.cppm](cli.cppm) | The binary's defaults, its capacity profile (23 commands, smaller than the default's 40), its command tree (the global options, three families and `tally`) and `run` |
 | [cli.cpp](cli.cpp) | `tally`, which reads its typed option and opens the same context the families get, and `run`, which builds the session and the handler table and runs them with etcli |
 | [main.cpp](main.cpp) | A thin `main` over `run` |
 | [bundles/greet/](bundles/greet/bundle.json) | A bundle with no activity, so the binary needs no extension of its own |

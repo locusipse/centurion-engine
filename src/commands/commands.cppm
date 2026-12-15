@@ -24,6 +24,8 @@ import std;
 
 namespace centurion::engine::commands {
 
+// Each family's subtree function (a template over the consumer's capacity profile) and its entries function, re-exported
+// from the handler modules into this namespace, where a consumer names them.
 export using handlers::db_family;
 export using handlers::db_entries;
 export using handlers::bundle_family;

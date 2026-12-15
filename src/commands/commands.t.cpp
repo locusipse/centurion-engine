@@ -154,3 +154,68 @@ TEST_CASE("an exception a command lets out is an error on stderr and exit code 1
   CHECK(thrown.err_ == "error: boom\n");
   CHECK(thrown.out_.empty());
 }
+
+namespace {
+
+// A consumer whose tree outgrows the default profile (40 nodes, 8 options of 80 characters): every family, and two
+// groups of its own with six commands, in a profile it chose.
+constexpr etcli::capacities roomy{.max_text_          = 96,
+                                  .max_aliases_       = 1,
+                                  .max_candidates_    = 4,
+                                  .max_options_       = 10,
+                                  .max_positionals_   = 3,
+                                  .max_group_members_ = 2,
+                                  .max_constraints_   = 1,
+                                  .max_children_      = 24,
+                                  .max_nodes_         = 64};
+
+constexpr auto roomy_tree = [] {
+  using roomy_declare = commands::declare_for<roomy>;
+  return roomy_declare::cmd(
+      {.name_        = "consumer",
+       .summary_     = "a consumer binary with many commands of its own",
+       .options_     = commands::global_options<variable_defaults, roomy>(),
+       .subcommands_ = roomy_declare::subcommands(
+           commands::db_family<roomy>(), commands::bundle_family<roomy>(), commands::script_family<roomy>(),
+           commands::definition_family<roomy>(), commands::run_family<roomy>(), commands::interaction_family<roomy>(),
+           commands::serve_family<roomy>(),
+           roomy_declare::cmd({.name_        = "terminal",
+                               .summary_     = "terminal sessions",
+                               .subcommands_ = roomy_declare::subcommands(
+                                   roomy_declare::cmd({.name_ = "attach", .summary_ = "attach to a session"}),
+                                   roomy_declare::cmd({.name_ = "list", .summary_ = "list sessions"}))}),
+           roomy_declare::cmd(
+               {.name_        = "colours",
+                .summary_     = "colour checks",
+                .subcommands_ = roomy_declare::subcommands(
+                    roomy_declare::cmd({.name_ = "inspect", .summary_ = "inspect a palette"}),
+                    roomy_declare::cmd({.name_ = "preflight", .summary_ = "check a palette before a run"}),
+                    roomy_declare::cmd({.name_ = "run-reviewed", .summary_ = "run with a reviewed palette"}),
+                    roomy_declare::cmd({.name_ = "codex-interactive", .summary_ = "run codex interactively"}))}))});
+}();
+
+} // namespace
+
+TEST_CASE("a consumer chooses its own capacity profile and composes every family with many commands of its own", "[commands]") {
+  // The default tree has 40 nodes and the families need 33 of them: this one has 42, so only a larger profile holds it.
+  STATIC_CHECK(etcli::valid(roomy_tree));
+  STATIC_CHECK(roomy_tree.size() > commands::tree_capacities.max_nodes_);
+  auto const space = scratch{};
+  auto const own   = [](auto& host) {
+    return etcli::on<"colours preflight">([&host](auto const& call) -> etcli::handler_result {
+      auto invocation = host.open(commands::globals_of(call));
+      invocation.out_ << "preflight for " << invocation.principal_ << '\n';
+      return {};
+    });
+  };
+  auto const database = (space.path_ / "roomy.db").string();
+  auto const entries  = [](auto& host) { return commands::engine_entries(host); };
+  auto const status   = run_words<roomy_tree>({"--database", database, "db", "migrate"}, entries, own);
+  CHECK(status.code_ == 0);
+  auto const said = run_words<roomy_tree>({"--database", database, "--principal", "ada", "colours", "preflight"}, entries, own);
+  CHECK(said.code_ == 0);
+  CHECK(said.out_ == "preflight for ada\n");
+  // The families' own typed values are checked in this tree too.
+  auto const bad = run_words<roomy_tree>({"--database", database, "run", "start", "x", "--timeout", "soon"}, entries, own);
+  CHECK(bad.code_ == static_cast<int>(commands::exit_code::usage));
+}

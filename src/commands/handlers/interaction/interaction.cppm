@@ -36,28 +36,31 @@ auto interaction_list(context& invocation, interaction_list_arguments const& arg
 auto interaction_answer(context& invocation, interaction_answer_arguments const& arguments) -> exit_code;
 
 /// The `interaction` command and its subcommands, for a consumer's root.
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The subtree.
-export [[nodiscard]] consteval auto interaction_family() -> subtree {
-  return declare::cmd(
+export template <etcli::capacities Caps = tree_capacities>
+[[nodiscard]] consteval auto interaction_family() -> etcli::command_tree<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::cmd(
       {.name_        = "interaction",
        .summary_     = "list and answer the questions runs ask (workflow.interact)",
-       .subcommands_ = declare::subcommands(
-           declare::cmd({.name_    = "list",
+       .subcommands_ = profile::subcommands(
+           profile::cmd({.name_    = "list",
                          .summary_ = "list interactions of runs you own, oldest first",
-                         .options_ = declare::options(declare::opt({.long_name_     = "--status",
+                         .options_ = profile::options(profile::opt({.long_name_     = "--status",
                                                                     .description_   = "which interactions to list",
                                                                     .value_         = etcli::value_kind::choice,
                                                                     .default_value_ = "pending",
-                                                                    .completion_    = declare::choice_completion(
+                                                                    .completion_    = profile::choice_completion(
                                                                         "pending", "answered", "expired", "cancelled")}),
-                                                      lineage_option())}),
-           declare::cmd(
+                                                      lineage_option<Caps>())}),
+           profile::cmd(
                {.name_        = "answer",
                 .summary_     = "answer an interaction; its run continues at the next scheduler pass",
-                .options_     = declare::options(lineage_option(), key_option()),
-                .positionals_ = declare::positionals(
-                    declare::pos({.name_ = "interaction", .description_ = "interaction identifier"}),
-                    declare::pos({.name_ = "answer", .description_ = "approve or reject, one of the choices, or any text"}))}))});
+                .options_     = profile::options(lineage_option<Caps>(), key_option<Caps>()),
+                .positionals_ = profile::positionals(
+                    profile::pos({.name_ = "interaction", .description_ = "interaction identifier"}),
+                    profile::pos({.name_ = "answer", .description_ = "approve or reject, one of the choices, or any text"}))}))});
 }
 
 /// The handlers of the `interaction` commands, bound to @p host, for `handlers_of`. The consumer's tree must declare

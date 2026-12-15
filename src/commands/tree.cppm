@@ -17,9 +17,10 @@ import etcli.run;
 
 namespace centurion::engine::commands {
 
-/// The capacity profile of every tree that holds the engine's families. The root and the engine's families fill 33 of the nodes,
-/// so a consumer has 7 more for its own commands. A tree is a template argument and its size is part of every
-/// handler's type, so the bounds are kept as small as the families allow.
+/// The default capacity profile, which `centurion-workflow` uses. The root and the engine's families fill 33 of its 40
+/// nodes. A tree is a template argument and its size is part of every handler's type, so the default is as small as the
+/// families allow. A consumer whose tree is larger (more commands of its own, longer help text) declares a profile of its
+/// own and passes it to the families, `global_options` and `declare_for`: they are generic over it.
 export inline constexpr etcli::capacities tree_capacities{.max_text_          = 80,
                                                           .max_aliases_       = 1,
                                                           .max_candidates_    = 4,
@@ -30,12 +31,17 @@ export inline constexpr etcli::capacities tree_capacities{.max_text_          = 
                                                           .max_children_      = 16,
                                                           .max_nodes_         = 40};
 
-/// The declaration helpers of that profile: `declare::cmd`, `declare::opt`, `declare::pos`, `declare::options`,
-/// `declare::subcommands` and the rest of etcli's authoring verbs, each with `tree_capacities` applied.
-export using declare = etcli::declaration_profile<tree_capacities>;
+/// The declaration helpers of a capacity profile: `declare_for<Caps>::cmd`, `::opt`, `::pos`, `::options`,
+/// `::subcommands` and the rest of etcli's authoring verbs, each with `Caps` applied.
+/// @tparam Caps The profile.
+export template <etcli::capacities Caps> using declare_for = etcli::declaration_profile<Caps>;
 
-/// A command, with its subtree, in the engine's capacity profile: what a family function returns.
-export using subtree = etcli::command_tree<tree_capacities>;
+/// The declaration helpers of the default profile (`declare_for<tree_capacities>`).
+export using declare = declare_for<tree_capacities>;
+
+/// A command, with its subtree, in a capacity profile: what a family function returns.
+/// @tparam Caps The profile.
+export template <etcli::capacities Caps = tree_capacities> using subtree = etcli::command_tree<Caps>;
 
 /// A consumer's defaults for the options that sit in its tree (ADR-0025, ADR-0037): the database's environment variable
 /// and file, the default principal, and `--daemon`'s default. A constant, because the tree is, and a structural value, so
@@ -63,41 +69,47 @@ export constexpr auto non_empty(std::string_view text) noexcept -> std::optional
 /// command. They come first, in that order, so a handler finds them in the root's result; a consumer may add options
 /// of its own after them. Every command inherits them, and they are accepted before or after the command words.
 /// @tparam Defaults The consumer's defaults.
-/// @tparam Own The consumer's own global options, from `declare::opt`.
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
+/// @tparam Own The consumer's own global options, from `declare_for<Caps>::opt`.
 /// @param own The consumer's own global options.
 /// @return The root's options.
-export template <tree_defaults Defaults, typename... Own>
-[[nodiscard]] consteval auto global_options(Own... own) -> etcli::option_set<tree_capacities> {
-  return declare::options(
-      declare::opt({.long_name_     = "--database",
+export template <tree_defaults Defaults, etcli::capacities Caps = tree_capacities, typename... Own>
+[[nodiscard]] consteval auto global_options(Own... own) -> etcli::option_set<Caps> {
+  using profile = declare_for<Caps>;
+  return profile::options(
+      profile::opt({.long_name_     = "--database",
                     .description_   = "SQLite database file",
                     .value_         = etcli::value_kind::path,
                     .default_value_ = Defaults.database_file_.view(),
                     .environment_   = Defaults.database_variable_.view()}),
-      declare::opt({.long_name_     = "--principal",
+      profile::opt({.long_name_     = "--principal",
                     .description_   = "acting principal",
                     .value_         = etcli::value_kind::text,
                     .default_value_ = Defaults.principal_.view()}),
-      declare::opt({.long_name_ = "--json", .description_ = "machine-readable output", .value_ = etcli::value_kind::boolean}),
-      declare::opt({.long_name_     = "--daemon",
+      profile::opt({.long_name_ = "--json", .description_ = "machine-readable output", .value_ = etcli::value_kind::boolean}),
+      profile::opt({.long_name_     = "--daemon",
                     .description_   = "how a command reaches the engine daemon",
                     .value_         = etcli::value_kind::choice,
                     .default_value_ = daemon_mode_name(Defaults.daemon_mode_),
-                    .completion_    = declare::choice_completion("never", "join", "auto")}),
-      declare::opt({.long_name_     = "--daemon-wait",
+                    .completion_    = profile::choice_completion("never", "join", "auto")}),
+      profile::opt({.long_name_     = "--daemon-wait",
                     .description_   = "how long to wait for a daemon to answer, such as 10s",
                     .value_         = etcli::value_kind::duration,
                     .default_value_ = "10s"}),
       own...);
 }
 
-/// The option type of the engine's profile, as the families' shared options return it.
-export using option = etcli::option_node<tree_capacities>;
+/// The option type of a profile, as the families' shared options return it.
+/// @tparam Caps The profile.
+export template <etcli::capacities Caps = tree_capacities> using option = etcli::option_node<Caps>;
 
 /// `--input JSON`: a start's input, `{}` unless given.
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The option.
-export [[nodiscard]] consteval auto input_option() -> option {
-  return declare::opt({.long_name_     = "--input",
+export template <etcli::capacities Caps = tree_capacities>
+[[nodiscard]] consteval auto input_option() -> etcli::option_node<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::opt({.long_name_     = "--input",
                        .description_   = "input JSON",
                        .value_         = etcli::value_kind::text,
                        .default_value_ = "{}",
@@ -105,54 +117,71 @@ export [[nodiscard]] consteval auto input_option() -> option {
 }
 
 /// `--effects JSON` of a start (ADR-0032): what the run records of its capability calls, in the protocol's shape
-/// (docs/cli.md, "run start").
+/// (docs/cli.md, "Commands").
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The option.
-export [[nodiscard]] consteval auto effects_option() -> option {
-  return declare::opt({.long_name_   = "--effects",
+export template <etcli::capacities Caps = tree_capacities>
+[[nodiscard]] consteval auto effects_option() -> etcli::option_node<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::opt({.long_name_   = "--effects",
                        .description_ = "effect log settings as JSON: capture, retention_ms, unclear, park_timeout_ms",
                        .value_       = etcli::value_kind::text,
                        .validator_   = non_empty});
 }
 
 /// `--key KEY`: the idempotency key of a start or a control; a new one when not given.
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The option.
-export [[nodiscard]] consteval auto key_option() -> option {
-  return declare::opt({.long_name_   = "--key",
+export template <etcli::capacities Caps = tree_capacities> [[nodiscard]] consteval auto key_option() -> etcli::option_node<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::opt({.long_name_   = "--key",
                        .description_ = "idempotency key (default: a new one)",
                        .value_       = etcli::value_kind::text,
                        .validator_   = non_empty});
 }
 
 /// `--lineage REF`: the lineage reference the caller acts through.
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The option.
-export [[nodiscard]] consteval auto lineage_option() -> option {
-  return declare::opt({.long_name_   = "--lineage",
+export template <etcli::capacities Caps = tree_capacities>
+[[nodiscard]] consteval auto lineage_option() -> etcli::option_node<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::opt({.long_name_   = "--lineage",
                        .description_ = "lineage reference the caller acts through",
                        .value_       = etcli::value_kind::text,
                        .validator_   = non_empty});
 }
 
 /// `--wait`: follow a start until the run settles.
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The option.
-export [[nodiscard]] consteval auto wait_option() -> option {
-  return declare::opt({.long_name_   = "--wait",
+export template <etcli::capacities Caps = tree_capacities>
+[[nodiscard]] consteval auto wait_option() -> etcli::option_node<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::opt({.long_name_   = "--wait",
                        .description_ = "wait until the run settles (through the daemon when one serves the database)",
                        .value_       = etcli::value_kind::boolean});
 }
 
 /// `--timeout SECONDS`: how long `--wait` waits, 600 unless given.
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The option.
-export [[nodiscard]] consteval auto timeout_option() -> option {
-  return declare::opt({.long_name_     = "--timeout",
+export template <etcli::capacities Caps = tree_capacities>
+[[nodiscard]] consteval auto timeout_option() -> etcli::option_node<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::opt({.long_name_     = "--timeout",
                        .description_   = "seconds to wait with --wait",
                        .value_         = etcli::value_kind::unsigned_integer,
                        .default_value_ = "600"});
 }
 
 /// `--local`: start and evaluate in this process.
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The option.
-export [[nodiscard]] consteval auto local_option() -> option {
-  return declare::opt({.long_name_   = "--local",
+export template <etcli::capacities Caps = tree_capacities>
+[[nodiscard]] consteval auto local_option() -> etcli::option_node<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::opt({.long_name_   = "--local",
                        .description_ = "start and evaluate in this process; refused while a daemon serves the database",
                        .value_       = etcli::value_kind::boolean});
 }

@@ -123,83 +123,89 @@ auto run_export(context& invocation, run_id_arguments const& arguments) -> exit_
 namespace detail {
 
 /// The `run` positional every command on one run takes.
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The positional.
-consteval auto run_positional() -> etcli::positional_node<tree_capacities> {
-  return declare::pos({.name_ = "run", .description_ = "workflow run identifier"});
+template <etcli::capacities Caps = tree_capacities>
+[[nodiscard]] consteval auto run_positional() -> etcli::positional_node<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::pos({.name_ = "run", .description_ = "workflow run identifier"});
 }
 
 } // namespace detail
 
 /// The `run` command and its subcommands, for a consumer's root.
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The subtree.
-export [[nodiscard]] consteval auto run_family() -> subtree {
-  return declare::cmd(
+export template <etcli::capacities Caps = tree_capacities>
+[[nodiscard]] consteval auto run_family() -> etcli::command_tree<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::cmd(
       {.name_        = "run",
        .summary_     = "start, inspect, control and replay workflow runs",
-       .subcommands_ = declare::subcommands(
-           declare::cmd({.name_        = "start",
+       .subcommands_ = profile::subcommands(
+           profile::cmd({.name_        = "start",
                          .summary_     = "start a run of an installed bundle",
-                         .options_     = declare::options(input_option(), key_option(), wait_option(), timeout_option(),
-                                                          local_option(), effects_option()),
-                         .positionals_ = declare::positionals(
-                             declare::pos({.name_ = "bundle", .description_ = "name (published version) or name@version"}))}),
-           declare::cmd(
+                         .options_     = profile::options(input_option<Caps>(), key_option<Caps>(), wait_option<Caps>(),
+                                                          timeout_option<Caps>(), local_option<Caps>(), effects_option<Caps>()),
+                         .positionals_ = profile::positionals(
+                             profile::pos({.name_ = "bundle", .description_ = "name (published version) or name@version"}))}),
+           profile::cmd(
                {.name_    = "list",
                 .summary_ = "list runs that are not finished (or every run, newest first)",
-                .options_ = declare::options(declare::opt(
+                .options_ = profile::options(profile::opt(
                     {.long_name_ = "--all", .description_ = "include finished runs", .value_ = etcli::value_kind::boolean}))}),
-           declare::cmd(
-               {.name_ = "show", .summary_ = "show a run", .positionals_ = declare::positionals(detail::run_positional())}),
-           declare::cmd({.name_        = "effects",
+           profile::cmd(
+               {.name_ = "show", .summary_ = "show a run", .positionals_ = profile::positionals(detail::run_positional<Caps>())}),
+           profile::cmd({.name_        = "effects",
                          .summary_     = "list a run's capability calls in order, from its effect log",
-                         .options_     = declare::options(declare::opt({.long_name_   = "--activity",
+                         .options_     = profile::options(profile::opt({.long_name_   = "--activity",
                                                                         .description_ = "only this activity's calls",
                                                                         .value_       = etcli::value_kind::text,
                                                                         .validator_   = non_empty})),
-                         .positionals_ = declare::positionals(detail::run_positional())}),
-           declare::cmd({.name_ = "prune-effects", .summary_ = "drop the recorded payloads each run's retention allows"}),
-           declare::cmd({.name_        = "history",
+                         .positionals_ = profile::positionals(detail::run_positional<Caps>())}),
+           profile::cmd({.name_ = "prune-effects", .summary_ = "drop the recorded payloads each run's retention allows"}),
+           profile::cmd({.name_        = "history",
                          .summary_     = "print a run's event history",
-                         .positionals_ = declare::positionals(detail::run_positional())}),
-           declare::cmd({.name_        = "pause",
+                         .positionals_ = profile::positionals(detail::run_positional<Caps>())}),
+           profile::cmd({.name_        = "pause",
                          .summary_     = "pause a run at its next safe point",
-                         .options_     = declare::options(lineage_option(), key_option()),
-                         .positionals_ = declare::positionals(detail::run_positional())}),
-           declare::cmd({.name_        = "resume",
+                         .options_     = profile::options(lineage_option<Caps>(), key_option<Caps>()),
+                         .positionals_ = profile::positionals(detail::run_positional<Caps>())}),
+           profile::cmd({.name_        = "resume",
                          .summary_     = "resume a paused run",
-                         .options_     = declare::options(lineage_option(), key_option()),
-                         .positionals_ = declare::positionals(detail::run_positional())}),
-           declare::cmd({.name_        = "cancel",
+                         .options_     = profile::options(lineage_option<Caps>(), key_option<Caps>()),
+                         .positionals_ = profile::positionals(detail::run_positional<Caps>())}),
+           profile::cmd({.name_        = "cancel",
                          .summary_     = "cancel a run and the activities it owns",
-                         .options_     = declare::options(lineage_option(), key_option(),
-                                                          declare::opt({.long_name_   = "--reason",
+                         .options_     = profile::options(lineage_option<Caps>(), key_option<Caps>(),
+                                                          profile::opt({.long_name_   = "--reason",
                                                                         .description_ = "why",
                                                                         .value_       = etcli::value_kind::text,
                                                                         .validator_   = non_empty})),
-                         .positionals_ = declare::positionals(detail::run_positional())}),
-           declare::cmd(
+                         .positionals_ = profile::positionals(detail::run_positional<Caps>())}),
+           profile::cmd(
                {.name_        = "signal",
                 .summary_     = "send a signal to a run's inbox (workflow.receive takes it)",
-                .options_     = declare::options(declare::opt({.long_name_     = "--payload",
+                .options_     = profile::options(profile::opt({.long_name_     = "--payload",
                                                                .description_   = "payload JSON",
                                                                .value_         = etcli::value_kind::text,
                                                                .default_value_ = "{}",
                                                                .validator_     = non_empty}),
-                                                 lineage_option(), key_option()),
-                .positionals_ = declare::positionals(
-                    detail::run_positional(),
-                    declare::pos({.name_ = "name", .description_ = "signal name: letters, digits, '.', ':', '_' and '-'"}))}),
-           declare::cmd(
+                                                 lineage_option<Caps>(), key_option<Caps>()),
+                .positionals_ = profile::positionals(
+                    detail::run_positional<Caps>(),
+                    profile::pos({.name_ = "name", .description_ = "signal name: letters, digits, '.', ':', '_' and '-'"}))}),
+           profile::cmd(
                {.name_    = "replay",
                 .summary_ = "re-evaluate a run against its frozen source and report any divergence",
-                .options_ = declare::options(declare::opt({.long_name_   = "--source",
+                .options_ = profile::options(profile::opt({.long_name_   = "--source",
                                                            .description_ = "replay this Lua file instead of the frozen source",
                                                            .value_       = etcli::value_kind::path,
                                                            .validator_   = non_empty})),
-                .positionals_ = declare::positionals(detail::run_positional())}),
-           declare::cmd({.name_        = "export",
+                .positionals_ = profile::positionals(detail::run_positional<Caps>())}),
+           profile::cmd({.name_        = "export",
                          .summary_     = "write a run's definition, history, activities and interactions as JSON lines",
-                         .positionals_ = declare::positionals(detail::run_positional())}))});
+                         .positionals_ = profile::positionals(detail::run_positional<Caps>())}))});
 }
 
 namespace detail {

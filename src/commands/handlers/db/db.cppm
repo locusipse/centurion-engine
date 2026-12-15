@@ -20,13 +20,15 @@ auto db_migrate(context& invocation) -> exit_code;
 auto db_status(context& invocation) -> exit_code;
 
 /// The `db` command and its subcommands, for a consumer's root.
+/// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The subtree.
-export [[nodiscard]] consteval auto db_family() -> subtree {
-  return declare::cmd({.name_        = "db",
+export template <etcli::capacities Caps = tree_capacities> [[nodiscard]] consteval auto db_family() -> etcli::command_tree<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::cmd({.name_        = "db",
                        .summary_     = "create and inspect the engine schema",
-                       .subcommands_ = declare::subcommands(
-                           declare::cmd({.name_ = "migrate", .summary_ = "apply pending engine migrations"}),
-                           declare::cmd({.name_ = "status", .summary_ = "list engine migrations and whether each is applied"}))});
+                       .subcommands_ = profile::subcommands(
+                           profile::cmd({.name_ = "migrate", .summary_ = "apply pending engine migrations"}),
+                           profile::cmd({.name_ = "status", .summary_ = "list engine migrations and whether each is applied"}))});
 }
 
 /// The handlers of the `db` commands, bound to @p host, for `handlers_of`. The consumer's tree must declare
