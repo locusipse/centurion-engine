@@ -21,6 +21,7 @@ installed. The policy is in the
 | [Glaze](https://github.com/stephenberry/glaze) | 9.1.0 | `centurion.engine.json` (header-only, implementation unit only) | `55f8a675397c505f9bee6c160e1c26b0085868f185d04d7a7727531fdbff4bd4` |
 | [Quill](https://github.com/odygrd/quill) | 13.1.0 | `centurion.engine.log`'s default sink | `a08b93bafc7e712b28eb47e4a1ed9b60fc01ac7fad3ce269f1f100560a506a85` |
 | [CLI11](https://github.com/CLIUtils/CLI11) | 2.7.2 | `centurion.engine.cli` (header-only, `cli.cpp` only) | `46eef3101da70852ec7af026e09d485ccee81813331c8c6052d39344443b83da` |
+| [etcli-cpp](https://github.com/locusipse/etcli-cpp) | 0.1.0 (the commit archive `3c15153`; the v0.1.0 tag archive replaces it before this change merges) | `centurion.engine.commands` and every binary built on it: its modules `etcli` and `etcli.run`, as `etcli::etcli` and `etcli::run` (its own CMake; tests off, [ADR-0037](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0037-commands-as-etcli-cpp-trees.md)) | `ab540a6b696f9d5bc06ec45e3938e344734898bd36282e009b582af53d7164cc` |
 | Catch2 | 3.16.1 | tests only (`BUILD_TESTING`, top-level builds) | `d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d` |
 
 Botan is used only through `centurion.engine.crypto`, which generates a

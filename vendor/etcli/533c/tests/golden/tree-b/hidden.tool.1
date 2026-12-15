@@ -1,0 +1,82 @@
+.TH "TOOL" "1" "1970-01-01" "" ""
+.SH NAME
+tool \- Tree B: hidden, deprecated, inherited and escaped
+.SH SYNOPSIS
+.B tool
+.RI " [OPTIONS] <command>"
+.SH DESCRIPTION
+Tree B: hidden, deprecated, inherited and escaped
+.SH COMMANDS
+.TP
+.B group, g, grp
+Parent command
+.TP
+.B secret
+Hidden command
+.TP
+.B legacy
+Old command
+Deprecated; use group; Gone soon..
+.SH OPTIONS
+.TP
+.B \-\-global, \-g
+type: bool
+Global flag
+.TP
+.B \-\-quiet
+type: bool
+Hidden flag
+.TP
+.B \-\-old
+type: bool
+Legacy flag
+Deprecated; use --new; Replaced..
+.TP
+.B \-\-level N, \-l N
+type: int, value: N
+Verbosity level
+.TP
+.B \-\-out FILE
+type: string, value: FILE
+Write to C:\etmp "quoted"	and tabbed
+.TP
+.B \-\-workdir PATH
+type: path, value: PATH, default: "\&."
+Working directory
+.SH FLAG GROUPS
+.TP
+.B level-or-out
+mutually exclusive: \-\-level, \-\-out
+.SH ENVIRONMENT
+.TP
+.B TOOL_LEVEL
+Fallback source for \-\-level when invoked through cli.run. The runner applies env-backed values on the resolved command path before parsing. The low-level parse/dispatch APIs do not read the environment.
+.SH NOTES
+\&.Starts with a dot
+.PP
+\&'Starts with a tick and a \e backslash
+.SH FILES
+.TP
+.I /etc/tool.conf
+.TP
+.I ~/.toolrc
+.SH PROJECT
+.TP
+.B Homepage
+https://example.test/b
+.TP
+.B Source
+https://example.test/b/src
+.TP
+.B Version
+1.2.3
+.SH BUGS
+Report at the tracker.
+.SH AUTHORS
+A. Author
+.PP
+B. Author
+.SH COPYRIGHT
+Copyright 2026
+.PP
+License: MIT

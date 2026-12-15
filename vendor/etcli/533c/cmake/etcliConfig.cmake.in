@@ -1,0 +1,16 @@
+@PACKAGE_INIT@
+
+# etcli is a C++26 module library: consuming it requires a toolchain that
+# can build module interface units and a generator that scans for module
+# dependencies. Fail with a readable message rather than letting the
+# consumer discover this as an inscrutable link error.
+if(NOT CMAKE_CXX_SCAN_FOR_MODULES)
+  message(WARNING
+    "etcli: CMAKE_CXX_SCAN_FOR_MODULES is OFF in the consuming project. "
+    "etcli exports C++ module interface units and cannot be imported "
+    "without module dependency scanning (Ninja generator required).")
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/etcliTargets.cmake")
+
+check_required_components(etcli)

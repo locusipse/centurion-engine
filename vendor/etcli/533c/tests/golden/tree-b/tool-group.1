@@ -1,0 +1,42 @@
+.TH "TOOL-GROUP" "1" "1970-01-01" "" ""
+.SH NAME
+tool-group \- Parent command
+.SH SYNOPSIS
+.B tool group
+.RI " [OPTIONS] <command>"
+.SH DESCRIPTION
+Longer prose about the parent.
+.SH COMMANDS
+.TP
+.B run
+Leaf command
+.SH OPTIONS
+.TP
+.B \-\-global, \-g
+type: bool
+Global flag
+.TP
+.B \-\-old
+type: bool
+Legacy flag
+Deprecated; use --new; Replaced..
+.TP
+.B \-\-level N, \-l N
+type: int, value: N
+Verbosity level
+.TP
+.B \-\-out FILE
+type: string, value: FILE
+Write to C:\etmp "quoted"	and tabbed
+.TP
+.B \-\-workdir PATH
+type: path, value: PATH, default: "\&."
+Working directory
+.TP
+.B \-\-profile VALUE
+type: string, value: VALUE
+Profile name
+.SH ENVIRONMENT
+.TP
+.B TOOL_LEVEL
+Fallback source for \-\-level when invoked through cli.run. The runner applies env-backed values on the resolved command path before parsing. The low-level parse/dispatch APIs do not read the environment.

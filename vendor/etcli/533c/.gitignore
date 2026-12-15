@@ -1,0 +1,77 @@
+# ============================================================================
+# CMake
+# ============================================================================
+
+# Out-of-source CMake build trees (CMakePresets.json: build/<preset>).
+/build/
+
+# clangd convenience symlink, recreated by CMakeLists.txt on every configure
+# — always points at whichever build/<preset> tree was configured most
+# recently.
+/compile_commands.json
+
+# Doxyfile.lint's OUTPUT_DIRECTORY.
+/doxygen-lint-output/
+
+# ============================================================================
+# Vendored dependency sources
+# ============================================================================
+#
+# NOT ignored: cmake/dependencies.cmake points CPM_SOURCE_CACHE at vendor/
+# and that tree — sources, .hash, and .lock alike — is committed on purpose,
+# so a configured build never touches the network. Same arrangement as
+# planar's vendor/ tree. Only a stray nested checkout is excluded.
+vendor/**/.git/
+
+# ============================================================================
+# Editor / OS clutter
+# ============================================================================
+
+.DS_Store
+*.swp
+*.swo
+.idea/
+.vscode/
+.cache/
+
+# ============================================================================
+# Worktrees
+# ============================================================================
+
+.worktrees/
+
+# C++ (cpp:gitignore)
+*.d
+*.slo
+*.lo
+*.o
+*.obj
+*.gch
+*.pch
+*.ilk
+*.pdb
+*.so
+*.dylib
+*.dll
+*.so.*
+*.mod
+*.smod
+*.lai
+*.la
+*.a
+*.lib
+*.exe
+*.out
+*.app
+/build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+install_manifest.txt
+CMakeUserPresets.json
+external/
+*.tmp
+*.log
+*.bak
+*.dwo
+Testing/

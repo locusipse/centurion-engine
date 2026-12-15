@@ -228,6 +228,22 @@ if(re2_ADDED)
     absl::synchronization)
 endif()
 
+# etcli-cpp: the command-line library behind the engine's commands and every binary built on them (ADR-0037). It is a
+# first-party library that is a CMake project of its own: its modules `etcli` and `etcli.run` come as `etcli::etcli` and
+# `etcli::run`. Interim pin: the commit archive of its main branch, moved to the v0.1.0 tag archive before merge.
+CPMAddPackage(
+  NAME etcli
+  VERSION 0.1.0
+  URL "https://github.com/locusipse/etcli-cpp/archive/3c15153d15be8b13665e4ee2f1d5f6caa826d251.tar.gz"
+  URL_HASH "SHA256=ab540a6b696f9d5bc06ec45e3938e344734898bd36282e009b582af53d7164cc"
+  SYSTEM YES
+  EXCLUDE_FROM_ALL YES
+  OPTIONS
+    "ETCLI_BUILD_TESTS OFF")
+if(NOT TARGET etcli::etcli OR NOT TARGET etcli::run)
+  message(FATAL_ERROR "etcli::etcli and etcli::run were not provided by vendor/.")
+endif()
+
 # CLI11: argument parsing behind centurion.engine.cli (replaces etc.argpcli).
 # Header-only; used only in the CLI module's implementation unit.
 CPMAddPackage(

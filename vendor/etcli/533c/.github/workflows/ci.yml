@@ -1,0 +1,78 @@
+name: ci
+
+# etcli is macOS/Apple-Silicon-only today, by the same honesty that governs
+# docs/toolchain-parity.md: a Linux row exists in that document only as a
+# specification, and an unverified CI lane would turn it into a claim. When a
+# Linux lane is verified locally, it gets a job here — not before.
+
+# Manual trigger only, by policy: CI does not run automatically on pushes or
+# pull requests. Automatic runs flood the feedback loop of agents and people
+# working on a branch with notifications. The gates below run locally before
+# a change is reported done; run this workflow by hand (workflow_dispatch)
+# when a hosted run is wanted.
+#
+# The same gates, locally:
+#   make toolchain-check && make lint && make test && make asan && make release
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # `llvm` (not `llvm@22`) so the keg-only prefix is the one
+      # CMakePresets.json expects: /opt/homebrew/opt/llvm. The pin is enforced
+      # by the probe below rather than by the formula name, which means an
+      # upstream move to LLVM 23 fails loudly with instructions instead of
+      # silently building against an unverified compiler.
+      - name: Install toolchain
+        run: brew install cmake ninja llvm doxygen
+
+      # Fails if the toolchain drifted off the documented pin; reports (and
+      # does not fail) when P2996 reflection becomes available. See
+      # scripts/toolchain-probe.sh for why good news must not be a red build.
+      - name: Verify pinned toolchain and probe for reflection
+        run: ./scripts/toolchain-probe.sh
+
+      - name: Configure debug
+        run: cmake --preset debug
+
+      # Before the test lane: a formatting or documentation failure should be
+      # reported in seconds rather than after three full builds. clang-tidy
+      # needs a BUILT tree, so `make lint` runs after the debug build below.
+      - name: Build debug
+        run: cmake --build --preset debug
+
+      - name: Lint (clang-format, clang-tidy, doxygen)
+        run: make lint
+
+      # Includes the compile-fail lane (34 fixtures that must NOT compile),
+      # the installed-package consumer gate, and the deterministic fuzz
+      # seed-corpus replay.
+      - name: Test debug
+        run: ctest --preset debug --output-on-failure
+
+      - name: Configure, build, and test under ASan + UBSan
+        run: |
+          cmake --preset asan
+          cmake --build --preset asan
+          ctest --preset asan --output-on-failure
+
+      - name: Configure, build, and test release
+        run: |
+          cmake --preset release
+          cmake --build --preset release
+          ctest --preset release --output-on-failure
+
+      # A bounded exploratory fuzz run on top of the deterministic replay
+      # above. Short enough to sit in every CI run, long enough to be worth
+      # more than zero; the long campaigns are run by hand.
+      - name: Fuzz smoke run
+        run: cmake --build --preset debug --target fuzz-smoke
