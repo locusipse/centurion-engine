@@ -1,9 +1,9 @@
 /// @file
 /// @brief Reads and writes JSON: a parsed document with typed, bounds-checked access, and a strict writer.
 ///
-/// Replaces `etc.json` with the same surface for the parts the engine uses. Parsing goes through Glaze in the
-/// implementation unit; no Glaze type appears here. Integers keep their full 64-bit range, objects keep their
-/// member order, and every failure is a classified `error` value, never an exception.
+/// Replaces the earlier private JSON module with the same surface for the parts the engine uses. Parsing goes through Glaze in
+/// the implementation unit; no Glaze type appears here. Integers keep their full 64-bit range, objects keep their member order,
+/// and every failure is a classified `error` value, never an exception.
 export module centurion.engine.json;
 
 import std;

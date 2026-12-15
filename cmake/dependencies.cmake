@@ -244,8 +244,8 @@ if(NOT TARGET etcli::etcli OR NOT TARGET etcli::run)
   message(FATAL_ERROR "etcli::etcli and etcli::run were not provided by vendor/.")
 endif()
 
-# Glaze: JSON parsing behind centurion.engine.json (replaces etc.json's
-# simdjson). Header-only; used only in the module's implementation unit.
+# Glaze: JSON parsing behind centurion.engine.json (replaces the earlier
+# private JSON module's simdjson). Header-only; used only in the module's implementation unit.
 CPMAddPackage(
   NAME glaze
   VERSION 9.1.0
@@ -261,7 +261,7 @@ if(NOT TARGET glaze::glaze)
 endif()
 
 # Quill: the default stderr sink behind centurion.engine.log (replaces
-# etc.log's spdlog). Used only in the module's implementation unit.
+# the earlier private logging module's spdlog). Used only in the module's implementation unit.
 CPMAddPackage(
   NAME quill
   VERSION 13.1.0

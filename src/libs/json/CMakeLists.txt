@@ -1,4 +1,4 @@
-# JSON reading and writing (replaces etc.json). Glaze stays private to the
+# JSON reading and writing (replaces the earlier private JSON module). Glaze stays private to the
 # implementation unit.
 centurion_engine_add_module(json
   LAYER lib

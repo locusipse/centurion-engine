@@ -1,4 +1,4 @@
-// Contract tests for centurion.engine.json: the parts of etc.json the engine
+// Contract tests for centurion.engine.json: the parts of the earlier private JSON module the engine
 // uses, with the same semantics (number classification and range, RFC 6901
 // pointers, member order, classified errors, and the strict writer).
 #include <catch2/catch_test_macros.hpp>
@@ -183,7 +183,7 @@ TEST_CASE("strings decode escapes and keep UTF-8", "[json][strings]") {
 
 TEST_CASE("a duplicate key keeps its last value", "[json][keys]") {
   // RFC 8259 leaves duplicates undefined. As in JavaScript and Python, the
-  // last occurrence wins and the object holds the key once. (etc.json kept
+  // last occurrence wins and the object holds the key once. (the earlier private JSON module kept
   // every occurrence and returned the first.)
   auto const document = parse(R"({"a": 1, "b": 2, "a": 3})");
   CHECK(document.root().get_object()->size() == 2);

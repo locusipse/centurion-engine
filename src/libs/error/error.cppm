@@ -16,7 +16,7 @@ concept code_type = std::is_enum_v<Code> && !std::is_convertible_v<Code, int>;
 /// documented `error_code` enumeration, the stable and branchable part, and
 /// aliases this template: `export using error = error::basic_error<error_code>;`.
 /// Call sites construct with a code and a diagnostic, branch on `code()`, and
-/// render `message()`. Replaces `etc::basic_error` with the same surface.
+/// render `message()`. Replaces the earlier private error type with the same surface.
 /// @tparam Code The module's error classification.
 export template <code_type Code> class basic_error {
   Code                 _code;
