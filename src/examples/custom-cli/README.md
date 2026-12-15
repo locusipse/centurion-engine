@@ -1,7 +1,7 @@
 # custom-cli
 
 A consumer's own command line, built from some of the engine's command
-families and one command of its own ([ADR-0037](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0037-commands-as-etcli-cpp-trees.md)).
+families and one command of its own (ADR-0037).
 It composes `db`, `bundle` and `run` under its own defaults and adds `tally`,
 which counts the runs the principal owns. It has no `script`, `definition`,
 `interaction` or `serve` command: they are not in its tree, so its help does

@@ -1,8 +1,8 @@
 # paced-steps
 
 Shape S10 (durable timers) in [use cases](../../../docs/use-cases.md), with
-the sleeps of [ADR-0021](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0021-durable-timers.md): a
-startup job runs its steps one gap apart, as media-vault spaces its startup
+the sleeps of ADR-0021: a
+startup job runs its steps one gap apart, as a media library spaces its startup
 maintenance, then publishes at a fixed time after it began.
 
 ```sh
