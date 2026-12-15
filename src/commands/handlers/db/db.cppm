@@ -3,18 +3,39 @@
 export module centurion.engine.commands.handlers.db;
 
 import std;
-import centurion.engine.cli;
+import etcli;
+import etcli.run;
 import centurion.engine.commands.context;
-import centurion.engine.runtime;
+import centurion.engine.commands.tree;
 
 namespace centurion::engine::commands::handlers {
 
-/// Registers the `db` commands on @p application.
-/// @param application The application.
-/// @param base The runtime composition each invocation starts from.
-/// @param defaults The binary's defaults, which the invocation context carries.
-/// @return Success, or the first registration failure.
-export auto add_db_commands(cli::application& application, runtime::runtime_options const& base, global_defaults const& defaults)
-    -> std::expected<void, std::string>;
+/// Runs `db migrate`.
+/// @param invocation The context.
+/// @return The command's exit code.
+auto db_migrate(context& invocation) -> exit_code;
+/// Runs `db status`.
+/// @param invocation The context.
+/// @return The command's exit code.
+auto db_status(context& invocation) -> exit_code;
+
+/// The `db` command and its subcommands, for a consumer's root.
+/// @return The subtree.
+export [[nodiscard]] consteval auto db_family() -> subtree {
+  return declare::cmd({.name_        = "db",
+                       .summary_     = "create and inspect the engine schema",
+                       .subcommands_ = declare::subcommands(
+                           declare::cmd({.name_ = "migrate", .summary_ = "apply pending engine migrations"}),
+                           declare::cmd({.name_ = "status", .summary_ = "list engine migrations and whether each is applied"}))});
+}
+
+/// The handlers of the `db` commands, bound to @p host, for `handlers_of`. The consumer's tree must declare
+/// `db_family()` under its root.
+/// @param host The session.
+/// @return The entries.
+export [[nodiscard]] inline auto db_entries(session& host) {
+  return std::tuple{etcli::on<"db">(group(host, "db")), etcli::on<"db migrate">(handle(host, &db_migrate)),
+                    etcli::on<"db status">(handle(host, &db_status))};
+}
 
 } // namespace centurion::engine::commands::handlers

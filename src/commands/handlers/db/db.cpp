@@ -6,13 +6,12 @@ import std;
 import centurion.engine.commands.context;
 import centurion.engine.commands.handlers.shared;
 import centurion.engine.json;
+import centurion.engine.runtime;
 import centurion.engine.store;
 
 namespace centurion::engine::commands::handlers {
 
-namespace {
-
-auto db_migrate(cli::arguments const&, context& invocation) -> exit_code {
+auto db_migrate(context& invocation) -> exit_code {
   auto database = store::database::open(invocation.options_.database_);
   if (!database) {
     return fail(invocation, database.error().message());
@@ -27,7 +26,7 @@ auto db_migrate(cli::arguments const&, context& invocation) -> exit_code {
   return exit_code::ok;
 }
 
-auto db_status(cli::arguments const&, context& invocation) -> exit_code {
+auto db_status(context& invocation) -> exit_code {
   auto database = store::database::open(invocation.options_.database_);
   if (!database) {
     return fail(invocation, database.error().message());
@@ -59,25 +58,6 @@ auto db_status(cli::arguments const&, context& invocation) -> exit_code {
     invocation.out_ << out.finish().value_or("[]") << '\n';
   }
   return exit_code::ok;
-}
-
-} // namespace
-
-auto add_db_commands(cli::application& application, runtime::runtime_options const& base, global_defaults const& defaults)
-    -> std::expected<void, std::string> {
-  application.describe({"db"}, "create and inspect the engine schema");
-  std::vector<cli::command> commands{
-      {.path_ = {"db", "migrate"}, .help_ = "apply pending engine migrations", .handler_ = bind(base, defaults, db_migrate)},
-      {.path_    = {"db", "status"},
-       .help_    = "list engine migrations and whether each is applied",
-       .handler_ = bind(base, defaults, db_status)},
-  };
-  for (auto& added : commands) {
-    if (auto registered = application.add(std::move(added)); !registered) {
-      return registered;
-    }
-  }
-  return {};
 }
 
 } // namespace centurion::engine::commands::handlers

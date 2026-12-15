@@ -7,12 +7,14 @@ centurion_engine_add_executable(centurion_workflow
   INTERFACES application.cppm
   SOURCES application.cpp
   DEPS
-    centurion_engine::cli
+    etcli::etcli
+    etcli::run
     centurion_engine::commands
     centurion_engine::runtime
     centurion_engine::telemetry
   TEST_DEPS
     SQLite::SQLite3
+    etcli::etcli
     centurion_engine::client
     centurion_engine::scheduler
     centurion_engine::store
@@ -25,4 +27,7 @@ centurion_engine_add_executable(centurion_workflow
 if(TARGET centurion_workflow_tests)
   add_dependencies(centurion_workflow_tests centurion_workflow)
   target_compile_definitions(centurion_workflow_tests PRIVATE CENTURION_WORKFLOW_BINARY="$<TARGET_FILE:centurion_workflow>")
+  # The surface test (centurion_workflow.t.cpp) reads the command surface taken before ADR-0037.
+  target_compile_definitions(centurion_workflow_tests PRIVATE
+    CENTURION_WORKFLOW_SURFACE="${CMAKE_CURRENT_SOURCE_DIR}/command-surface.txt")
 endif()

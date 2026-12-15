@@ -146,13 +146,16 @@ auto fail(context& invocation, runtime::error const& failure) -> exit_code {
   if (auto const split = message.find('\n'); split != std::string::npos) {
     message.replace(split, 1, ": ");
   }
-  invocation.err_ << "error: " << message << '\n';
-  return failure.code() == error_code::invalid ? exit_code::usage : exit_code::failure;
+  return refuse(invocation, failure.code() == error_code::invalid ? exit_code::usage : exit_code::failure, "error: " + message);
 }
 
 auto fail(context& invocation, std::string_view message) -> exit_code {
-  invocation.err_ << "error: " << message << '\n';
-  return exit_code::failure;
+  return refuse(invocation, exit_code::failure, std::format("error: {}", message));
+}
+
+auto refuse(context& invocation, exit_code code, std::string line) -> exit_code {
+  invocation.failure_ = std::move(line);
+  return code;
 }
 
 auto read_text(std::filesystem::path const& path) -> std::expected<std::string, std::string> {
@@ -194,18 +197,10 @@ auto drive(runtime::runtime& host, context& invocation, std::string_view run_id,
     return run_exit(waited->run_->status_);
   case scheduler::wait_outcome::blocked:
     print_run(invocation, *waited->run_);
-    invocation.err_ << "blocked: " << waited->reason_ << '\n';
-    return exit_code::run_waiting;
+    return refuse(invocation, exit_code::run_waiting, "blocked: " + waited->reason_);
   default:
     return fail(invocation, std::format("workflow run {} did not settle in time", run_id));
   }
-}
-
-auto wait_timeout(cli::arguments const& args) -> std::chrono::milliseconds {
-  auto const   text    = args.value("timeout").value_or("600");
-  std::int64_t seconds = 600;
-  std::from_chars(text.data(), text.data() + text.size(), seconds);
-  return std::chrono::seconds{std::max<std::int64_t>(seconds, 1)};
 }
 
 auto event_json(json::writer& out, store::workflow_event const& event) -> void {

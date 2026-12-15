@@ -4,7 +4,6 @@
 export module centurion.engine.commands.handlers.shared;
 
 import std;
-import centurion.engine.cli;
 import centurion.engine.commands.context;
 import centurion.engine.json;
 import centurion.engine.runtime;
@@ -53,6 +52,14 @@ export auto event_json(json::writer& out, store::workflow_event const& event) ->
 /// @param invocation The context.
 /// @param run The run.
 export auto print_run(context& invocation, store::workflow_run const& run) -> void;
+
+/// Ends a command that failed: leaves @p line as the stderr line the failure hook writes, and returns @p code. The
+/// line is the whole of it without its newline, such as `error: --input is not JSON` or `blocked: <reason>`.
+/// @param invocation The context.
+/// @param code The exit code.
+/// @param line The stderr line.
+/// @return @p code.
+export auto refuse(context& invocation, exit_code code, std::string line) -> exit_code;
 
 /// Reports a runtime error; a durable refusal prints as `<code>: <message>`.
 /// @param invocation The context.
@@ -154,16 +161,11 @@ export [[nodiscard]] auto daemon_command(context const& invocation) -> std::vect
 /// @return The name and version.
 export [[nodiscard]] auto daemon_server(context const& invocation) -> std::string;
 
-/// The `--effects JSON` option of a start (ADR-0032): what the run records of its capability calls, in the protocol's
-/// shape, `{"capture": "full"|"metadata", "retention_ms": N, "unclear": "park"|"fail", "park_timeout_ms": N}`.
-export inline cli::option_spec const effects_option{
-    .name_ = "effects",
-    .help_ =
-        R"(what the run's effect log records, as JSON: {"capture":"full|metadata","retention_ms":N,"unclear":"park|fail","park_timeout_ms":N})"};
-
-/// Reads `--timeout` (seconds, default 600).
-/// @param args The arguments.
+/// Reads `--timeout` (seconds, at least 1).
+/// @param seconds The option's value.
 /// @return The timeout.
-export [[nodiscard]] auto wait_timeout(cli::arguments const& args) -> std::chrono::milliseconds;
+export [[nodiscard]] constexpr auto wait_timeout(std::uint64_t seconds) -> std::chrono::milliseconds {
+  return std::chrono::seconds{static_cast<std::int64_t>(std::clamp<std::uint64_t>(seconds, 1, 31'536'000))};
+}
 
 } // namespace centurion::engine::commands::handlers

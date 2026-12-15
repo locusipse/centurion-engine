@@ -168,13 +168,8 @@ struct outcome {
 
 // Runs centurion-workflow in this process, with the built binary as the daemon it starts on demand.
 auto invoke(std::filesystem::path const& database, std::vector<std::string> words, std::string server = {}) -> outcome {
-  auto defaults              = centurion::engine::commands::centurion_workflow_defaults;
-  defaults.daemon_command_   = {CENTURION_WORKFLOW_BINARY, "serve"};
-  defaults.daemon_idle_exit_ = 2s;
-  defaults.server_           = std::move(server);
-  auto application =
-      centurion::engine::cmd::centurion_workflow::make_application(centurion::engine::runtime::runtime_options{}, defaults);
-  REQUIRE(application.has_value());
+  auto const defaults = centurion::engine::commands::daemon_defaults{
+      .command_ = {CENTURION_WORKFLOW_BINARY, "serve"}, .idle_exit_ = 2s, .server_ = std::move(server)};
   auto argv = std::vector<std::string>{"centurion-workflow", "--database", database.string()};
   argv.insert(argv.end(), words.begin(), words.end());
   auto pointers = std::vector<char const*>{};
@@ -183,7 +178,8 @@ auto invoke(std::filesystem::path const& database, std::vector<std::string> word
   }
   auto out  = std::ostringstream{};
   auto err  = std::ostringstream{};
-  auto code = application->run(pointers, out, err);
+  auto code = centurion::engine::cmd::centurion_workflow::run(pointers, centurion::engine::runtime::runtime_options{}, out, err,
+                                                              defaults);
   return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
 }
 

@@ -7,48 +7,44 @@ import centurion.engine.commands.context;
 import centurion.engine.commands.handlers.shared;
 import centurion.engine.crypto;
 import centurion.engine.json;
+import centurion.engine.runtime;
 import centurion.engine.store;
 import centurion.engine.workflow;
 
 namespace centurion::engine::commands::handlers {
 
-namespace {
-
-auto run_start(cli::arguments const& args, context& invocation) -> exit_code {
-  auto selector = parse_selector(*args.value("bundle"));
+auto run_start(context& invocation, run_start_arguments const& arguments) -> exit_code {
+  auto selector = parse_selector(arguments.bundle_);
   if (!selector) {
-    invocation.err_ << "error: " << selector.error() << '\n';
-    return exit_code::usage;
+    return refuse(invocation, exit_code::usage, "error: " + std::string{selector.error()});
   }
-  auto const effects_text = args.value("effects").value_or("{}");
+  auto const effects_text = arguments.effects_.value_or("{}");
   auto       effects      = runtime::parse_effects_json(effects_text);
   if (!effects) {
-    invocation.err_ << "error: --effects: " << effects.error().message() << '\n';
-    return exit_code::usage;
+    return refuse(invocation, exit_code::usage, std::format("error: --effects: {}", effects.error().message()));
   }
-  if (auto refused = refuse_local(invocation, args.flag("local"))) {
+  if (auto refused = refuse_local(invocation, arguments.local_)) {
     return *refused;
   }
-  if (through_daemon(invocation, args.flag("local"))) {
+  if (through_daemon(invocation, arguments.local_)) {
     // Client mode (ADR-0014, ADR-0026): the daemon starts the run, and evaluates it.
-    auto input = json::document::parse(args.value("input").value_or("{}"));
+    auto input = json::document::parse(arguments.input_);
     if (!input) {
-      invocation.err_ << "error: --input is not JSON\n";
-      return exit_code::usage;
+      return refuse(invocation, exit_code::usage, "error: --input is not JSON");
     }
     auto request = json::writer{};
     request.begin_object().key("bundle").value(selector->first);
     if (selector->second) {
       request.key("version").value(*selector->second);
     }
-    if (args.value("effects")) {
+    if (arguments.effects_) {
       auto const parsed = json::document::parse(effects_text);
       request.key("effects").value(parsed->root());
     }
-    request.key("input").value(input->root()).key("request_key").value(args.value("key").value_or(crypto::random_hex_token()));
+    request.key("input").value(input->root()).key("request_key").value(arguments.key_.value_or(crypto::random_hex_token()));
     request.end_object();
-    if (auto through = start_through_daemon(invocation, "run.start_bundle", request.finish().value_or("{}"), args.flag("wait"),
-                                            wait_timeout(args))) {
+    if (auto through = start_through_daemon(invocation, "run.start_bundle", request.finish().value_or("{}"), arguments.wait_,
+                                            wait_timeout(arguments.timeout_))) {
       return *through;
     }
   }
@@ -59,27 +55,27 @@ auto run_start(cli::arguments const& args, context& invocation) -> exit_code {
   auto run =
       runtime::start_bundle_run(*host, runtime::bundle_start{.name_        = selector->first,
                                                              .version_     = selector->second,
-                                                             .input_json_  = args.value("input").value_or("{}"),
+                                                             .input_json_  = arguments.input_,
                                                              .principal_   = invocation.principal_,
-                                                             .request_key_ = args.value("key").value_or(host->new_identifier()),
+                                                             .request_key_ = arguments.key_.value_or(host->new_identifier()),
                                                              .effects_     = *effects});
   if (!run) {
     return fail(invocation, run.error());
   }
-  if (args.flag("wait")) {
-    return drive(*host, invocation, run->id_, wait_timeout(args));
+  if (arguments.wait_) {
+    return drive(*host, invocation, run->id_, wait_timeout(arguments.timeout_));
   }
   print_run(invocation, *run);
   return exit_code::ok;
 }
 
-auto run_list(cli::arguments const& args, context& invocation) -> exit_code {
+auto run_list(context& invocation, run_list_arguments const& arguments) -> exit_code {
   auto host = open_runtime(invocation);
   if (!host) {
     return fail(invocation, host.error());
   }
   auto runs = host->workflows().owned_runs_page(
-      invocation.principal_, store::run_filter{.live_only_ = !args.flag("all"), .status_ = std::nullopt}, std::nullopt, 1000);
+      invocation.principal_, store::run_filter{.live_only_ = !arguments.all_, .status_ = std::nullopt}, std::nullopt, 1000);
   if (!runs) {
     return fail(invocation, runs.error().message());
   }
@@ -99,17 +95,17 @@ auto run_list(cli::arguments const& args, context& invocation) -> exit_code {
   return exit_code::ok;
 }
 
-auto run_show(cli::arguments const& args, context& invocation) -> exit_code {
+auto run_show(context& invocation, run_id_arguments const& arguments) -> exit_code {
   auto host = open_runtime(invocation);
   if (!host) {
     return fail(invocation, host.error());
   }
-  auto run = host->workflows().run(*args.value("run"));
+  auto run = host->workflows().run(arguments.run_);
   if (!run) {
     return fail(invocation, run.error().message());
   }
   if (!*run) {
-    return fail(invocation, std::format("workflow run {} does not exist", *args.value("run")));
+    return fail(invocation, std::format("workflow run {} does not exist", arguments.run_));
   }
   print_run(invocation, **run);
   if (!invocation.json_) {
@@ -136,12 +132,12 @@ auto run_show(cli::arguments const& args, context& invocation) -> exit_code {
   return exit_code::ok;
 }
 
-auto run_history(cli::arguments const& args, context& invocation) -> exit_code {
+auto run_history(context& invocation, run_id_arguments const& arguments) -> exit_code {
   auto host = open_runtime(invocation);
   if (!host) {
     return fail(invocation, host.error());
   }
-  auto events = host->workflows().events(*args.value("run"));
+  auto events = host->workflows().events(arguments.run_);
   if (!events) {
     return fail(invocation, events.error().message());
   }
@@ -159,13 +155,13 @@ auto run_history(cli::arguments const& args, context& invocation) -> exit_code {
 }
 
 // ADR-0032: a run's capability calls, one line each, or as JSON.
-auto run_effects(cli::arguments const& args, context& invocation) -> exit_code {
+auto run_effects(context& invocation, run_effects_arguments const& arguments) -> exit_code {
   auto host = open_runtime(invocation);
   if (!host) {
     return fail(invocation, host.error());
   }
-  auto const activity = args.value("activity");
-  auto calls = host->effects().calls(*args.value("run"), activity ? std::optional<std::string_view>{*activity} : std::nullopt);
+  auto const activity = arguments.activity_;
+  auto       calls = host->effects().calls(arguments.run_, activity ? std::optional<std::string_view>{*activity} : std::nullopt);
   if (!calls) {
     return fail(invocation, calls.error().message());
   }
@@ -195,7 +191,7 @@ auto run_effects(cli::arguments const& args, context& invocation) -> exit_code {
   return exit_code::ok;
 }
 
-auto run_effects_prune(cli::arguments const&, context& invocation) -> exit_code {
+auto run_effects_prune(context& invocation) -> exit_code {
   auto host = open_runtime(invocation);
   if (!host) {
     return fail(invocation, host.error());
@@ -208,14 +204,16 @@ auto run_effects_prune(cli::arguments const&, context& invocation) -> exit_code 
   return exit_code::ok;
 }
 
+namespace {
+
 // `run.pause`, `run.resume` or `run.cancel` through the daemon: none when it goes ahead in-process. The daemon fences
 // the control on the sequence it reads on its scheduler's thread, between passes, so it needs no retry here.
-auto control_through_daemon(cli::arguments const& args, context& invocation, std::string_view name, std::string const& reason)
-    -> std::optional<exit_code> {
+auto control_through_daemon(run_control_arguments const& arguments, context& invocation, std::string_view name,
+                            std::string const& reason) -> std::optional<exit_code> {
   if (!through_daemon(invocation)) {
     return std::nullopt;
   }
-  auto const run_id  = *args.value("run");
+  auto const run_id  = arguments.run_;
   auto       request = json::writer{};
   request.begin_object()
       .key("run_id")
@@ -223,7 +221,7 @@ auto control_through_daemon(cli::arguments const& args, context& invocation, std
       .key("reason")
       .value(reason)
       .key("request_key")
-      .value(args.value("key").value_or(crypto::random_hex_token()))
+      .value(arguments.key_.value_or(crypto::random_hex_token()))
       .end_object();
   auto sent = mutate_through_daemon(invocation, std::format("run.{}", name), request.finish().value_or("{}"));
   if (!sent) {
@@ -244,16 +242,17 @@ auto control_through_daemon(cli::arguments const& args, context& invocation, std
   return exit_code::ok;
 }
 
-auto run_control(cli::arguments const& args, context& invocation, store::run_control_operation operation) -> exit_code {
-  if (auto refused = refuse_lineage(invocation, args.value("lineage"))) {
+auto run_control(context& invocation, run_control_arguments const& arguments, store::run_control_operation operation)
+    -> exit_code {
+  if (auto refused = refuse_lineage(invocation, arguments.lineage_)) {
     return *refused;
   }
   {
     auto const name   = operation == store::run_control_operation::pause    ? "pause"
                         : operation == store::run_control_operation::resume ? "resume"
                                                                             : "cancel";
-    auto const reason = args.value("reason").value_or(std::format("{} requested from the command line", name));
-    if (auto through = control_through_daemon(args, invocation, name, reason)) {
+    auto const reason = arguments.reason_.value_or(std::format("{} requested from the command line", name));
+    if (auto through = control_through_daemon(arguments, invocation, name, reason)) {
       return *through;
     }
   }
@@ -261,13 +260,13 @@ auto run_control(cli::arguments const& args, context& invocation, store::run_con
   if (!host) {
     return fail(invocation, host.error());
   }
-  auto const run_id  = *args.value("run");
+  auto const run_id  = arguments.run_;
   auto const name    = operation == store::run_control_operation::pause    ? "pause"
                        : operation == store::run_control_operation::resume ? "resume"
                                                                            : "cancel";
-  auto const reason  = args.value("reason").value_or(std::format("{} requested from the command line", name));
-  auto const caller  = args.value("key");
-  auto const lineage = args.value("lineage");
+  auto const reason  = arguments.reason_.value_or(std::format("{} requested from the command line", name));
+  auto const caller  = arguments.key_;
+  auto const lineage = arguments.lineage_;
   auto const digest  = crypto::sha256_hex(std::format("{}\n{}\n{}", name, run_id, lineage.value_or("")));
 
   // The control carries the sequence read here, so a run that moves in between (under a running scheduler, say) is
@@ -310,6 +309,22 @@ auto run_control(cli::arguments const& args, context& invocation, store::run_con
   }
 }
 
+} // namespace
+
+auto run_pause(context& invocation, run_control_arguments const& arguments) -> exit_code {
+  return run_control(invocation, arguments, store::run_control_operation::pause);
+}
+
+auto run_resume(context& invocation, run_control_arguments const& arguments) -> exit_code {
+  return run_control(invocation, arguments, store::run_control_operation::resume);
+}
+
+auto run_cancel(context& invocation, run_control_arguments const& arguments) -> exit_code {
+  return run_control(invocation, arguments, store::run_control_operation::cancel);
+}
+
+namespace {
+
 // ADR-0022: sends a signal to a run's inbox. A run waiting on its name takes it at once; otherwise it waits there.
 // Prints a send as `run signal` does, in-process or through a daemon.
 auto print_signal(context& invocation, std::string_view signal_id, std::uint64_t ordinal, bool delivered, bool replayed)
@@ -335,26 +350,25 @@ auto print_signal(context& invocation, std::string_view signal_id, std::uint64_t
 }
 
 // `run.signal` through the daemon (ADR-0097): none when it goes ahead in-process.
-auto signal_through_daemon(cli::arguments const& args, context& invocation) -> std::optional<exit_code> {
+auto signal_through_daemon(run_signal_arguments const& arguments, context& invocation) -> std::optional<exit_code> {
   if (!through_daemon(invocation)) {
     return std::nullopt;
   }
-  auto const payload_text = args.value("payload").value_or("{}");
+  auto const payload_text = arguments.payload_;
   auto       payload      = json::document::parse(payload_text);
   if (!payload) {
-    invocation.err_ << "error: --payload is not JSON\n";
-    return exit_code::usage;
+    return refuse(invocation, exit_code::usage, "error: --payload is not JSON");
   }
   auto request = json::writer{};
   request.begin_object()
       .key("run_id")
-      .value(*args.value("run"))
+      .value(arguments.run_)
       .key("name")
-      .value(*args.value("name"))
+      .value(arguments.name_)
       .key("payload")
       .value(payload->root())
       .key("request_key")
-      .value(args.value("key").value_or(crypto::random_hex_token()))
+      .value(arguments.key_.value_or(crypto::random_hex_token()))
       .end_object();
   auto sent = mutate_through_daemon(invocation, "run.signal", request.finish().value_or("{}"));
   if (!sent) {
@@ -382,32 +396,34 @@ auto signal_through_daemon(cli::arguments const& args, context& invocation) -> s
   return print_signal(invocation, *id, *ordinal, *outcome == "delivered", flag("replayed").value_or(false));
 }
 
-auto run_signal(cli::arguments const& args, context& invocation) -> exit_code {
-  if (auto refused = refuse_lineage(invocation, args.value("lineage"))) {
+} // namespace
+
+auto run_signal(context& invocation, run_signal_arguments const& arguments) -> exit_code {
+  if (auto refused = refuse_lineage(invocation, arguments.lineage_)) {
     return *refused;
   }
-  if (auto through = signal_through_daemon(args, invocation)) {
+  if (auto through = signal_through_daemon(arguments, invocation)) {
     return *through;
   }
   auto host = open_runtime(invocation);
   if (!host) {
     return fail(invocation, host.error());
   }
-  auto sent = host->signal(runtime::signal_send{.run_id_       = *args.value("run"),
-                                                .name_         = *args.value("name"),
-                                                .payload_json_ = args.value("payload").value_or("{}"),
+  auto sent = host->signal(runtime::signal_send{.run_id_       = arguments.run_,
+                                                .name_         = arguments.name_,
+                                                .payload_json_ = arguments.payload_,
                                                 .principal_    = invocation.principal_,
-                                                .lineage_ref_  = args.value("lineage"),
-                                                .request_key_  = args.value("key").value_or("")});
+                                                .lineage_ref_  = arguments.lineage_,
+                                                .request_key_  = arguments.key_.value_or("")});
   if (!sent) {
     return fail(invocation, sent.error());
   }
   return print_signal(invocation, sent->signal_id_, sent->ordinal_, sent->delivered_, sent->replayed_);
 }
 
-auto run_replay(cli::arguments const& args, context& invocation) -> exit_code {
+auto run_replay(context& invocation, run_replay_arguments const& arguments) -> exit_code {
   std::optional<std::string> source;
-  if (auto const file = args.value("source")) {
+  if (auto const file = arguments.source_) {
     auto text = read_text(*file);
     if (!text) {
       return fail(invocation, text.error());
@@ -418,7 +434,7 @@ auto run_replay(cli::arguments const& args, context& invocation) -> exit_code {
   if (!host) {
     return fail(invocation, host.error());
   }
-  auto report = host->replay(*args.value("run"), std::move(source));
+  auto report = host->replay(arguments.run_, std::move(source));
   if (!report) {
     return fail(invocation, report.error());
   }
@@ -444,12 +460,12 @@ auto run_replay(cli::arguments const& args, context& invocation) -> exit_code {
 
 // One JSON object per line: the run, its definition, every event, every activity with its attempts
 // and effect records, and every interaction. Enough to grade or archive the run without the database.
-auto run_export(cli::arguments const& args, context& invocation) -> exit_code {
+auto run_export(context& invocation, run_id_arguments const& arguments) -> exit_code {
   auto host = open_runtime(invocation);
   if (!host) {
     return fail(invocation, host.error());
   }
-  auto const run_id = *args.value("run");
+  auto const run_id = arguments.run_;
   auto       run    = host->workflows().run(run_id);
   if (!run || !*run) {
     return fail(invocation, std::format("workflow run {} does not exist", run_id));
@@ -533,88 +549,6 @@ auto run_export(cli::arguments const& args, context& invocation) -> exit_code {
     }
   }
   return exit_code::ok;
-}
-
-} // namespace
-
-auto add_run_commands(cli::application& application, runtime::runtime_options const& base, global_defaults const& defaults)
-    -> std::expected<void, std::string> {
-  using enum store::run_control_operation;
-  application.describe({"run"}, "start, inspect, control and replay workflow runs");
-  auto const                run     = cli::positional_spec{.name_ = "run", .help_ = "workflow run identifier"};
-  auto const                lineage = cli::option_spec{.name_ = "lineage", .help_ = "lineage reference the caller acts through"};
-  auto const                key     = cli::option_spec{.name_ = "key", .help_ = "idempotency key (default: a new one)"};
-  std::vector<cli::command> commands{
-      {.path_        = {"run", "start"},
-       .help_        = "start a run of an installed bundle",
-       .positionals_ = {{.name_ = "bundle", .help_ = "name (published version) or name@version"}},
-       .options_     = {{.name_ = "input", .help_ = "input JSON", .default_ = "{}"},
-                        key,
-                        {.name_ = "wait",
-                         .help_ = "wait until the run settles (through the daemon when one serves the database)",
-                         .flag_ = true},
-                        {.name_ = "timeout", .help_ = "seconds to wait with --wait", .default_ = "600"},
-                        {.name_ = "local",
-                         .help_ = "start and evaluate in this process; refused while a daemon serves the database",
-                         .flag_ = true},
-                        effects_option},
-       .handler_     = bind(base, defaults, run_start)},
-      {.path_    = {"run", "list"},
-       .help_    = "list runs that are not finished (or every run, newest first)",
-       .options_ = {{.name_ = "all", .help_ = "include finished runs", .flag_ = true}},
-       .handler_ = bind(base, defaults, run_list)},
-      {.path_ = {"run", "show"}, .help_ = "show a run", .positionals_ = {run}, .handler_ = bind(base, defaults, run_show)},
-      {.path_        = {"run", "effects"},
-       .help_        = "list a run's capability calls in order, from its effect log",
-       .positionals_ = {run},
-       .options_     = {{.name_ = "activity", .help_ = "only this activity's calls"}},
-       .handler_     = bind(base, defaults, run_effects)},
-      {.path_    = {"run", "prune-effects"},
-       .help_    = "drop the recorded payloads each run's retention allows",
-       .handler_ = bind(base, defaults, run_effects_prune)},
-      {.path_        = {"run", "history"},
-       .help_        = "print a run's event history",
-       .positionals_ = {run},
-       .handler_     = bind(base, defaults, run_history)},
-      {.path_        = {"run", "pause"},
-       .help_        = "pause a run at its next safe point",
-       .positionals_ = {run},
-       .options_     = {lineage, key},
-       .handler_ = bind(base, defaults,
-                        [](cli::arguments const& args, context& invocation) { return run_control(args, invocation, pause); })},
-      {.path_        = {"run", "resume"},
-       .help_        = "resume a paused run",
-       .positionals_ = {run},
-       .options_     = {lineage, key},
-       .handler_ = bind(base, defaults,
-                        [](cli::arguments const& args, context& invocation) { return run_control(args, invocation, resume); })},
-      {.path_        = {"run", "cancel"},
-       .help_        = "cancel a run and the activities it owns",
-       .positionals_ = {run},
-       .options_     = {lineage, key, {.name_ = "reason", .help_ = "why"}},
-       .handler_ = bind(base, defaults,
-                        [](cli::arguments const& args, context& invocation) { return run_control(args, invocation, cancel); })},
-      {.path_        = {"run", "signal"},
-       .help_        = "send a signal to a run's inbox (lua-5.5-v9 workflow.receive takes it)",
-       .positionals_ = {run, {.name_ = "name", .help_ = "signal name: letters, digits, '.', ':', '_' and '-'"}},
-       .options_     = {{.name_ = "payload", .help_ = "payload JSON", .default_ = "{}"}, lineage, key},
-       .handler_     = bind(base, defaults, run_signal)},
-      {.path_        = {"run", "replay"},
-       .help_        = "re-evaluate a run against its frozen source (or --source) and report any divergence",
-       .positionals_ = {run},
-       .options_     = {{.name_ = "source", .help_ = "replay this Lua file instead of the frozen source"}},
-       .handler_     = bind(base, defaults, run_replay)},
-      {.path_        = {"run", "export"},
-       .help_        = "write a run's definition, history, activities and interactions as JSON lines",
-       .positionals_ = {run},
-       .handler_     = bind(base, defaults, run_export)},
-  };
-  for (auto& added : commands) {
-    if (auto registered = application.add(std::move(added)); !registered) {
-      return registered;
-    }
-  }
-  return {};
 }
 
 } // namespace centurion::engine::commands::handlers

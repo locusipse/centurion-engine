@@ -11,11 +11,6 @@ import centurion.engine.telemetry;
 /// @param argv Arguments, including the program name.
 /// @return The command's exit code (see docs/cli.md).
 auto main(int argc, char** argv) -> int {
-  auto application = centurion::engine::cmd::centurion_workflow::make_application(centurion::engine::runtime::runtime_options{});
-  if (!application) {
-    std::cerr << "error: " << application.error() << '\n';
-    return 1;
-  }
   // Telemetry is on only when OTEL_EXPORTER_OTLP_ENDPOINT selects a loopback endpoint, or a remote one with
   // CENTURION_OTLP_ALLOW_REMOTE=1 (ADR-0104); a refused endpoint is reported once on stderr and nothing is sent. Log
   // records then go to OTLP logs as well as to stderr.
@@ -25,7 +20,9 @@ auto main(int argc, char** argv) -> int {
   if (exporting) {
     logging::set_sink(telemetry::log_sink());
   }
-  auto const status = application->run(std::span<char const* const>(argv, static_cast<std::size_t>(argc)), std::cout, std::cerr);
+  auto const status =
+      centurion::engine::cmd::centurion_workflow::run(std::span<char const* const>(argv, static_cast<std::size_t>(argc)),
+                                                      centurion::engine::runtime::runtime_options{}, std::cout, std::cerr);
   if (exporting) {
     logging::set_sink({});
     telemetry::install({});

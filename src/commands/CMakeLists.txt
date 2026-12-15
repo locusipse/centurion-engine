@@ -1,5 +1,5 @@
 # The engine's command families (ADR-0025): the handlers behind `centurion-workflow`, shared with every binary built
-# on `centurion.engine.cli`. Each handlers/<domain>/ directory owns one family; handlers/shared/ holds what several
+# on etcli (ADR-0037). Each handlers/<domain>/ directory owns one family; handlers/shared/ holds what several
 # families use. docs/cli.md documents the commands once.
 centurion_engine_add_module(commands
   LAYER domain
@@ -7,6 +7,7 @@ centurion_engine_add_module(commands
   INTERFACES
     commands.cppm
     context.cppm
+    tree.cppm
     handlers/shared/shared.cppm
     handlers/db/db.cppm
     handlers/bundle/bundle.cppm
@@ -16,7 +17,6 @@ centurion_engine_add_module(commands
     handlers/interaction/interaction.cppm
     handlers/serve/serve.cppm
   SOURCES
-    commands.cpp
     context.cpp
     handlers/shared/shared.cpp
     handlers/shared/daemon.cpp
@@ -28,7 +28,8 @@ centurion_engine_add_module(commands
     handlers/interaction/interaction.cpp
     handlers/serve/serve.cpp
   DEPS
-    centurion_engine::cli
+    etcli::etcli
+    etcli::run
     centurion_engine::runtime
     centurion_engine::scheduler
     centurion_engine::store

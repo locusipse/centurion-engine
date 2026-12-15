@@ -63,8 +63,8 @@ auto code_name(client::error_code code) -> std::string_view {
 // prints its message alone.
 auto failure_exit(context& invocation, client::error const& failed) -> exit_code {
   auto const code = code_name(failed.code());
-  invocation.err_ << "error: " << code << (code.empty() ? "" : ": ") << failed.message() << '\n';
-  return failed.code() == client::error_code::invalid ? exit_code::usage : exit_code::failure;
+  return refuse(invocation, failed.code() == client::error_code::invalid ? exit_code::usage : exit_code::failure,
+                std::format("error: {}{}{}", code, code.empty() ? "" : ": ", failed.message()));
 }
 
 // A daemon that is going away: it closed the connection, or answered `unavailable` while retiring.
@@ -153,10 +153,11 @@ auto connect_for(context& invocation) -> std::expected<std::optional<client::con
     return std::optional<client::connection>{};
   }
   if (!wire::valid_scope(invocation.principal_)) {
-    invocation.err_ << std::format("error: a daemon serves this database, and --principal '{}' can't name a daemon caller: "
-                                   "use 1 to 64 of a-z, 0-9, '.', '_' and '-' (ADR-0027)\n",
-                                   invocation.principal_);
-    return std::unexpected(exit_code::usage);
+    return std::unexpected(
+        refuse(invocation, exit_code::usage,
+               std::format("error: a daemon serves this database, and --principal '{}' can't name a daemon caller: "
+                           "use 1 to 64 of a-z, 0-9, '.', '_' and '-' (ADR-0027)",
+                           invocation.principal_)));
   }
   auto const database = database_of(invocation);
   auto const connect  = client::connect_options{
@@ -164,8 +165,8 @@ auto connect_for(context& invocation) -> std::expected<std::optional<client::con
   if (mode == daemon_mode::automatic) {
     auto command = daemon_command(invocation);
     if (command.empty()) {
-      invocation.err_ << "error: unavailable: cannot find this binary's own executable to start a daemon\n";
-      return std::unexpected(exit_code::failure);
+      return std::unexpected(refuse(invocation, exit_code::failure,
+                                    "error: unavailable: cannot find this binary's own executable to start a daemon"));
     }
     auto joined = client::start_or_join(client::start_options{.database_  = database,
                                                               .command_   = std::move(command),
@@ -194,9 +195,10 @@ auto connect_for(context& invocation) -> std::expected<std::optional<client::con
       return std::unexpected(failure_exit(invocation, joined.error()));
     }
     if (std::chrono::steady_clock::now() >= deadline) {
-      invocation.err_ << std::format("error: unavailable: the daemon serving {} didn't answer within {}; see {}\n",
-                                     database.string(), invocation.daemon_.wait_, client::daemon_log(database).string());
-      return std::unexpected(exit_code::failure);
+      return std::unexpected(
+          refuse(invocation, exit_code::failure,
+                 std::format("error: unavailable: the daemon serving {} didn't answer within {}; see {}", database.string(),
+                             invocation.daemon_.wait_, client::daemon_log(database).string())));
     }
     std::this_thread::sleep_for(join_retry);
   }
@@ -264,8 +266,8 @@ auto refuse_lineage(context& invocation, std::optional<std::string> const& linea
   if (!lineage || !through_daemon(invocation)) {
     return std::nullopt;
   }
-  invocation.err_ << "error: --lineage isn't served through a daemon; act in-process with --daemon never\n";
-  return exit_code::usage;
+  return refuse(invocation, exit_code::usage,
+                "error: --lineage isn't served through a daemon; act in-process with --daemon never");
 }
 
 auto daemon_command(context const& invocation) -> std::vector<std::string> {
@@ -366,8 +368,8 @@ auto start_through_daemon(context& invocation, std::string_view op, std::string 
         if (!shown) {
           return shown.error();
         }
-        invocation.err_ << std::format("blocked: it waits on activity type {}, which the daemon doesn't serve\n", **blocked);
-        return exit_code::run_waiting;
+        return refuse(invocation, exit_code::run_waiting,
+                      std::format("blocked: it waits on activity type {}, which the daemon doesn't serve", **blocked));
       }
     }
   }

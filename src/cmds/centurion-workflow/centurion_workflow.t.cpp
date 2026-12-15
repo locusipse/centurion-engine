@@ -1,4 +1,4 @@
-// Drives the centurion-workflow command tree end to end through make_application, against a
+// Drives the centurion-workflow command tree end to end through the application's run, against a
 // temporary database: install a bundle, run it, replay it (and an edited source), control a
 // waiting run, export a run, and the exit codes scripts branch on.
 #include <catch2/catch_test_macros.hpp>
@@ -11,6 +11,7 @@ import centurion.engine.commands;
 import centurion.engine.runtime;
 import centurion.engine.store;
 import centurion.engine.transport;
+import etcli;
 import std;
 
 namespace {
@@ -50,8 +51,6 @@ struct outcome {
 };
 
 auto invoke(workspace const& space, std::vector<std::string> words) -> outcome {
-  auto application = cw::make_application(centurion::engine::runtime::runtime_options{});
-  REQUIRE(application.has_value());
   std::vector<std::string> argv{"centurion-workflow", "--database", space.path("engine.db")};
   argv.insert(argv.end(), words.begin(), words.end());
   std::vector<char const*> pointers;
@@ -60,7 +59,7 @@ auto invoke(workspace const& space, std::vector<std::string> words) -> outcome {
   }
   std::ostringstream out;
   std::ostringstream err;
-  auto const         code = application->run(pointers, out, err);
+  auto const         code = cw::run(pointers, centurion::engine::runtime::runtime_options{}, out, err);
   return outcome{.code_ = code, .out_ = out.str(), .err_ = err.str()};
 }
 
@@ -338,10 +337,12 @@ TEST_CASE("serve --idle-exit retires an idle daemon, removing its socket and rel
   CHECK_FALSE(std::filesystem::exists(space.path("engine.db.sock")));
   CHECK_FALSE(centurion::engine::transport::served_by(space.path("engine.db")).has_value());
 
-  for (auto const* bad : {"soon", "5", "-1s", "1.5s", "10d"}) {
+  // A value of the wrong kind is a parse error from the tree (ADR-0037): no handler runs, and the code is the usage code.
+  for (auto const* bad : {"soon", "-1s", "1.5s", "10d", ""}) {
     auto const refused = invoke(space, {"serve", "--idle-exit", bad});
+    INFO(bad);
     CHECK(refused.code_ == static_cast<int>(cmdlib::exit_code::usage));
-    CHECK(refused.err_.starts_with("error: --idle-exit is not a duration"));
+    CHECK(refused.err_.starts_with("error: invalid value for '--idle-exit'"));
   }
 }
 
@@ -550,10 +551,10 @@ TEST_CASE("the daemon mode and wait options refuse what they don't take (ADR-002
   workspace space;
   auto      mode = invoke(space, {"--daemon", "sometimes", "run", "list"});
   CHECK(mode.code_ == static_cast<int>(cmdlib::exit_code::usage));
-  CHECK(mode.err_ == "error: --daemon is never, join or auto, not sometimes\n");
+  CHECK(mode.err_ == "error: unrecognized choice value 'sometimes'\n");
   auto wait = invoke(space, {"--daemon-wait", "soon", "run", "list"});
   CHECK(wait.code_ == static_cast<int>(cmdlib::exit_code::usage));
-  CHECK(wait.err_.starts_with("error: --daemon-wait is not a duration"));
+  CHECK(wait.err_ == "error: invalid value for '--daemon-wait'\n");
   CHECK(invoke(space, {"--daemon", "never", "--daemon-wait", "500ms", "run", "list"}).code_ == 0);
 }
 
@@ -726,4 +727,149 @@ TEST_CASE("serve status and serve stop report and stop the daemon serving the da
   REQUIRE(served.wait_for(std::chrono::seconds{20}) == std::future_status::ready);
   CHECK(served.get().err_.ends_with("stopping: daemon.stop\n"));
   CHECK_FALSE(centurion::engine::transport::served_by(space.path("engine.db")).has_value());
+}
+
+namespace {
+
+// The command surface the tree declares, one line for each command path, positional and option, in the format of
+// command-surface.txt: the list the CLI11 wrapper registered before ADR-0037, kept as test data.
+auto surface_of_tree() -> std::vector<std::string> {
+  constexpr auto& tree    = cw::tree;
+  auto            lines   = std::vector<std::string>{};
+  auto const      path_of = [&](std::size_t node) {
+    auto words = std::vector<std::string_view>{};
+    for (auto current = node; current != etcli::npos && current != 0; current = tree.nodes_[current].parent_) {
+      words.push_back(tree.nodes_[current].name_.view());
+    }
+    std::ranges::reverse(words);
+    auto path = std::string{};
+    for (auto const word : words) {
+      path += (path.empty() ? "" : " ");
+      path += word;
+    }
+    return path;
+  };
+  for (std::size_t node = 0; node < tree.size(); ++node) {
+    auto const& command = tree.nodes_[node];
+    auto const  path    = node == 0 ? std::string{"(global)"} : path_of(node);
+    if (node != 0) {
+      lines.push_back("command " + path);
+    }
+    for (std::size_t index = 0; index < command.option_count_; ++index) {
+      auto const& option = command.options_[index];
+      auto        line   = std::format("option {} {}", path, option.long_name_.view());
+      if (!option.environment_.empty()) {
+        line += std::format(" env {}", option.environment_.view());
+      }
+      lines.push_back(std::move(line));
+    }
+    for (std::size_t index = 0; index < command.positional_count_; ++index) {
+      lines.push_back(std::format("positional {} <{}>", path, command.positionals_[index].name_.view()));
+    }
+  }
+  std::ranges::sort(lines);
+  return lines;
+}
+
+auto surface_of_file(std::string const& path) -> std::vector<std::string> {
+  auto lines = std::vector<std::string>{};
+  auto input = std::ifstream{path};
+  REQUIRE(input.good());
+  for (auto line = std::string{}; std::getline(input, line);) {
+    if (!line.empty() && line.front() != '#') {
+      lines.push_back(line);
+    }
+  }
+  std::ranges::sort(lines);
+  return lines;
+}
+
+} // namespace
+
+TEST_CASE("the tree declares the command surface the CLI11 wrapper registered, and no other (ADR-0037)", "[cli][surface]") {
+  auto const before = surface_of_file(CENTURION_WORKFLOW_SURFACE);
+  auto const after  = surface_of_tree();
+  REQUIRE_FALSE(before.empty());
+  auto missing = std::vector<std::string>{};
+  auto added   = std::vector<std::string>{};
+  std::ranges::set_difference(before, after, std::back_inserter(missing));
+  std::ranges::set_difference(after, before, std::back_inserter(added));
+  INFO("missing from the tree: " << missing.size() << ", added by the tree: " << added.size());
+  for (auto const& line : missing) {
+    UNSCOPED_INFO("missing: " << line);
+  }
+  for (auto const& line : added) {
+    UNSCOPED_INFO("added: " << line);
+  }
+  CHECK(missing.empty());
+  CHECK(added.empty());
+  CHECK(before == after);
+}
+
+TEST_CASE("a value of the wrong kind is a parse error with the usage code, and no handler runs (ADR-0037)", "[cli][kinds]") {
+  workspace  space;
+  auto const usage = static_cast<int>(cmdlib::exit_code::usage);
+  struct bad_value {
+    std::vector<std::string> words_;
+    std::string_view         message_; // etcli's line for the kind of failure
+  };
+  constexpr auto invalid_timeout = "error: invalid value for '--timeout'\n";
+  constexpr auto invalid_empty   = "error: invalid value '': must not be empty\n";
+  auto const     cases           = std::vector<bad_value>{
+      {{"run", "start", "greet", "--timeout", "soon"}, invalid_timeout},                            // an integer
+      {{"run", "start", "greet", "--timeout", "-1"}, invalid_timeout},                              // unsigned
+      {{"serve", "stop", "--timeout", "1.5"}, invalid_timeout},                                     // an integer
+      {{"--daemon-wait", "soon", "run", "list"}, "error: invalid value for '--daemon-wait'\n"},     // a duration
+      {{"--daemon-wait", "10d", "run", "list"}, "error: invalid value for '--daemon-wait'\n"},      // a duration
+      {{"--daemon", "sometimes", "run", "list"}, "error: unrecognized choice value 'sometimes'\n"}, // a choice
+      {{"interaction", "list", "--status", "done"}, "error: unrecognized choice value 'done'\n"},   // a choice
+      {{"run", "start", "greet", "--effects", ""}, invalid_empty},                                  // text that must not be empty
+      {{"run", "cancel", "r1", "--reason", ""}, invalid_empty},                                     // text that must not be empty
+      {{"script", "run", "x.lua", "--modules", ""}, invalid_empty}, // a path that must not be empty
+  };
+  for (auto const& each : cases) {
+    auto const refused = invoke(space, each.words_);
+    INFO(each.words_.back() << ": " << refused.err_);
+    CHECK(refused.code_ == usage);
+    CHECK(refused.err_ == each.message_);
+    CHECK(refused.out_.empty());
+  }
+  // The database was never opened: the parse failed before any handler ran.
+  CHECK_FALSE(std::filesystem::exists(space.path("engine.db")));
+}
+
+TEST_CASE("a duration without a unit is seconds, and an unsigned option takes no sign (ADR-0037)", "[cli][kinds]") {
+  workspace space;
+  CHECK(invoke(space, {"--daemon", "never", "--daemon-wait", "5", "run", "list"}).code_ == 0);
+  CHECK(invoke(space, {"--daemon", "never", "--daemon-wait", "250ms", "run", "list"}).code_ == 0);
+  CHECK(invoke(space, {"--daemon", "never", "--daemon-wait", "2m", "run", "list"}).code_ == 0);
+}
+
+TEST_CASE("a handler's failure keeps its exit code and its stderr text through the failure hook (ADR-0037)",
+          "[cli][exit-codes]") {
+  workspace space;
+  space.write("bundles/greet/bundle.json", manifest);
+  space.write("bundles/greet/main.lua", "return workflow.complete(workflow.input())\n");
+  REQUIRE(invoke(space, {"bundle", "install", space.path("bundles")}).code_ == 0);
+
+  // 1: a command that fails, with its `error: <code>: <message>` line.
+  auto const refused = invoke(space, {"run", "start", "greet", "--input", "{}"});
+  CHECK(refused.code_ == static_cast<int>(cmdlib::exit_code::failure));
+  CHECK(refused.err_ == "error: invalid_argument: input is missing required field who\n");
+  CHECK(refused.out_.empty());
+
+  // 2: an invalid request the handler itself refuses.
+  auto const unnamed = invoke(space, {"bundle", "publish", "greet"});
+  CHECK(unnamed.code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(unnamed.err_ == "error: name the bundle as name@version\n");
+
+  // A command word that needs a subcommand, and no command at all, are usage errors too.
+  auto const group = invoke(space, {"run"});
+  CHECK(group.code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(group.err_ == "error: run needs a subcommand; run --help lists them\n");
+
+  // 3 and 5 are covered where a run fails or replays differently, in the end-to-end cases above; 4 is `blocked:`.
+  auto const missing = invoke(space, {"run", "show", "no-such-run"});
+  CHECK(missing.code_ == static_cast<int>(cmdlib::exit_code::failure));
+  CHECK(missing.err_ == "error: workflow run no-such-run does not exist\n");
 }
