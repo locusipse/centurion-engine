@@ -11,8 +11,9 @@ mode](#client-mode)); `--daemon auto` starts one on demand when none does.
 Every other command still reads or writes the file, which is safe at any
 time because the database is in WAL mode.
 
-The binary lives in `src/cmds/centurion-workflow/` ([layout](#layout)). It
-drives `centurion.engine.runtime`
+The binary lives in `src/cmds/centurion-workflow/` ([layout](#layout)). Its
+command line is an [etcli-cpp](https://github.com/locusipse/etcli-cpp) tree
+([help and errors](#help-and-errors)). It drives `centurion.engine.runtime`
 ([architecture](https://github.com/locusipse/products/blob/main/centurion/architecture/engine-architecture.md#module-map)). This page is a specialized part
 of the engine's [spec](https://github.com/locusipse/products/blob/main/centurion/specs/engine-spec.md).
 
@@ -24,7 +25,15 @@ of the engine's [spec](https://github.com/locusipse/products/blob/main/centurion
 | `--principal NAME` | `local` | who is acting: the bundle authorization and run-owner identity |
 | `--json` | off | machine-readable output (one JSON document, or JSON lines for `run history`) |
 | `--daemon MODE` | `join` | how a command reaches the daemon: `never`, `join` or `auto` ([client mode](#client-mode)); anything else exits 2 |
-| `--daemon-wait DURATION` | `10s` | how long to wait for a daemon to answer `hello`: one starting on demand, or one that holds the lock but isn't listening yet (such as `500ms`, `10s` or `1m`; anything else exits 2) |
+| `--daemon-wait DURATION` | `10s` | how long to wait for a daemon to answer `hello`: one starting on demand, or one that holds the lock but isn't listening yet (such as `500ms`, `10s` or `1m`; a bare number is seconds; anything else exits 2) |
+
+Every command inherits the global options, before or after its words. Each
+option is declared with a kind, and a value of another kind is a parse error
+(exit 2, [below](#help-and-errors)): `--database` and the other paths are
+paths, `--daemon` and `interaction list --status` choose among their words,
+`--daemon-wait`, `serve --idle-exit` are durations, the `--timeout`s and
+`serve --max-frame-bytes` are unsigned integers, and a text option such as
+`--key` or `--effects` may not be given empty.
 
 ## Commands
 
@@ -50,7 +59,7 @@ of the engine's [spec](https://github.com/locusipse/products/blob/main/centurion
 | `interaction answer <id> <answer> [--lineage REF] [--key K]` | answer one: `approve` or `reject`, one of a choice's options, or any text for a question. An answer it doesn't take exits with the usage code. A run waiting on it becomes runnable, and continues at the next scheduler pass. Through the daemon when one serves the database |
 | `run replay <id> [--source FILE]` | re-evaluate the run against its frozen source, or against `FILE`, and report any divergence; read-only |
 | `run export <id>` | JSON lines: the run, its definition and source, every event, every activity, and every interaction |
-| `serve [--socket PATH] [--max-frame-bytes N] [--remote-contracts FILE] [--idle-exit COOLDOWN]` | the engine daemon: take the daemon lock (`<database>.serve.lock`; a second `serve` on the same file exits 1 with `conflict: database is served by pid N`), recover, run workflows, and serve the [protocol](protocol.md) on an owner-only socket (`<database>.sock` by default, at most 103 bytes) until interrupted (SIGINT or SIGTERM), stopped by a client's [`daemon.stop`](protocol.md#daemonstop), or, with `--idle-exit`, idle for the whole cooldown (such as `0`, `500ms`, `60s` or `5m`; anything else exits 2) with no client [holding](protocol.md#daemonhold-and-daemonrelease) it. Without it the daemon is long-running. Stopping or [retiring](protocol.md#retiring) removes the socket, ends open streams with `shutdown`, answers new requests `unavailable` (`retiring`), drains the scheduler for at most 10 seconds, and exits: 0, or 1 when work still running at that deadline was abandoned to recovery. `--remote-contracts` names a JSON file of the activity contracts [remote workers](protocol.md#remote-workers) may serve: `{"schema_version": 1, "contracts": [{"namespace", "name", "version", "input_schema_digest", "result_schema_digest", "effect"}]}`, where each schema digest is a SHA-256 in 64 lowercase hexadecimal digits, each optionally with `result_nullable`, `max_concurrent_attempts` (default 1), `capabilities` (the capability names the contract requires, each a grant a run must hold) and `intent_before_effect`; an unknown field or a bad value exits 2 |
+| `serve [--socket PATH] [--max-frame-bytes N] [--remote-contracts FILE] [--idle-exit COOLDOWN]` | the engine daemon: take the daemon lock (`<database>.serve.lock`; a second `serve` on the same file exits 1 with `conflict: database is served by pid N`), recover, run workflows, and serve the [protocol](protocol.md) on an owner-only socket (`<database>.sock` by default, at most 103 bytes) until interrupted (SIGINT or SIGTERM), stopped by a client's [`daemon.stop`](protocol.md#daemonstop), or, with `--idle-exit`, idle for the whole cooldown (such as `0`, `500ms`, `60s` or `5m`; a bare number is seconds; anything else exits 2) with no client [holding](protocol.md#daemonhold-and-daemonrelease) it. Without it the daemon is long-running. Stopping or [retiring](protocol.md#retiring) removes the socket, ends open streams with `shutdown`, answers new requests `unavailable` (`retiring`), drains the scheduler for at most 10 seconds, and exits: 0, or 1 when work still running at that deadline was abandoned to recovery. `--remote-contracts` names a JSON file of the activity contracts [remote workers](protocol.md#remote-workers) may serve: `{"schema_version": 1, "contracts": [{"namespace", "name", "version", "input_schema_digest", "result_schema_digest", "effect"}]}`, where each schema digest is a SHA-256 in 64 lowercase hexadecimal digits, each optionally with `result_nullable`, `max_concurrent_attempts` (default 1), `capabilities` (the capability names the contract requires, each a grant a run must hold) and `intent_before_effect`; an unknown field or a bad value exits 2 |
 | `serve status` | the daemon serving the database: pid, server, mode and cooldown, uptime, why it is still up (`daemon.status`'s [`reason`](protocol.md#daemonstatus)) and its holds; `--json` gives `{"served": true, "daemon": <daemon.status>}`. With no daemon it prints `no daemon serves <database>` (`{"served": false}`) and exits 0 |
 | `serve stop [--timeout S]` | send [`daemon.stop`](protocol.md#daemonstop) to the daemon serving the database, held or busy, wait up to `S` seconds (default 30) for it to exit, and print `stopped pid N`. With no daemon it prints `no daemon serves <database>` and exits 0; one still stopping at the deadline exits 1 |
 
@@ -487,7 +496,7 @@ exits.
 |---|---|
 | 0 | success; with `--wait`, the run completed |
 | 1 | the command failed, or a request was refused (`error: <code>: <message>`) |
-| 2 | invalid arguments |
+| 2 | invalid arguments: a parse error, a value of the wrong kind, or a command named without its subcommand |
 | 3 | with `--wait`, the run ended `failed`, `cancelled` or `nondeterministic` |
 | 4 | with `--wait`, the run is waiting on something outside the engine (an interaction answer, a resume), or nothing in this process can move it (`blocked: <reason>` on stderr) |
 | 5 | `run replay` diverged from the recorded history |
@@ -509,90 +518,244 @@ to end or the run to move. If that process died, the command takes the run
 back once its lease expires, 30 seconds at most by default
 ([ADR-0018](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0018-evaluation-leases.md)).
 
+## Help and errors
+
+Help, usage and parse errors come from the command tree
+([etcli-cpp](https://github.com/locusipse/etcli-cpp)), so every binary built
+on the families writes them in one format. `--help` or `-h`, before or after a
+command's words, writes that command's page to stdout and exits 0: its summary,
+its usage line, its arguments and options, the global options it inherits,
+and its subcommands.
+
+```text
+$ centurion-workflow run start --help
+start a run of an installed bundle
+
+Usage: centurion-workflow run start [OPTIONS] <bundle>
+
+Arguments:
+  bundle                          name (published version) or name@version
+
+Options:
+      --input <text>              input JSON (default: {})
+      --key <text>                idempotency key (default: a new one)
+      --wait                      wait until the run settles (through the daemon when one serves the database)
+      --timeout <uint>            seconds to wait with --wait (default: 600)
+      --local                     start and evaluate in this process; refused while a daemon serves the database
+      --effects <text>            effect log settings as JSON: capture, retention_ms, unclear, park_timeout_ms
+
+Global options:
+      --database <path>           SQLite database file (default: centurion-workflow.db) (env: CENTURION_WORKFLOW_DATABASE)
+      --principal <text>          acting principal (default: local)
+      --json                      machine-readable output
+      --daemon <never|join|auto>  how a command reaches the engine daemon (default: join)
+      --daemon-wait <duration>    how long to wait for a daemon to answer, such as 10s (default: 10s)
+```
+
+A parse error is one line on stderr and exit 2, and no handler runs:
+`error: unrecognized command 'nosuch'`, `error: unrecognized option '--bogus'`,
+`error: missing required argument <bundle>`,
+`error: unexpected extra argument 'extra'`,
+`error: invalid value for '--timeout'` (a value that is not of its option's
+kind), `error: unrecognized choice value 'sometimes'` (`--daemon`,
+`interaction list --status`) and `error: invalid value '': must not be empty`
+(an option that takes text or a path, given empty). A command word that only
+groups others, or no command, is a usage error too:
+`error: run needs a subcommand; run --help lists them`, and
+`error: no command given; --help lists them`.
+
+What an option takes is part of its declaration. Durations (`--daemon-wait`,
+`serve --idle-exit`) are a number with a unit, `ms`, `s`, `m` or `h`, or a bare
+number of seconds; the `--timeout`s and `serve --max-frame-bytes` are
+unsigned integers, so a negative or fractional value is a parse error. A
+handler's own failures keep the text they always had: the failure hook of the
+runner writes the handler's `error: <code>: <message>` or `blocked: <reason>`
+line to stderr and exits with the code of the table above, as it did under the
+previous parser; only the parser's own messages are etcli-cpp's.
+
 ## Layout
 
 ```text
-src/libs/cli/                      centurion.engine.cli: the CLI11 wrapper (no workflow concepts)
-src/commands/                      centurion.engine.commands: the command families (ADR-0025)
-  commands.cppm                    family, add_commands(application, base, families)
-  context.cppm                     exit codes, the per-invocation context, global_defaults, add_globals, bind()
+src/commands/                      centurion.engine.commands: the command families (ADR-0025, ADR-0037)
+  commands.cppm                    exports every family, and engine_entries(session&)
+  tree.cppm                        the capacity profile, declare, tree_defaults, global_options, field(), handlers_of()
+  context.cppm                     exit codes, the per-invocation context, the session, the failure hook
   handlers/shared/                 rendering, failure reporting, driving a run to settlement
   handlers/db/                     db migrate, db status
   handlers/bundle/                 bundle install, list, publish, retire
   handlers/script/                 script check, script run
   handlers/definition/             definition modules
-  handlers/run/                    run start, list, show, history, pause, resume, cancel, replay, export
+  handlers/run/                    run start, list, show, history, effects, prune-effects, pause, resume, cancel, signal, replay, export
   handlers/interaction/            interaction list, interaction answer
-  handlers/serve/                  serve
+  handlers/serve/                  serve, serve status, serve stop
   commands.t.cpp                   the families as a consumer binary uses them
 src/cmds/centurion-workflow/
-  main.cpp                         builds the application and runs it
-  application.cppm                 make_application: centurion-workflow's globals plus every family
-  centurion_workflow.t.cpp         end-to-end tests through make_application
+  main.cpp                         telemetry, then runs the application
+  application.cppm                 tree: centurion-workflow's global options plus every family; run()
+  command-surface.txt              the command paths and option names taken before ADR-0037, as test data
+  centurion_workflow.t.cpp         end-to-end tests, and the surface test, through run()
+src/examples/custom-cli/           a consumer's own command line: some families and a command of its own
 ```
 
-Each `handlers/<domain>/` directory owns one command family. It exports
-`add_<domain>_commands(application, base)`, and its handlers take
-`(cli::arguments const&, context&)` and return an `exit_code`. `bind` turns
-a handler into the library's handler and opens a fresh `context` for each
+Each `handlers/<domain>/` directory owns one command family, in three
+parts. `<domain>_family()` returns its subtree, a compile-time value. `<domain>_entries(session&)`
+returns its handlers, bound to a [session](#building-another-binary), as a
+tuple of `etcli::on<"path">(handler)` entries. The handlers behind them take
+`(context&, <command>_arguments const&)` and return an `exit_code`: the
+entries read the command's typed values from the invocation
+(`field<"--input">(call)`) and the session opens a fresh `context` for each
 invocation from the global options.
 
-The families are public API ([ADR-0025](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0025-consumer-binaries-share-the-engine-commands.md)):
-any binary built on `centurion.engine.cli` may add them, and this page
-documents them once for all of them. An incompatible change to a command,
-option, exit code or `--json` output raises the engine's major version.
+The families are public API ([ADR-0025](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0025-consumer-binaries-share-the-engine-commands.md),
+revised by [ADR-0037](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0037-commands-as-etcli-cpp-trees.md)):
+any binary built on [etcli-cpp](https://github.com/locusipse/etcli-cpp) may
+compose them, and this page documents them once for all of them. An
+incompatible change to a command, option, exit code or `--json` output raises
+the engine's major version.
 
 ### Building another binary
 
 A consumer builds its own binary so that the commands serve its own
-activities. It declares the global options with its own defaults, adds the
-families it wants over a runtime composition that carries its extensions
+activities. Its command tree is a constant, and it composes it at compile
+time from four things: the global options with its own defaults, the families
+it wants, commands of its own, and the handler table that goes with them. The
+runtime composition that carries its extensions
 (`runtime_options::extensions_`, which turns on the contract-resolving host
-surfaces), and may add its own commands beside them:
+surfaces) goes to a `session`, and the session builds the options `etcli::run`
+takes. The [custom-cli example](../src/examples/custom-cli/README.md) is a
+complete binary that composes `db`, `bundle` and `run` with one command of its
+own; these are its pieces.
+
+The defaults that sit in the tree are a constant, because the tree is
+(`tree_defaults`). The ones that don't (the daemon `--daemon auto` starts, its
+cooldown, the server name) go to the session as `daemon_defaults`.
 
 ```cpp
-import centurion.engine.cli;
-import centurion.engine.commands;
-import centurion.engine.runtime;
+inline constexpr commands::tree_defaults defaults{.database_variable_ = "CUSTOM_CLI_DATABASE",
+                                                         .database_file_     = "custom-cli.db",
+                                                         .principal_         = "local",
+                                                         .daemon_mode_       = commands::daemon_mode::never};
+```
 
-auto main(int argc, char** argv) -> int {
-  namespace cli      = centurion::engine::cli;
-  namespace commands = centurion::engine::commands;
-  namespace rt       = centurion::engine::runtime;
-  auto base = rt::runtime_options{.extensions_ = make_extensions()};
-  cli::application app("centurion", "Agent loops as Lua workflows");
-  auto const defaults = commands::global_defaults{.database_variable_ = "CENTURION_DATABASE",
-                                                 .database_file_     = "centurion.db",
-                                                 .daemon_mode_       = commands::daemon_mode::automatic,
-                                                 .daemon_command_    = {"centuriond", "serve"},
-                                                 .daemon_idle_exit_  = std::chrono::minutes{5},
-                                                 .server_            = "centurion 0.2.0"};
-  commands::add_globals(app, defaults);
-  commands::add_commands(app, base, defaults);  // every family; or pass a span of commands::family
-  app.add(cli::command{.path_ = {"version"}, .help_ = "print versions", .handler_ = print_versions});
-  return app.run({argv, static_cast<std::size_t>(argc)}, std::cout, std::cerr);
+The tree places each family's subtree under the root, next to the global options
+(`global_options<defaults>()`: `--database`, `--principal`, `--json`,
+`--daemon` and `--daemon-wait`, with the names and environment variable
+every binary has) and any command of its own:
+
+```cpp
+inline constexpr auto tree = commands::declare::cmd(
+    {.name_        = "custom-cli",
+     .summary_     = "A command line built from some of the engine's commands",
+     .options_     = commands::global_options<defaults>(),
+     .subcommands_ = commands::declare::subcommands(
+         commands::db_family(), commands::bundle_family(), commands::run_family(),
+         commands::declare::cmd(
+             {.name_    = "tally",
+              .summary_ = "count the runs the principal owns",
+              .options_ = commands::declare::options(commands::declare::opt({.long_name_   = "--live",
+                                                                             .description_ = "only runs that are not finished",
+                                                                             .value_       = etcli::value_kind::boolean}))}))});
+```
+
+A command of its own declares its options with kinds
+(`etcli::value_kind::boolean`, `unsigned_integer`, `duration`, `path`,
+`choice`), and a validator where it checks a value, such as the engine's
+`non_empty`. A value of another kind is a parse error before any handler
+runs. The handler reads typed values and returns an `exit_code`; the session
+opens the same `context` the families get, from the global options:
+
+```cpp
+// What `tally` reads from its invocation.
+struct tally_arguments {
+  bool live_{}; // `--live`
+};
+
+// `tally`: the context carries the database and principal the global options named, as it does for the families.
+auto tally(cmd::context& invocation, tally_arguments const& arguments) -> cmd::exit_code {
+  auto host = runtime::runtime::open(invocation.options_);
+  if (!host) {
+    invocation.failure_ = std::format("error: {}", host.error().message());
+    return cmd::exit_code::failure;
+  }
+  auto runs = host->workflows().owned_runs_page(
+      invocation.principal_, store::run_filter{.live_only_ = arguments.live_, .status_ = std::nullopt}, std::nullopt, 1000);
+  if (!runs) {
+    invocation.failure_ = std::format("error: {}", runs.error().message());
+    return cmd::exit_code::failure;
+  }
+  if (invocation.json_) {
+    invocation.out_ << std::format(R"({{"runs":{}}})", runs->size()) << '\n';
+  } else {
+    invocation.out_ << std::format("{} run(s)\n", runs->size()) << std::flush;
+  }
+  return cmd::exit_code::ok;
 }
 ```
 
-A consumer with commands of its own entirely, such as impulsor's `run`,
-writes handlers on `centurion.engine.cli` and `centurion.engine.runtime`
-directly, and may still add the families whose paths it doesn't use.
+`run` builds the session, then one handler table from the entries of the
+families and of the command, and runs it. `handlers_of<tree>` is checked by
+etcli when it compiles: a path that names no command, a command named twice
+and a handler that doesn't fit its command each stop the build, and a family
+whose subtree the tree lacks does too.
 
-`global_defaults` also names the binary's daemon
-([client mode](#client-mode)): `daemon_mode_` is `--daemon`'s default
-(`join` unless the binary chooses another); `daemon_command_` is what `auto`
-starts, a bare program name resolved next to the running executable first,
-then on `PATH`, and empty for the running executable with `serve`;
-`daemon_idle_exit_` is its cooldown; and `server_` is the name and version
-`serve` reports in `welcome.server` and `auto` requires, the engine's when
-empty. A binary whose daemon is another program gives both the same
-`server_`. `add_commands` without the defaults gives every command the
-running executable's `serve`, and `commands::bind(base, defaults, handler)`
-gives a consumer's own command the same context as the families'.
+```cpp
+auto run(std::span<char const* const> argv, std::ostream& out, std::ostream& err) -> int {
+  auto       host = cmd::session{runtime::runtime_options{}, out, err};
+  auto const table =
+      cmd::handlers_of<tree>(etcli::on<"">(cmd::group(host)), cmd::db_entries(host), cmd::bundle_entries(host),
+                             cmd::run_entries(host), etcli::on<"tally">(cmd::handle(host, &tally, [](auto const& call) {
+                               return tally_arguments{cmd::field<"--live">(call)};
+                             })));
+  return etcli::run(tree, table, etcli::borrowed_arguments::from_process(static_cast<int>(argv.size()), argv.data()),
+                    host.run_options());
+}
+```
+
+`main` passes the process's arguments and streams:
+
+```cpp
+auto main(int argc, char** argv) -> int {
+  return centurion::engine::example::custom_cli::run(std::span<char const* const>(argv, static_cast<std::size_t>(argc)),
+                                                     std::cout, std::cerr);
+}
+```
+
+A consumer that wants every family passes `engine_entries(session&)` instead
+of the families' `*_entries`, and declares all seven `*_family()` subtrees;
+`centurion-workflow` does
+([application.cppm](../src/cmds/centurion-workflow/application.cppm)). A
+family a binary leaves out is absent from its tree, so its commands and their
+options are not in its help and its parser rejects them. A consumer with
+commands of its own entirely, such as impulsor's `run`, writes them with
+`etcli::on` and the tree alone, and may still compose the families whose
+paths it doesn't use.
+
+`session` holds what a program gives its commands once: the runtime
+composition, the streams and the `daemon_defaults`. It must outlive the
+entries built from it and the run, and is neither copied nor moved.
+`session::open(commands::globals_of(call))` gives a command of its own the
+same `context` the families get, `session::run_options()` builds the options
+for `etcli::run` (the streams as its writers, the process environment for
+`--database`'s variable, and the failure hook, [below](#exit-codes)), and
+`etcli::run` returns the exit code and never exits the process.
+
+`tree_defaults` also names `--daemon`'s default (`join` unless the binary
+chooses another). `daemon_defaults::command_` is what `auto` starts, a bare
+program name resolved next to the running executable first, then on `PATH`,
+and empty for the running executable with `serve`; `idle_exit_` is the
+daemon's cooldown; and `server_` is the name and version `serve` reports in
+`welcome.server` and `auto` requires, the engine's when empty. A binary whose
+daemon is another program gives both the same `server_`.
 
 A command may be both a command and the group of longer ones (`serve` and
-`serve stop`). The library refuses a command path or a global option that is
-already registered. A complete consumer, with an activity and a bundle, is the
+`serve stop`). A command that only groups others, and the root, answer a
+call without a subcommand with a usage error (exit 2) from `commands::group`.
+etcli refuses a tree with a command path or an option name declared twice
+(`etcli::valid`), and the tree's capacity profile (`tree_capacities`) bounds
+it: 40 commands, 8 options and 3 positionals for each, and 80 characters of
+help text. The root and the families use 33 of the commands, so a consumer
+has the other 7 for its own. A complete
+consumer with an activity and a bundle is the
 [hello-activity example](../src/examples/hello-activity/README.md).
 
 ## Not yet

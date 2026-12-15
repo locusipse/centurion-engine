@@ -12,20 +12,6 @@ replaced. The layers and the module map are in [architecture](https://github.com
 `std::expected`. Same surface as `etc::basic_error` (`code()`, `message()`,
 `location()`), so moved code changes only its import.
 
-## `centurion.engine.cli`
-
-Replaces `etc.argpcli`. A binary declares a command tree as data
-(`command`: a path of words, positionals, options and a handler), global
-options accepted before or after the command words, and descriptions for
-command groups. `application::run` parses with CLI11, prints help (exit 0)
-and usage errors (exit 2), and returns the selected handler's status. CLI11
-stays in the implementation unit, the same way Tessera's `tessera.cli`
-wraps it.
-
-The library knows nothing about workflows. Handlers, their context and the
-exit codes for run outcomes belong to each binary; see
-[the CLI guide](../cli.md#layout).
-
 ## `centurion.engine.json`
 
 Replaces `etc.json` for the parts the engine uses: `document::parse`,

@@ -64,8 +64,9 @@ To build the engine into your own program, see
   replays and exports their history ([CLI](docs/cli.md)). It reads any
   consumer's database too.
 - **Libraries** a consumer can reuse: errors, JSON, logging, async
-  executors, crypto, and a command-line framework over CLI11
-  ([libraries](docs/libs/README.md)).
+  executors and crypto ([libraries](docs/libs/README.md)), and the command
+  families `centurion-workflow` is made of, which a consumer composes into its
+  own command line with etcli-cpp ([CLI](docs/cli.md#building-another-binary)).
 - **[Examples](src/examples/README.md)**, built and tested with everything
   else.
 

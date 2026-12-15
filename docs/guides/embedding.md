@@ -60,7 +60,8 @@ The examples aren't built in a subproject. Then:
 3. Install your Lua bundles and start runs. Drive them with
    `run_until_settled` (run one, then stop), `start()` (keep scheduling until
    `stop()`), or `drain()` (step by hand, for tests).
-4. For a command line, build your own binary on `centurion.engine.cli`
+4. For a command line, build your own binary from the engine's command
+   families and etcli-cpp
    ([building another binary](../cli.md#building-another-binary)).
 
 What a consumer may and may not do with the engine's tables is in

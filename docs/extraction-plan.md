@@ -188,9 +188,9 @@ the two supervisors.)
 
 Binary `centurion-workflow` (decided, ADR-0001; Centurion's CLI is already
 `centurion`). Its command handlers belong to the binary, one directory per
-domain under `src/cmds/centurion-workflow/handlers/`, over a lib-layer
-CLI11 wrapper, `centurion_engine::cli` (revised 2026-11-29; see
-[the CLI guide](cli.md#layout)).
+domain under `src/cmds/centurion-workflow/handlers/`, as etcli-cpp
+trees (a lib-layer CLI11 wrapper, `centurion_engine::cli`, until change P-177
+replaced it; see [the CLI guide](cli.md#layout)).
 
 | Command | Purpose |
 |---|---|
@@ -210,7 +210,7 @@ How it's used: one process runs the scheduler for as long as there's work
 read-only commands work against the same file at any time (WAL mode).
 
 **Extension API** (for consumers): register activity handlers on the
-`extension::registry`, build a binary on `centurion_engine::cli` and
+`extension::registry`, build a binary on `centurion_engine::commands`, etcli-cpp and
 `centurion_engine::runtime` with its own handlers, embed bundles in the
 binary or point at a bundle directory, and declare the consumer's own schema
 (see gap G6).
@@ -248,7 +248,7 @@ Each phase ends with a green build and green tests on the `debug` and
 | P1 Move the leaf modules | `async` (without `io_executor` and libuv), `notify`, `crypto` and their tests; `identity` is deferred to P2 (see [where each module landed](#9-where-each-module-landed)) | their tests pass in the engine |
 | P2 Split `store` (per ADR-0002 to ADR-0006) | in three stages: P2a the SQLite layer, migrator and engine schema; P2b workflow and activity; P2c run control, interactions and bundles. The engine repositories and their tests (`workflow_repository_tests`, `activity_repository_tests`, `run_control_repository_tests`, `interaction_repository_tests`, `workflow_bundle_tests`, `activity_contract_tests`, `activity_effect_record_tests`, `store_tests` where they apply); the engine migration series (3.3) | store tests pass against the engine schema |
 | P3 Move the engine modules | `workflow`, `lua`, `activity`, `extension` and their tests (`tests/workflow`, `tests/lua`, `tests/activity`, `tests/extension`) | the replay, nondeterminism, recovery and extension tests pass |
-| P4 Runtime and CLI | the minimal composition (3.4), `centurion_engine::cli`, the `centurion-workflow` binary, an end-to-end test: install a bundle, run it, replay it, export it | `script run` completes a sample workflow; `run replay` reports no divergence; a forced edit reports `nondeterministic` |
+| P4 Runtime and CLI | the minimal composition (3.4), `centurion_engine::cli` (since replaced by etcli-cpp, ADR-0037), the `centurion-workflow` binary, an end-to-end test: install a bundle, run it, replay it, export it | `script run` completes a sample workflow; `run replay` reports no divergence; a forced edit reports `nondeterministic` |
 | P5 Centurion consumes the engine | Per Centurion [ADR-0058](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0058-centurion-consumes-centurion-engine.md) (accepted 2026-12-05), which replaces the earlier plan for this phase. The old daemon's code, console, gRPC and embedded engine retire (tagged `legacy/daemon-final`), and Centurion is rebuilt on the engine as a submodule with the engine's toolchain and libraries. `centuriond` comes back later on the engine's daemon ([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md)) and an on-demand lifecycle, not as part of P5. No schema baseline, backfill or store split: no Centurion database is migrated. | `make test-all` and `make test PRESET=asan` pass in Centurion against a pinned engine commit; its `centurion` binary runs a bundle and a script; a Centurion-registered activity runs from a Lua workflow |
 | P6 Gaps for impulsor | engine ADRs and implementations for G1 and G8 (and G2/G6 as decided) | impulsor's T-071 scenario runs against fake activities |
 | P7 Public release | resolve the `etc` blocker, add the licence and DCO, documentation | the repository can be made public. When is a product decision, kept in the products repository (`products/company/roadmap.md`) |
@@ -322,7 +322,7 @@ the state of the repository at that date.
 | `runtime` | domain | minimal composition (plan 3.4): recovery, bundle loading and starts, and starting the scheduler | P4 | built |
 | `client` | domain | (new, [ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md)) the daemon's C++ client: connect, handshake, call an operation, follow a run, and serve activities as a remote worker ([protocol](protocol.md)) | after P4 | built |
 | `transport` | domain | (new, [ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md)) the daemon lock and the Unix-socket server: handshake, principals, reads, following, mutations posted to the scheduler's thread, and remote workers through proxy extensions ([protocol](protocol.md), [ADR-0028](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0028-remote-workers-through-proxy-handlers.md)) | after P4 | phase 3 worker operations built |
-| `cli` | lib | `etc.argpcli` (over CLI11): command trees, global options, help and usage | P4 | built |
+| `cli` | lib | `etc.argpcli` (over CLI11): command trees, global options, help and usage | P4 | removed: the commands are etcli-cpp trees ([ADR-0037](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0037-commands-as-etcli-cpp-trees.md)) |
 | `commands` | domain | (new, [ADR-0025](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0025-consumer-binaries-share-the-engine-commands.md)) the command families, one per domain, for any binary ([CLI](cli.md#layout)) | after P4 | built |
 | `centurion-workflow` | cmd | (new) the engine's binary: every command family with its own defaults ([CLI](cli.md)) | P4 | built |
 

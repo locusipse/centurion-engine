@@ -97,5 +97,6 @@ nondeterministic rather than silently changing what the run did.
 A real consumer differs in three ways. It uses its own module prefix and
 activity namespace. It builds the engine as a subproject (see the
 [embedding guide](../../../docs/guides/embedding.md#using-it-from-your-project)). And it usually
-builds its own command line with `centurion.engine.cli` (see
-[building another binary](../../../docs/cli.md#building-another-binary)).
+builds its own command line from the engine's command families and etcli-cpp
+(see [building another binary](../../../docs/cli.md#building-another-binary),
+and the [custom-cli example](../custom-cli/README.md)).
