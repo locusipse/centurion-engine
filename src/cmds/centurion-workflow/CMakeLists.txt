@@ -27,7 +27,9 @@ centurion_engine_add_executable(centurion_workflow
 if(TARGET centurion_workflow_tests)
   add_dependencies(centurion_workflow_tests centurion_workflow)
   target_compile_definitions(centurion_workflow_tests PRIVATE CENTURION_WORKFLOW_BINARY="$<TARGET_FILE:centurion_workflow>")
-  # The surface test (centurion_workflow.t.cpp) reads the command surface taken before ADR-0037.
+  # The surface test (centurion_workflow.t.cpp) reads the command surface taken before ADR-0037, and the help test reads
+  # the help page quoted in docs/cli.md.
   target_compile_definitions(centurion_workflow_tests PRIVATE
-    CENTURION_WORKFLOW_SURFACE="${CMAKE_CURRENT_SOURCE_DIR}/command-surface.txt")
+    CENTURION_WORKFLOW_SURFACE="${CMAKE_CURRENT_SOURCE_DIR}/command-surface.txt"
+    CENTURION_WORKFLOW_CLI_GUIDE="${PROJECT_SOURCE_DIR}/docs/cli.md")
 endif()

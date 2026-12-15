@@ -188,7 +188,7 @@ the two supervisors.)
 
 Binary `centurion-workflow` (decided, ADR-0001; Centurion's CLI is already
 `centurion`). Its command handlers belong to the binary, one directory per
-domain under `src/cmds/centurion-workflow/handlers/`, as etcli-cpp
+domain under `src/commands/handlers/` (the module `centurion.engine.commands`, which the binary composes), as etcli-cpp
 trees (a lib-layer CLI11 wrapper, `centurion_engine::cli`, until change P-177
 replaced it; see [the CLI guide](cli.md#layout)).
 

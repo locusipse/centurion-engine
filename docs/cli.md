@@ -53,7 +53,7 @@ paths, `--daemon` and `interaction list --status` choose among their words,
 | `run history <id>` | the run's event history |
 | `run effects <id> [--activity ID]` | the run's capability calls from its [effect log](#the-effect-log), oldest first: each with its activity and position, capability, version and implementation, state, rule and timing, and its recorded input, output or failure; `--json` gives them as the protocol's `run.effects` does |
 | `run prune-effects` | drop the payloads each run's retention allows, and say how many calls lost them |
-| `run pause` / `run resume` / `run cancel <id> [--lineage REF] [--key K]` | durable run control, authorized against the run's owners; through the daemon when one serves the database |
+| `run pause` / `run resume` / `run cancel <id> [--lineage REF] [--key K]`; `run cancel` also `[--reason TEXT]` | durable run control, authorized against the run's owners; through the daemon when one serves the database. `--reason` is the reason recorded with the control, "cancel requested from the command line" when not given |
 | `run signal <id> <name> [--payload JSON] [--lineage REF] [--key K]` | send a signal to the run's inbox, authorized against the run's owners and idempotent by key; prints the signal, its ordinal, and whether it was `delivered` to a waiting receive or `queued` ([ADR-0022](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0022-signals.md)); through the daemon when one serves the database |
 | `interaction list [--status S] [--lineage REF]` | the interactions (`workflow.interact`) of runs the principal owns, oldest first: `pending` by default, or `answered`, `expired` or `cancelled`; each with its prompt and what it takes |
 | `interaction answer <id> <answer> [--lineage REF] [--key K]` | answer one: `approve` or `reject`, one of a choice's options, or any text for a question. An answer it doesn't take exits with the usage code. A run waiting on it becomes runnable, and continues at the next scheduler pass. Through the daemon when one serves the database |
@@ -562,16 +562,18 @@ kind), `error: unrecognized choice value 'sometimes'` (`--daemon`,
 (an option that takes text or a path, given empty). A command word that only
 groups others, or no command, is a usage error too:
 `error: run needs a subcommand; run --help lists them`, and
-`error: no command given; --help lists them`.
+`error: no command given; --help lists them`. When an unknown command, option
+or choice value is within two edits of a known one, the error ends with a
+suggestion: `error: unrecognized command 'ruun'; did you mean 'run'?`.
 
 What an option takes is part of its declaration. Durations (`--daemon-wait`,
 `serve --idle-exit`) are a number with a unit, `ms`, `s`, `m` or `h`, or a bare
 number of seconds; the `--timeout`s and `serve --max-frame-bytes` are
 unsigned integers, so a negative or fractional value is a parse error. A
-handler's own failures keep the text they always had: the failure hook of the
-runner writes the handler's `error: <code>: <message>` or `blocked: <reason>`
-line to stderr and exits with the code of the table above, as it did under the
-previous parser; only the parser's own messages are etcli-cpp's.
+handler that fails returns a failure named for its exit code, and the
+failure hook of the runner writes the handler's `error: <code>: <message>` or
+`blocked: <reason>` line to stderr and exits with the code of the table above;
+only the parser's own messages are etcli-cpp's.
 
 ## Layout
 
@@ -637,24 +639,46 @@ inline constexpr commands::tree_defaults defaults{.database_variable_ = "CUSTOM_
                                                          .daemon_mode_       = commands::daemon_mode::never};
 ```
 
+A tree is a template argument, so its size is a compile-time bound, a
+capacity profile (`etcli::capacities`): the most commands, options and
+positionals per command, and characters of help text it holds. The families, the
+shared options and `global_options` are generic over it (`db_family<Caps>()`,
+`global_options<defaults, Caps>()`, `declare_for<Caps>`), and the default,
+`tree_capacities`, is the one `centurion-workflow` uses, so a call without
+`<Caps>` gives that profile. A binary chooses its own when its tree is larger
+or smaller than the default; this one needs fewer commands:
+
+```cpp
+inline constexpr etcli::capacities capacities{.max_text_          = 80,
+                                                     .max_aliases_       = 1,
+                                                     .max_candidates_    = 4,
+                                                     .max_options_       = 6,
+                                                     .max_positionals_   = 2,
+                                                     .max_group_members_ = 2,
+                                                     .max_constraints_   = 1,
+                                                     .max_children_      = 16,
+                                                     .max_nodes_         = 24};
+
+using declare = commands::declare_for<capacities>;
+```
+
 The tree places each family's subtree under the root, next to the global options
 (`global_options<defaults>()`: `--database`, `--principal`, `--json`,
 `--daemon` and `--daemon-wait`, with the names and environment variable
 every binary has) and any command of its own:
 
 ```cpp
-inline constexpr auto tree = commands::declare::cmd(
+inline constexpr auto tree = declare::cmd(
     {.name_        = "custom-cli",
      .summary_     = "A command line built from some of the engine's commands",
-     .options_     = commands::global_options<defaults>(),
-     .subcommands_ = commands::declare::subcommands(
-         commands::db_family(), commands::bundle_family(), commands::run_family(),
-         commands::declare::cmd(
-             {.name_    = "tally",
-              .summary_ = "count the runs the principal owns",
-              .options_ = commands::declare::options(commands::declare::opt({.long_name_   = "--live",
-                                                                             .description_ = "only runs that are not finished",
-                                                                             .value_       = etcli::value_kind::boolean}))}))});
+     .options_     = commands::global_options<defaults, capacities>(),
+     .subcommands_ = declare::subcommands(
+         commands::db_family<capacities>(), commands::bundle_family<capacities>(), commands::run_family<capacities>(),
+         declare::cmd({.name_    = "tally",
+                       .summary_ = "count the runs the principal owns",
+                       .options_ = declare::options(declare::opt({.long_name_   = "--live",
+                                                                  .description_ = "only runs that are not finished",
+                                                                  .value_       = etcli::value_kind::boolean}))}))});
 ```
 
 A command of its own declares its options with kinds
@@ -736,7 +760,7 @@ entries built from it and the run, and is neither copied nor moved.
 `session::open(commands::globals_of(call))` gives a command of its own the
 same `context` the families get, `session::run_options()` builds the options
 for `etcli::run` (the streams as its writers, the process environment for
-`--database`'s variable, and the failure hook, [below](#exit-codes)), and
+`--database`'s variable, and the failure hook of [Exit codes](#exit-codes)), and
 `etcli::run` returns the exit code and never exits the process.
 
 `tree_defaults` also names `--daemon`'s default (`join` unless the binary
@@ -751,10 +775,15 @@ A command may be both a command and the group of longer ones (`serve` and
 `serve stop`). A command that only groups others, and the root, answer a
 call without a subcommand with a usage error (exit 2) from `commands::group`.
 etcli refuses a tree with a command path or an option name declared twice
-(`etcli::valid`), and the tree's capacity profile (`tree_capacities`) bounds
-it: 40 commands, 8 options and 3 positionals for each, and 80 characters of
-help text. The root and the families use 33 of the commands, so a consumer
-has the other 7 for its own. A complete
+(`etcli::valid`), and its capacity profile bounds it. The default profile
+(`tree_capacities`) holds 40 commands, 8 options and 3 positionals for each, and
+80 characters of help text; the root and the seven families use 33 of the
+commands. A consumer that needs more room, such as a binary with ten commands
+of its own beside every family, declares a profile with the sizes it needs and
+passes it to `declare_for`, the families and `global_options`
+(`commands.t.cpp` composes every family with two groups of its own in a
+profile of 64 commands). Larger profiles make larger types, so the compiler and
+the binary pay for room that is not used. A complete
 consumer with an activity and a bundle is the
 [hello-activity example](../src/examples/hello-activity/README.md).
 

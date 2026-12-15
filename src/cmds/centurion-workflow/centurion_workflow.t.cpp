@@ -873,3 +873,27 @@ TEST_CASE("a handler's failure keeps its exit code and its stderr text through t
   CHECK(missing.code_ == static_cast<int>(cmdlib::exit_code::failure));
   CHECK(missing.err_ == "error: workflow run no-such-run does not exist\n");
 }
+
+TEST_CASE("the help page quoted in docs/cli.md is the one the binary writes (ADR-0037)", "[cli][help]") {
+  auto guide = std::ifstream{CENTURION_WORKFLOW_CLI_GUIDE};
+  REQUIRE(guide.good());
+  auto const text   = std::string{std::istreambuf_iterator<char>{guide}, std::istreambuf_iterator<char>{}};
+  auto const marker = std::string_view{"```text\n$ centurion-workflow run start --help\n"};
+  auto const begin  = text.find(marker);
+  REQUIRE(begin != std::string::npos);
+  auto const body = begin + marker.size();
+  auto const end  = text.find("\n```\n", body);
+  REQUIRE(end != std::string::npos);
+  auto const quoted = text.substr(body, end - body) + "\n";
+
+  workspace const space;
+  auto const      help = invoke(space, {"run", "start", "--help"});
+  CHECK(help.code_ == 0);
+  CHECK(help.err_.empty());
+  CHECK(help.out_ == quoted);
+
+  // An unknown word near a known one is answered with a suggestion, as docs/cli.md says.
+  auto const typo = invoke(space, {"ruun", "list"});
+  CHECK(typo.code_ == static_cast<int>(cmdlib::exit_code::usage));
+  CHECK(typo.err_ == "error: unrecognized command 'ruun'; did you mean 'run'?\n");
+}
