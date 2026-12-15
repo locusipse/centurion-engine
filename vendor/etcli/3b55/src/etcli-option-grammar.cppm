@@ -1,3 +1,9 @@
+/// @file etcli-option-grammar.cppm
+/// @brief Recognize long options, short clusters and their values.
+///
+/// parse_options records occurrences and returns grammar failures in the error field of
+/// option_parse.
+
 export module etcli:option_grammar;
 
 import :names;
@@ -115,10 +121,10 @@ namespace etcli {
 /**
  * @brief The default maximum number of option occurrences one parse records.
  *
- * Dimensions the fixed-capacity occurrence array of @ref option_parse when no
+ * Dimensions the fixed-capacity occurrence array of `option_parse` when no
  * explicit bound is supplied. Overriding it selects a different bounded capacity;
  * exceeding the active bound is a structured
- * @ref option_error_kind::capacity_exceeded error, never a growth.
+ * `option_error_kind::capacity_exceeded` error, never a growth.
  */
 export inline constexpr std::size_t default_max_occurrences = 32;
 
@@ -142,7 +148,7 @@ export constexpr auto option_takes_value(option_action action) -> bool {
  *
  * This stage records the *first* failure as a structured value for the later
  * parse-error stage (roadmap slug `parse-errors`) to map onto a diagnostic
- * category and format; this stage renders no prose. @ref none means the parse
+ * category and format; this stage renders no prose. `none` means the parse
  * carried no error.
  */
 export enum class option_error_kind {
@@ -932,7 +938,7 @@ constexpr auto read_options(std::size_t command_index, Cursor& cursor, option_pa
  * This is the staged reader: it consumes option tokens from the cursor's
  * current token until a positional token, the `--` terminator, a `--help` or
  * `-h` token, exhausted input, or the first grammar error. It is the stage
- * @ref parse does not call as such: `parse` reads options and positionals
+ * `parse` does not call as such: `parse` reads options and positionals
  * interleaved with command words over the whole stream, using the same token
  * reader, so this function and `parse` accept the same option forms and differ
  * only in where an option may stand.
@@ -941,7 +947,7 @@ constexpr auto read_options(std::size_t command_index, Cursor& cursor, option_pa
  * and then, on no local match, against each ancestor's options up to the root,
  * resolving to the single declaring command (ADR 0006 forbids cross-level
  * spelling collisions, so the match is unique); every recognized long option,
- * short option, or short bundle element is recorded as an @ref option_occurrence
+ * short option, or short bundle element is recorded as an `option_occurrence`
  * naming the declaring command and option and its raw borrowed value (if any). A
  * `set_true` option also takes `=true` and `=false`. The value of a `choice`
  * option is checked against its candidates as it is read. See the partition
@@ -949,12 +955,12 @@ constexpr auto read_options(std::size_t command_index, Cursor& cursor, option_pa
  * rules.
  *
  * On return the cursor rests at the first unconsumed token: the first positional,
- * the token after a consumed `--` (with @ref option_parse::terminated_ set), the
- * token after a help token (with @ref option_parse::help_requested_ set), or —
+ * the token after a consumed `--` (with `option_parse::terminated_` set), the
+ * token after a help token (with `option_parse::help_requested_` set), or —
  * when an error stopped the walk — the token after the offending one, since the
  * offending option token is always consumed before its error is recorded (and a
  * consumed separate value is past too). The first error is reported structurally
- * through @ref option_parse::error_ for the later parse-error stage; this function
+ * through `option_parse::error_` for the later parse-error stage; this function
  * formats nothing and throws nothing.
  *
  * @tparam Tree The declaration tree value threaded as a non-type template
@@ -962,7 +968,7 @@ constexpr auto read_options(std::size_t command_index, Cursor& cursor, option_pa
  * @tparam MaxOccurrences Fixed capacity of the recorded occurrence sequence.
  * @param command_index Pre-order index of the selected command whose options,
  *        together with its ancestors' inherited options, apply (from
- *        @ref command_selection::index).
+ *        `command_selection::index`).
  * @param cursor The token cursor; consumed up to the first unconsumed token and
  *        left positioned there.
  * @return The recorded occurrences, first structured error, and terminator and

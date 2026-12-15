@@ -1,3 +1,9 @@
+/// @file etcli-argument-scan.cppm
+/// @brief Find the selected command and explicitly named options.
+///
+/// scan_arguments supplies insertion and presence information for environment defaults. The
+/// parser diagnoses invalid input.
+
 export module etcli:argument_scan;
 
 import :names;

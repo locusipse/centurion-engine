@@ -1,3 +1,9 @@
+/// @file etcli-result.cppm
+/// @brief Derive typed result fields and storage from a command tree.
+///
+/// command_result selects the result type for a command. An out-of-range command index
+/// fails at compile time.
+
 export module etcli:result;
 
 import :declaration;
@@ -122,7 +128,7 @@ struct command_result_derivation<Tree, Command, true> {
  * Boolean, signed integer, unsigned integer, floating, duration, text, path, and
  * choice kinds map respectively to `bool`, `std::int64_t`, `std::uint64_t`,
  * `double`, `std::chrono::nanoseconds`, borrowed `std::string_view` (text and
- * path alike), and @ref choice_value.
+ * path alike), and `choice_value`.
  *
  * @tparam Kind Declaration value category to map.
  */
@@ -132,10 +138,10 @@ using value_result_type = typename decltype(detail::result_scalar_type<Kind>()):
 /**
  * @brief The scalar one option's occurrences convert to, whatever its action.
  *
- * This is @ref value_result_type of the option's value kind. It is the element
+ * This is `value_result_type` of the option's value kind. It is the element
  * type of an `append` option's storage and the value type of an option's
- * @ref option_action_state; for a `count` option it is `bool`, and the count
- * itself is the `std::uint64_t` of @ref option_result_type.
+ * `option_action_state`; for a `count` option it is `bool`, and the count
+ * itself is the `std::uint64_t` of `option_result_type`.
  *
  * @tparam Tree Canonical structural declaration passed as an `auto` NTTP.
  * @tparam Command Pre-order index of the command declaring the option.
@@ -192,7 +198,7 @@ using positional_result_type = typename detail::positional_result_derivation<Tre
  * `parse_state::command_index()` to select the corresponding specialization
  * without a runtime string map. `result_from` fills it from a parse. Text fields
  * and the spans of repeated fields borrow caller-owned storage (the input and a
- * @ref result_storage); the result must not outlive either. The tuple owns only
+ * `result_storage`); the result must not outlive either. The tuple owns only
  * fixed-size scalars and spans and performs no allocation.
  *
  * This type is independent of callable dispatch.

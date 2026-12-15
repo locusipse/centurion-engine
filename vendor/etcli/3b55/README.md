@@ -5,7 +5,7 @@ and parsing arguments against it.
 
 ## Status
 
-Status (2026-12-15): not yet ready for a consumer, and no release is tagged.
+Status (2026-12-15): v0.1.0 is the first release. No consumer uses etcli-cpp yet.
 Command trees (written or derived), compile-time validation, argv parsing,
 conversions, actions, and help and diagnostic rendering work, with a
 compile-fail lane and a libFuzzer lane. Defaults are applied, positionals are
@@ -26,8 +26,8 @@ what the tree can say about the program: completion scripts for bash, zsh and
 fish, man pages, a JSON schema of the commands and the files a packager installs,
 each as a constant made at compile time or into a buffer you own, and `etcli.run`
 answers the scripts' dynamic completion requests (`__complete`) through providers
-you declare beside the tree. The first consumers (step 6 of the plan) and a
-release are still to come.
+you declare beside the tree. The first consumer (step 6 of the plan) is still
+to come.
 [docs/parity.md](docs/parity.md) lists every gap against etcli-zig and the
 order they close in. The API is pre-1.0 ([release policy](docs/release.md)).
 The build and tests are verified on macOS on Apple Silicon only.

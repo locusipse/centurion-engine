@@ -1,3 +1,9 @@
+/// @file etcli-actions.cppm
+/// @brief Apply parsed option and positional occurrences to typed fields.
+///
+/// apply_option_action and apply_positional report conversion or capacity failures through
+/// option_action_error.
+
 export module etcli:actions;
 
 import :conversion;
@@ -162,7 +168,7 @@ template <auto Tree, std::size_t Command, std::size_t Positional>
  * conversion failure and no values are written. Otherwise conversion proceeds
  * in input order. A later conversion failure leaves the valid converted prefix
  * in caller storage and reports its exact length through
- * @ref option_action_error::written_count_, together with the total matching
+ * `option_action_error::written_count_`, together with the total matching
  * count and append-capacity fields. For a non-append conversion failure,
  * `written_count_`, `required_capacity_`, and `available_capacity_` are zero;
  * `matched_count_` still reports the total matching occurrences.
@@ -320,7 +326,7 @@ export template <auto Tree, std::size_t Command, std::size_t Option>
  *
  * The exact matching occurrence count is staged in `std::size_t` first. If it
  * exceeds @p destination's representable maximum, the destination is unchanged
- * and a stable @ref option_action_error_category::counter_overflow failure names
+ * and a stable `option_action_error_category::counter_overflow` failure names
  * the declaring command, option, first unrepresentable occurrence token, exact
  * required count, and destination limit. Otherwise the exact count is assigned.
  *
@@ -375,7 +381,7 @@ export template <auto Tree, std::size_t Command, std::size_t Option, std::unsign
 /**
  * @brief Staged result of applying one declared positional.
  *
- * The same shape as @ref option_action_state: a single-valued positional exposes
+ * The same shape as `option_action_state`: a single-valued positional exposes
  * its converted token (or its default) through `value()`, and a variadic one the
  * populated prefix of caller-owned storage through `values()`.
  *
@@ -387,7 +393,7 @@ using positional_action_state = option_action_state<Value>;
 /**
  * @brief Apply the recorded tokens of one declared positional without allocation.
  *
- * The positional counterpart of @ref apply_option_action (SPEC-ACT-5). Tokens
+ * The positional counterpart of `apply_option_action` (SPEC-ACT-5). Tokens
  * are filtered by the positional's local index, so @p occurrences is normally
  * `parse_state::positionals().occurrences()` of a parse that selected
  * @p Command. Each token is converted by the positional's value kind with the
@@ -554,7 +560,7 @@ constexpr auto fill_positional_field(Result& result, Storage& storage, std::span
  * @brief Build one command's typed result from a finished parse.
  *
  * Each option's field is its action applied to its recorded occurrences
- * (@ref apply_option_action) and each positional's field is its positional
+ * (`apply_option_action`) and each positional's field is its positional
  * action applied to its recorded tokens (`apply_positional`), so defaults and
  * conversions hold (SPEC-RES-3). @p Command is the selected command or one of
  * its ancestors: an ancestor's options are the options the selected command

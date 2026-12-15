@@ -219,9 +219,9 @@ order follows what the first consumer needs.
 6. **First consumers:** the first-party C++ command-line programs, which
    today parse their arguments through a thin wrapper over CLI11. Each moves
    in its own change and pins an etcli-cpp release.
-7. **Release:** version tags, and a release archive with a SHA-256 that
-   consumers vendor the way they vendor every other dependency
-   ([release.md](release.md)).
+7. **Release** (done 2026-12-15): v0.1.0, the first version tag, and a release
+   archive with a SHA-256 that consumers vendor the way they vendor every
+   other dependency ([release.md](release.md)).
 
 The roadmap's M3 (Planar integration) is superseded: Planar's CLI is Zig and
 moves to etcli-zig. Its findings still apply to every consumer: real strings need

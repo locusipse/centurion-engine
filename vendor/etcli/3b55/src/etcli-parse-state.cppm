@@ -1,3 +1,9 @@
+/// @file etcli-parse-state.cppm
+/// @brief Combine command selection, options and positionals in one parse.
+///
+/// parse returns a parse_state that retains the first failure. Inspect its error before
+/// consuming the result.
+
 export module etcli:parse_state;
 
 import :names;
@@ -509,11 +515,11 @@ struct parse_state {
  * token is a positional and no command word or help token is recognized.
  *
  * A `--help` or `-h` token before `--` ends the parse with a help outcome
- * (@ref parse_state::help_requested): nothing after it is read and no
+ * (`parse_state::help_requested`): nothing after it is read and no
  * postcondition is checked. The parse requires a valid tree: `valid(Tree)` is
  * checked at compile time, and a tree that fails any rule does not compile.
  *
- * The retained @ref parse_error is the FIRST failure: an error met while reading
+ * The retained `parse_error` is the FIRST failure: an error met while reading
  * option tokens (syntax, or a choice option's value outside its candidates), then
  * an unknown command in command position, then a positional error (including a
  * choice positional's value outside its candidates). The occurrence stores are
@@ -527,7 +533,7 @@ struct parse_state {
  * On return the cursor rests where the reading stopped: at the end of the stream,
  * or after the token that ended it. The parse allocates nothing and throws
  * nothing; a malformed input is reported through the state's
- * @ref parse_state::error, never an exception.
+ * `parse_state::error`, never an exception.
  *
  * @tparam Tree The declaration tree value threaded as a non-type template
  *         parameter (ADR 0005); its commands, options, and positionals are matched.
@@ -634,9 +640,9 @@ export template <auto Tree, std::size_t MaxDepth = detail::selection_path_depth<
 /**
  * @brief Parse borrowed arguments against a declaration tree into one bounded state.
  *
- * A convenience entry point that builds an @ref argument_cursor over @p arguments
- * and forwards to the cursor overload of @ref parse. The returned
- * @ref parse_state borrows the value views inside @p arguments (tech-spec
+ * A convenience entry point that builds an `argument_cursor` over @p arguments
+ * and forwards to the cursor overload of `parse`. The returned
+ * `parse_state` borrows the value views inside @p arguments (tech-spec
  * invariant 4), so it is valid only for that storage's lifetime; the transient
  * cursor is not retained.
  *

@@ -75,3 +75,7 @@ external/
 *.bak
 *.dwo
 Testing/
+
+# Zig fixture outputs
+.zig-cache/
+zig-out/

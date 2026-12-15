@@ -1,3 +1,9 @@
+/// @file etcli-parse-errors.cppm
+/// @brief Translate parser failures to a common diagnostic representation.
+///
+/// to_parse_error maps option and positional failures to parse_error. unknown_command_error
+/// handles command selection failures.
+
 export module etcli:parse_errors;
 
 import :names;
@@ -82,7 +88,7 @@ namespace etcli {
 /**
  * @brief The stable category of a unified parse failure.
  *
- * The closed set of Milestone-2 grammar failures. @ref none means no failure. The
+ * The closed set of Milestone-2 grammar failures. `none` means no failure. The
  * remaining members each correspond to exactly one malformed-input shape a
  * grammar stage detects; a later milestone extends this enum with its own
  * categories (see the partition overview). Stage adapters switch over this enum
@@ -317,7 +323,7 @@ export struct parse_error {
  * @brief Build the canonical unknown-command error for a selection's residual token.
  *
  * Unlike the option and positional adapters, command selection does not
- * independently produce an error: a @ref selection_stop is a *normal* outcome
+ * independently produce an error: a `selection_stop` is a *normal* outcome
  * (the parser partition states both reasons are non-errors), because a residual
  * non-command token is very often a legitimate option or positional the next
  * stage consumes. Deciding that a residual token is instead an unrecognized
@@ -333,14 +339,14 @@ export struct parse_error {
  * `parse_error_category::unknown_command` naming the residual token (read from
  * @p cursor, which selection left positioned at it), its index, and the command
  * whose children were searched, and the suggestion the selection found for it
- * (@ref command_selection::suggestion), as `parse` gives one. Formats nothing;
+ * (`command_selection::suggestion`), as `parse` gives one. Formats nothing;
  * throws nothing.
  *
  * @tparam Capacity Character capacity of the selection's stored path segments.
  * @tparam MaxDepth Maximum representable path depth of the selection.
  * @param selection The command-selection outcome whose residual token is classified.
  * @param cursor The cursor as selection left it, positioned at the residual token
- *        for @ref selection_stop::non_command_token.
+ *        for `selection_stop::non_command_token`.
  * @return The unknown-command error, or a `parse_error_category::none` value
  *         when selection was exhausted. Performs no dynamic allocation.
  */
@@ -361,9 +367,9 @@ export template <std::size_t Capacity, std::size_t MaxDepth>
 }
 
 /**
- * @brief Map an option-grammar signal to a canonical @ref parse_error.
+ * @brief Map an option-grammar signal to a canonical `parse_error`.
  *
- * Translates each @ref option_error_kind into its @ref parse_error_category and
+ * Translates each `option_error_kind` into its `parse_error_category` and
  * carries the token context the signal already holds. An unknown long or short
  * option has no owning declaration, so it records @p command_index (the command
  * whose option set, together with its ancestors', was searched) with an `npos`
@@ -371,13 +377,13 @@ export template <std::size_t Capacity, std::size_t MaxDepth>
  * declaring command and option the signal captured, which may be an inherited
  * ancestor; a capacity overflow concerns the occurrence container rather than one
  * option, so it records @p command_index with an `npos` option. The switch is
- * exhaustive with no `default`, so a new @ref option_error_kind fails to compile
+ * exhaustive with no `default`, so a new `option_error_kind` fails to compile
  * here until it is handled. Formats nothing; throws nothing.
  *
- * @param error The option-grammar signal (a @ref option_error_kind::none value
+ * @param error The option-grammar signal (a `option_error_kind::none` value
  *        maps to a `parse_error_category::none` result).
  * @param command_index Pre-order index of the selected command whose options were
- *        parsed (from @ref command_selection::index).
+ *        parsed (from `command_selection::index`).
  * @return The canonical error. Performs no dynamic allocation.
  */
 export [[nodiscard]] constexpr auto to_parse_error(option_error const& error, std::size_t command_index) -> parse_error {
@@ -439,20 +445,20 @@ export [[nodiscard]] constexpr auto to_parse_error(option_error const& error, st
 }
 
 /**
- * @brief Map a positional-grammar signal to a canonical @ref parse_error.
+ * @brief Map a positional-grammar signal to a canonical `parse_error`.
  *
- * Translates each @ref positional_error_kind into its @ref parse_error_category,
+ * Translates each `positional_error_kind` into its `parse_error_category`,
  * carrying the token context the signal holds and recording @p command_index as
  * the command whose positionals were assigned. A missing-required or capacity
  * failure carries the related slot index the signal captured; a too-many failure
  * belongs to no slot and carries `npos`, matching the signal. The switch is
- * exhaustive with no `default`, so a new @ref positional_error_kind fails to
+ * exhaustive with no `default`, so a new `positional_error_kind` fails to
  * compile here until it is handled. Formats nothing; throws nothing.
  *
- * @param error The positional-grammar signal (a @ref positional_error_kind::none
+ * @param error The positional-grammar signal (a `positional_error_kind::none`
  *        value maps to a `parse_error_category::none` result).
  * @param command_index Pre-order index of the selected command whose positionals
- *        were assigned (from @ref command_selection::index).
+ *        were assigned (from `command_selection::index`).
  * @return The canonical error. Performs no dynamic allocation.
  */
 export [[nodiscard]] constexpr auto to_parse_error(positional_error const& error, std::size_t command_index) -> parse_error {

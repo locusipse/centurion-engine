@@ -1,3 +1,9 @@
+/// @file etcli-names.cppm
+/// @brief Store command names and derive canonical paths.
+///
+/// fixed_string records truncation. Callers of derive_path must account for the capacity of
+/// the destination path.
+
 export module etcli:names;
 
 import std;
@@ -41,7 +47,7 @@ namespace etcli {
  * @brief The default character capacity used by the simple-tier name string.
  *
  * The advanced tier overrides it by supplying an explicit capacity template
- * argument to `fixed_string` or @ref command_path.
+ * argument to `fixed_string` or `command_path`.
  */
 export inline constexpr std::size_t default_name_capacity = 32;
 
@@ -374,8 +380,8 @@ concept path_navigable = requires(Node const& node) {
 } && detail::is_fixed_string<std::remove_cvref_t<decltype(std::declval<Node const&>().name_)>>;
 
 /**
- * @brief The character capacity of a @ref path_navigable node's stored name.
- * @tparam Node A @ref path_navigable node type.
+ * @brief The character capacity of a `path_navigable` node's stored name.
+ * @tparam Node A `path_navigable` node type.
  */
 export template <path_navigable Node>
 inline constexpr std::size_t node_name_capacity =
@@ -459,7 +465,7 @@ struct command_path {
 
 /**
  * @brief Compute a node's depth: the number of ancestors above it.
- * @tparam Node A @ref path_navigable node type (for example `path_node` or a
+ * @tparam Node A `path_navigable` node type (for example `path_node` or a
  *         declaration command node).
  * @tparam Count Number of nodes in the pre-order layout.
  * @param nodes Flattened, pre-order command layout.
@@ -482,7 +488,7 @@ consteval auto depth_of(std::array<Node, Count> const& nodes, std::size_t index)
  *
  * The derivation walks upward through `path_node`::parent_ links, collecting
  * ancestor indices, then emits their names root-first. A path deeper than
- * @p MaxDepth sets @ref command_path::overflow_ and yields an empty path rather
+ * @p MaxDepth sets `command_path::overflow_` and yields an empty path rather
  * than a truncated one.
  *
  * The function is `constexpr` (not `consteval`): the same parent-walk serves
@@ -492,7 +498,7 @@ consteval auto depth_of(std::array<Node, Count> const& nodes, std::size_t index)
  * reimplementation.
  *
  * @tparam MaxDepth Maximum representable depth (defaults to the simple tier).
- * @tparam Node A @ref path_navigable node type (for example `path_node` or a
+ * @tparam Node A `path_navigable` node type (for example `path_node` or a
  *         declaration command node).
  * @tparam Count Number of nodes in the pre-order layout.
  * @param nodes Flattened, pre-order command layout.

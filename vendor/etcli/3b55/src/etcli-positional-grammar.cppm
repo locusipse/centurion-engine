@@ -1,3 +1,9 @@
+/// @file etcli-positional-grammar.cppm
+/// @brief Assign plain argument tokens to positional declarations.
+///
+/// parse_positionals returns a positional_parse that carries the assigned occurrences and
+/// any positional_error.
+
 export module etcli:positional_grammar;
 
 import :names;
@@ -82,10 +88,10 @@ namespace etcli {
 /**
  * @brief The default maximum number of positional occurrences one parse records.
  *
- * Dimensions the fixed-capacity occurrence array of @ref positional_parse when no
+ * Dimensions the fixed-capacity occurrence array of `positional_parse` when no
  * explicit bound is supplied. Overriding it selects a different bounded capacity;
  * exceeding the active bound is a structured
- * @ref positional_error_kind::capacity_exceeded error, never a growth.
+ * `positional_error_kind::capacity_exceeded` error, never a growth.
  */
 export inline constexpr std::size_t default_max_positional_occurrences = 32;
 
@@ -94,7 +100,7 @@ export inline constexpr std::size_t default_max_positional_occurrences = 32;
  *
  * This stage records the *first* failure as a structured value for the later
  * parse-error stage (roadmap slug `parse-errors`) to map onto a diagnostic
- * category and format; this stage renders no prose. @ref none means the assignment
+ * category and format; this stage renders no prose. `none` means the assignment
  * carried no error.
  */
 export enum class positional_error_kind {
@@ -476,23 +482,23 @@ constexpr auto assign_positionals(std::size_t command_index, Source& source) -> 
  * first positional or the post-`--` tail), drains every remaining token into the
  * command at @p command_index within @p Tree, filling its declared positionals
  * left-to-right. Each slot greedily accepts up to its
- * @ref positional_node::maximum_count_ tokens; because the declaration validator
+ * `positional_node::maximum_count_` tokens; because the declaration validator
  * orders positionals required-before-optional with at most one trailing variadic,
  * this single pass is unambiguous. Every assignment is recorded as a
- * @ref positional_occurrence naming the filled slot and its raw borrowed value.
+ * `positional_occurrence` naming the filled slot and its raw borrowed value.
  *
- * This is the staged assignment; @ref parse runs the same routine over the plain
+ * This is the staged assignment; `parse` runs the same routine over the plain
  * tokens it collected from the whole stream, so the two assign alike and differ
  * only in where the tokens come from.
  *
  * A required slot left without a token is a structured
- * @ref positional_error_kind::missing_required error; tokens remaining after the
- * last slot is filled are a @ref positional_error_kind::too_many error; a value of
+ * `positional_error_kind::missing_required` error; tokens remaining after the
+ * last slot is filled are a `positional_error_kind::too_many` error; a value of
  * a `choice` positional that is not a candidate is a
- * @ref positional_error_kind::unknown_choice error (with the nearest candidate as
+ * `positional_error_kind::unknown_choice` error (with the nearest candidate as
  * a suggestion); a value its validator rejects is a
- * @ref positional_error_kind::rejected_value error; and exceeding @p MaxOccurrences is a
- * @ref positional_error_kind::capacity_exceeded error. Only the first error is
+ * `positional_error_kind::rejected_value` error; and exceeding @p MaxOccurrences is a
+ * `positional_error_kind::capacity_exceeded` error. Only the first error is
  * retained. This function matches no options, consults no `--` terminator
  * (already consumed upstream), formats nothing, and throws nothing.
  *
@@ -500,7 +506,7 @@ constexpr auto assign_positionals(std::size_t command_index, Source& source) -> 
  *         parameter (ADR 0005); the positional set of one of its nodes is filled.
  * @tparam MaxOccurrences Fixed capacity of the recorded occurrence sequence.
  * @param command_index Pre-order index of the selected command whose local
- *        positionals apply (from @ref command_selection::index).
+ *        positionals apply (from `command_selection::index`).
  * @param cursor The token cursor; consumed to exhaustion (or until an error or
  *        capacity stops it) and left positioned there.
  * @return The recorded occurrences and first structured error. Performs no dynamic

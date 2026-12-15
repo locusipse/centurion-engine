@@ -1,3 +1,9 @@
+/// @file etcli-conversion.cppm
+/// @brief Convert argument text to typed values.
+///
+/// The value_parser contract uses conversion_error to describe invalid input and the
+/// position where conversion failed.
+
 export module etcli:conversion;
 
 import :names;
@@ -90,7 +96,7 @@ concept value_parser = detail::supported_parser_value<Converter> && requires(Con
 /**
  * @brief Invoke a caller-supplied converter through the standard conversion seam.
  * @tparam Converter Deduced lvalue-reference type whose underlying type
- * satisfies @ref value_parser.
+ * satisfies `value_parser`.
  * @param converter Immutable converter value to invoke.
  * @param input Borrowed token whose storage remains owned by the caller.
  * @return The typed converted value, or a structured conversion failure.
@@ -471,7 +477,7 @@ constexpr auto check_choice(std::string_view token, completion<Caps> const& meta
 /**
  * @brief Inspect the canonical spelling of a converted choice identity.
  * @tparam Caps Capacity profile of the declaration metadata.
- * @param value Choice identity returned by @ref convert_choice.
+ * @param value Choice identity returned by `convert_choice`.
  * @param metadata The same choice metadata used for conversion.
  * @return A view borrowed from immutable declaration metadata.
  * @pre @p value was returned for @p metadata and its index remains in range.

@@ -6,7 +6,7 @@ is a git tag and the source archive GitHub serves for it.
 
 ## Versioning
 
-Semantic versioning, from the first tag (`v0.1.0`).
+Semantic versioning, from the first release (`v0.1.0`).
 
 - **Before 1.0:** the API is still settling. Additive changes ship in patch
   releases (`0.1.x`). A breaking change bumps the minor version (`0.2.0`) and

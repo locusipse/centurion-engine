@@ -230,12 +230,12 @@ endif()
 
 # etcli-cpp: the command-line library behind the engine's commands and every binary built on them (ADR-0037). It is a
 # first-party library that is a CMake project of its own: its modules `etcli` and `etcli.run` come as `etcli::etcli` and
-# `etcli::run`. Interim pin: the commit archive of its main branch, moved to the v0.1.0 tag archive before merge.
+# `etcli::run`.
 CPMAddPackage(
   NAME etcli
   VERSION 0.1.0
-  URL "https://github.com/locusipse/etcli-cpp/archive/3c15153d15be8b13665e4ee2f1d5f6caa826d251.tar.gz"
-  URL_HASH "SHA256=ab540a6b696f9d5bc06ec45e3938e344734898bd36282e009b582af53d7164cc"
+  URL "https://github.com/locusipse/etcli-cpp/archive/refs/tags/v0.1.0.tar.gz"
+  URL_HASH "SHA256=1be8faa6a18090481a4be7c7eae4ef1bae79453902205e3b9cd94aefff9d3b2f"
   SYSTEM YES
   EXCLUDE_FROM_ALL YES
   OPTIONS

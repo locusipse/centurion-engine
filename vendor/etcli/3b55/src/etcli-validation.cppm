@@ -1,3 +1,9 @@
+/// @file etcli-validation.cppm
+/// @brief Check command tree invariants at compile time.
+///
+/// valid combines the declaration checks. Use individual predicates such as valid_names to
+/// isolate a rejected declaration.
+
 export module etcli:validation;
 
 import :names;
@@ -98,11 +104,11 @@ consteval auto completion_kind_coherent(completion<Caps> const& metadata) -> boo
 /**
  * @brief Verify every command, option, and positional name against the grammar.
  *
- * Each command name and command alias must satisfy @ref is_command_name, each
- * option long name and option alias must satisfy @ref is_long_option_name, each
- * present short name must satisfy @ref is_short_option_name (the
- * @ref no_short_name sentinel is allowed), and each positional name must satisfy
- * @ref is_positional_name. An over-long (overflowed) stored name fails the
+ * Each command name and command alias must satisfy `is_command_name`, each
+ * option long name and option alias must satisfy `is_long_option_name`, each
+ * present short name must satisfy `is_short_option_name` (the
+ * `no_short_name` sentinel is allowed), and each positional name must satisfy
+ * `is_positional_name`. An over-long (overflowed) stored name fails the
  * grammar overloads and is therefore rejected here as well.
  *
  * @tparam Caps Capacity profile of the tree.
@@ -148,7 +154,7 @@ consteval auto valid_names(command_tree<Caps> const& tree) -> bool {
  * Every long spelling (each option's canonical long name together with its
  * aliases) must be distinct within a command, so an alias may not collide with a
  * canonical name, with another alias, or with another option's canonical name.
- * Every present short name must be distinct as well; the @ref no_short_name
+ * Every present short name must be distinct as well; the `no_short_name`
  * sentinel is exempt because it denotes the absence of a short name.
  *
  * @tparam Caps Capacity profile of the tree.
@@ -200,15 +206,15 @@ consteval auto unique_long_option_names(command_tree<Caps> const& tree) -> bool 
  * options not collide along an invocation path, and ADR 0006 fixes that as a
  * declare-once model: an inherited option is declared at a single ancestor and
  * resolved upward, never redeclared or shadowed at a descendant. This predicate
- * walks each command's ancestry through @ref command_node::parent_ and rejects a
- * command that declares a @ref visibility::visible option whose long spelling
+ * walks each command's ancestry through `command_node::parent_` and rejects a
+ * command that declares a `visibility::visible` option whose long spelling
  * (canonical name or a long alias) or short name is already declared by a
  * visible option on an ancestor along its path to the root.
  *
  * Scope note: per the product-spec wording the rule governs *visible* options
  * only, so a hidden or deprecated ancestor option does not constrain a
  * descendant's visible spellings, and vice versa. Same-command duplicate
- * spellings are the separate concern of @ref unique_long_option_names; this
+ * spellings are the separate concern of `unique_long_option_names`; this
  * predicate is exclusively cross-level.
  *
  * @tparam Caps Capacity profile of the tree.
@@ -340,19 +346,19 @@ consteval auto unique_command_names(command_tree<Caps> const& tree) -> bool {
 /**
  * @brief Verify that visibility, requiredness and deprecation text agree.
  *
- * Conservative: the specification enumerates @ref visibility as exactly one of
+ * Conservative: the specification enumerates `visibility` as exactly one of
  * visible, hidden, or deprecated and does not define a disallowed combination
  * beyond these, so this predicate rejects the representable-but-incoherent
  * cases:
  *
- *  - a @ref option_node::required_ option that is @ref visibility::hidden. A
+ *  - a `option_node::required_` option that is `visibility::hidden`. A
  *    required option the user must supply cannot also be absent from every
  *    generated surface. Deprecated-and-required is permitted because deprecated
  *    declarations are still shown;
  *  - deprecation text (a replacement or a message) on an option or a command
- *    that is not @ref visibility::deprecated, because nothing shows it
+ *    that is not `visibility::deprecated`, because nothing shows it
  *    (SPEC-TREE-10);
- *  - a root command that is not @ref visibility::visible. The root is the
+ *  - a root command that is not `visibility::visible`. The root is the
  *    program: a hidden or deprecated root could not be named, listed or warned
  *    about, so the declaration is rejected rather than ignored (SPEC-TREE-9).
  *
@@ -429,7 +435,7 @@ consteval auto coherent_environment(command_tree<Caps> const& tree) -> bool {
  * @brief Verify that positional arguments are ordered unambiguously.
  *
  * Within each command no required positional may follow an optional one, nothing
- * may follow a variadic positional (a @ref positional_node::maximum_count_
+ * may follow a variadic positional (a `positional_node::maximum_count_`
  * greater than one), which also enforces at most one variadic tail, and every
  * positional must accept at least one occurrence (a `maximum_count_` of zero is
  * degenerate).
@@ -459,9 +465,9 @@ consteval auto ordered_positionals(command_tree<Caps> const& tree) -> bool {
 /**
  * @brief Verify that option actions agree with their value kind.
  *
- * The @ref option_action::count, @ref option_action::set_true, and
- * @ref option_action::set_false actions carry no parsed value, so they require a
- * @ref value_kind::boolean option.
+ * The `option_action::count`, `option_action::set_true`, and
+ * `option_action::set_false` actions carry no parsed value, so they require a
+ * `value_kind::boolean` option.
  *
  * @note The `append` action stores into bounded repeated result storage whose
  *       capacity is a result-derivation concern (roadmap slug `repeated-defaults`);
@@ -502,11 +508,11 @@ consteval auto coherent_actions(command_tree<Caps> const& tree) -> bool {
  *
  * A default is applied when its argument is absent, so it must be one the
  * argument's own kind converts, and the check runs here so applying it can
- * never fail at run time. A @ref option_action::count or
- * @ref option_action::set_false option determines its own value and carries no
- * default. A @ref option_action::set_true option carries one only when it is
+ * never fail at run time. A `option_action::count` or
+ * `option_action::set_false` option determines its own value and carries no
+ * default. A `option_action::set_true` option carries one only when it is
  * negatable and the default is `true`, so `--no-<name>` can turn a flag that is
- * on by default off. A @ref value_kind::choice default names a member of its
+ * on by default off. A `value_kind::choice` default names a member of its
  * own choice set. A default its own validator rejects is incoherent too: it
  * would be rejected the moment it were typed (SPEC-OPT-15). A positional default
  * belongs to a positional that is neither required nor variadic.
@@ -680,8 +686,8 @@ consteval auto coherent_validators(command_tree<Caps> const& tree) -> bool {
  * candidate non-empty and made only of ASCII letters, digits and `- _ . / @ % + , =`
  * so that a completion script can carry it safely, and no provider; `dynamic` carries a provider and no candidates;
  * `none`/`files`/`directories` carry neither). In addition, an argument is a
- * @ref value_kind::choice value if and only if its completion is
- * @ref completion_kind::choices, so a choice argument must offer its closed
+ * `value_kind::choice` value if and only if its completion is
+ * `completion_kind::choices`, so a choice argument must offer its closed
  * candidate set and a non-choice argument may not claim one.
  *
  * @tparam Caps Capacity profile of the tree.
@@ -722,12 +728,12 @@ consteval auto coherent_completion(command_tree<Caps> const& tree) -> bool {
  * A dynamic completion names its provider; the program supplies the provider
  * in a provider table and `etcli::complete` calls it when a shell asks for
  * candidates. So that the name stays stable between the declaration, the
- * generated scripts and the table, every @ref completion_kind::dynamic
+ * generated scripts and the table, every `completion_kind::dynamic`
  * descriptor's provider must satisfy the provider-name grammar
- * (@ref is_completion_provider). A completion of any other kind carries no
+ * (`is_completion_provider`). A completion of any other kind carries no
  * provider and is unaffected.
  *
- * This is a distinct rule from @ref coherent_completion, which only requires a
+ * This is a distinct rule from `coherent_completion`, which only requires a
  * dynamic descriptor to carry a non-empty provider and no candidates; this
  * predicate additionally constrains the provider's spelling, so a non-empty but
  * malformed provider is rejected here with its own marker.
@@ -764,7 +770,7 @@ consteval auto valid_completion_providers(command_tree<Caps> const& tree) -> boo
  * @brief Verify that synthesized names do not collide with declared names.
  *
  * The parser synthesizes a canonical `--no-<name>` negation for options whose
- * declarations opt in with @ref option_node::negatable_, and only for those. This
+ * declarations opt in with `option_node::negatable_`, and only for those. This
  * predicate reserves that spelling for exactly the negatable options: a boolean
  * option that is not negatable accepts no `--no-<name>`, so a `--no-<name>`
  * declared beside it is an ordinary option and collides with nothing.
@@ -838,7 +844,7 @@ consteval auto unreserved_names(command_tree<Caps> const& tree) -> bool {
 /**
  * @brief Validate every semantic invariant of a declaration tree.
  *
- * The conjunction of the storage-integrity query @ref overflowed (negated) and
+ * The conjunction of the storage-integrity query `overflowed` (negated) and
  * every semantic predicate in this partition: names, option-name and
  * command-name uniqueness, cross-level visible-option-spelling uniqueness along
  * each invocation path, visibility and deprecation text, environment fallback,

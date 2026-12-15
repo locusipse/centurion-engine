@@ -31,8 +31,8 @@ help (`<FILE>`), carry a validator that the parse runs on each value, and read a
 `etcli.generate`, writes completion scripts for bash, zsh and fish, man pages, the
 command schema and packaging artifacts, as constants or into caller storage, and
 `etcli.run` answers the scripts' `__complete` through providers. Green on debug
-and asan, with lint clean; the release preset has not been run since step 3, and
-waits for the owner's go-ahead.
+and asan, with lint clean. The `release` preset ran on 2026-12-15 and passed
+444/444 with no warnings. v0.1.0 is the first release.
 
 Not yet here: reflection itself, and integration into a real consumer
 ([parity.md](parity.md) step 6). Read M2.5 before
@@ -327,7 +327,7 @@ Parity step 5, change P-173.
       every generator into a large and a tiny sink and drives `__complete` with
       hostile words, with eight new seeds; fourteen compile-fail fixtures; the
       example `examples/pack.cpp`.
-- The `release` preset has not been run since step 3.
+- The `release` preset ran on 2026-12-15 and passed 444/444 with no warnings.
 
 ## M3 — Planar integration (superseded)
 
@@ -382,8 +382,8 @@ consumer needs on day one:
       credentials, and the options were to make etcli public, to vendor the
       source tree by hand as a documented exception, or to defer integration.
       The repository is public now (MIT), and [release.md](release.md) says
-      consumers pin a release archive and its SHA-256 (M5, below). No version
-      has been tagged yet, so there is no archive to pin.
+      consumers pin a release archive and its SHA-256 (M5, below). v0.1.0
+      is the first release, so there is an archive to pin.
 
 ### Then
 
@@ -429,10 +429,12 @@ on this exact pinned toolchain.
       LLVM major drifts off the pin, and announces when P2996 reflection
       becomes available. Automates the two standing "remember to re-check"
       notes in docs/toolchain-parity.md.
-- [ ] **API frozen enough to version.** The judgment call, and an operator
+- [x] **API frozen enough to version.** The judgment call, and an operator
       decision rather than an engineering task. The surface has not changed
       shape since the port, but `field_info` gained members when the derivation
       bridge landed, which is exactly the kind of change a tag makes expensive.
+      Decided for v0.1.0 (2026-12-15), the first release; the API stays pre-1.0
+      and a breaking change bumps the minor version ([release.md](release.md)).
 - [x] README aimed at someone who has never seen this stack, plus a spec,
       an architecture document, a quickstart, guides and examples
       (2026-12-09)

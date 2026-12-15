@@ -1,3 +1,9 @@
+/// @file etcli-parser.cppm
+/// @brief Select a command by walking the argument tokens.
+///
+/// select_command returns a command_selection with the reason the walk stopped. The caller
+/// decides whether the stop is an error.
+
 export module etcli:parser;
 
 import :names;
@@ -215,8 +221,8 @@ template <auto Tree>
  * @brief Why command selection stopped descending the tree.
  *
  * Both reasons are normal outcomes, not errors: a leaf command reached with the
- * cursor exhausted stops as @ref exhausted, and a command followed by its own
- * options or positionals stops as @ref non_command_token. The distinction is the
+ * cursor exhausted stops as `exhausted`, and a command followed by its own
+ * options or positionals stops as `non_command_token`. The distinction is the
  * minimal, structured signal the later parse-error stage uses to decide whether
  * an unconsumed token is an error in the surrounding context; this layer formats
  * nothing.
@@ -323,7 +329,7 @@ struct command_selection {
  * command's direct children — canonical names first, then aliases (see the
  * partition overview for the exact precedence). On a match the cursor advances
  * and selection descends; the walk stops when the cursor is exhausted or the next
- * token is not a subcommand. The returned @ref command_selection reports the
+ * token is not a subcommand. The returned `command_selection` reports the
  * selected node index, its depth, why the walk stopped, and its canonical path,
  * which is identical whether a canonical name or an alias was typed at each level.
  *

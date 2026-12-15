@@ -1,3 +1,8 @@
+/// @file etcli-declaration.cppm
+/// @brief Build fixed-capacity command trees at compile time.
+///
+/// cmd assembles the tree. Check overflowed before relying on its stored names and lists.
+
 export module etcli:declaration;
 
 import :names;
@@ -140,7 +145,7 @@ export enum class option_action {
   set_true,  ///< Store boolean true on occurrence; also takes `=true` and `=false`.
   set_false, ///< Store boolean false on occurrence.
   /// No action was declared. It means `set_true` for a boolean option and `set`
-  /// for every other kind, however the node was built; @ref effective_action
+  /// for every other kind, however the node was built; `effective_action`
   /// gives the action it stands for, and every reader of an action uses that.
   /// `opt` and `options` also store the resolved action.
   automatic
@@ -381,7 +386,7 @@ struct option_node {
 };
 
 /**
- * @brief The action an option performs, with @ref option_action::automatic resolved.
+ * @brief The action an option performs, with `option_action::automatic` resolved.
  *
  * An option that names no action is a flag (`set_true`) when its value is
  * `boolean` and takes a value (`set`) otherwise. The rule holds for every node,
@@ -707,7 +712,7 @@ consteval auto no_completion() -> completion<Caps> {
  * Each candidate must be non-empty and hold only ASCII letters, digits and
  * `- _ . / @ % + , =`, because a completion script embeds it in a word the
  * shell expands; any other character fails `etcli::valid`
- * (@ref coherent_completion).
+ * (`coherent_completion`).
  *
  * @tparam Caps Capacity profile (defaults to the simple tier).
  * @tparam Values Candidate string types.
@@ -728,7 +733,7 @@ consteval auto choice_completion(Values... values) -> completion<Caps> {
  * Each candidate must be non-empty and hold only ASCII letters, digits and
  * `- _ . / @ % + , =`, because a completion script embeds it in a word the
  * shell expands; any other character fails `etcli::valid`
- * (@ref coherent_completion).
+ * (`coherent_completion`).
  *
  * @tparam Caps Capacity profile (defaults to the simple tier).
  * @tparam Values Candidate string types.
@@ -883,7 +888,7 @@ consteval auto options(Options... declared_options) -> option_set<Caps> {
  * @brief Collect the positionals declared directly on a command.
  * @tparam Caps Capacity profile (defaults to the simple tier).
  * @tparam Positionals Positional value types.
- * @param declared_positionals Positional values from @ref pos.
+ * @param declared_positionals Positional values from `pos`.
  * @return A fixed-capacity positional collection; capacity overflow is a hard error.
  */
 export template <capacities Caps = default_capacities, typename... Positionals>
@@ -898,7 +903,7 @@ consteval auto positionals(Positionals... declared_positionals) -> positional_se
  * @brief Collect the constraint groups declared on a command.
  * @tparam Caps Capacity profile (defaults to the simple tier).
  * @tparam Constraints Constraint value types.
- * @param declared_constraints Constraint values from @ref constraint.
+ * @param declared_constraints Constraint values from `constraint`.
  * @return A fixed-capacity constraint collection; capacity overflow is a hard error.
  */
 export template <capacities Caps = default_capacities, typename... Constraints>
@@ -955,7 +960,7 @@ consteval auto append_subtree(forest<Caps>& accumulator, command_tree<Caps> cons
 /**
  * @brief Assemble a forest from already-built subcommand trees.
  * @tparam Caps Capacity profile (defaults to the simple tier).
- * @tparam Commands Subtree value types (each a @ref command_tree).
+ * @tparam Commands Subtree value types (each a `command_tree`).
  * @param children Child subtrees in declaration order.
  * @return A pre-order forest concatenating each child's nodes; overflow of the
  *         direct-child count is a hard error.
@@ -976,7 +981,7 @@ consteval auto subcommands(Commands... children) -> forest<Caps> {
  * parent-indexed representation the rest of the API navigates.
  *
  * @tparam Caps Capacity profile (defaults to the simple tier).
- * @param spec The command fields, named and defaulted (see @ref command_spec).
+ * @param spec The command fields, named and defaulted (see `command_spec`).
  * @return The command and its subtree as one structural value.
  */
 export template <capacities Caps = default_capacities>

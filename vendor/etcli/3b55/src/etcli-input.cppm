@@ -1,3 +1,9 @@
+/// @file etcli-input.cppm
+/// @brief Read argument text without taking ownership of its storage.
+///
+/// borrowed_arguments and argument_cursor borrow the caller's text. Use at or try_advance
+/// to detect missing tokens.
+
 export module etcli:input;
 
 import std;
