@@ -42,7 +42,15 @@ public:
   }
 };
 
+// The first time the system runs a freshly linked binary it checks it first, and for a binary this large that takes
+// longer than the daemon's start wait. Run it once to completion before a test counts that wait.
+auto warm_binary() -> void {
+  static auto const warmed = std::system(std::format("'{}' --help > /dev/null 2>&1", CENTURION_WORKFLOW_BINARY).c_str());
+  static_cast<void>(warmed);
+}
+
 auto on_demand(std::filesystem::path const& database) -> client::start_options {
+  warm_binary();
   return client::start_options{.database_  = database,
                                .command_   = {CENTURION_WORKFLOW_BINARY, "serve"},
                                .idle_exit_ = 2s,
