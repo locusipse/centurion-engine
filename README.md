@@ -7,26 +7,27 @@ Workflows are sandboxed Lua scripts; anything that touches the outside world
 leaves the script as a typed **activity** that the program implements in
 C++. Every decision and every activity result is recorded in an append-only
 history in one SQLite file, so a run survives a crash, can be replayed, and
-accounts for its outside effects ([spec](https://github.com/locusipse/products/blob/main/centurion/specs/engine-spec.md#what-the-engine-is)).
-The engine runs in-process; `centurion-workflow serve` runs it as a daemon
-that serves other processes over a Unix socket
-([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md)). There is no network
+accounts for its outside effects. The engine runs in-process;
+`centurion-workflow serve` runs it as a daemon that serves other processes
+over a Unix socket ([protocol](docs/protocol.md)). There is no network
 transport. The engine's own CLI, `centurion-workflow`, is one such program,
 and so is any consumer built on it.
 
 ## Status
 
-Status (2026-12-09): the engine is built and in use; everything in the
-[spec](https://github.com/locusipse/products/blob/main/centurion/specs/engine-spec.md) is built unless it says otherwise, and what is not is
-listed under [not built yet](https://github.com/locusipse/products/blob/main/centurion/specs/engine-spec.md#not-built-yet). There are no
-packages or releases yet: a consumer builds it as a CMake subproject
+Status (2026-12-15): the engine is built and in use, and it is pre-1.0: its
+interfaces, the Lua host versions and the schema can still change, with a
+migration for the schema. What is not built yet is listed in
+[use cases](docs/use-cases.md#not-supported-yet). There are no packages or
+releases yet: a consumer builds it as a CMake subproject
 ([embedding](docs/guides/embedding.md)). Its consumers:
 
 - [impulsor](https://github.com/locusipse/impulsor), the first, in use: it
   drives live chats with coding agents from Lua scenarios.
 - [Centurion](https://github.com/locusipse/centurion), from which the engine
-  was extracted, planned.
-- media-vault, planned: a Swift macOS app with no AI in it.
+  was extracted, is being rebuilt on it.
+- A Swift macOS media library with no AI in it is planned. It is the design
+  test for what belongs in the engine and what does not.
 
 ## Getting started
 
@@ -70,13 +71,38 @@ To build the engine into your own program, see
 - **[Examples](src/examples/README.md)**, built and tested with everything
   else.
 
+## Source layout
+
+`src/` holds one directory per domain, built in the order
+[src/CMakeLists.txt](src/CMakeLists.txt) lists them, and
+[cmake/architecture.cmake](cmake/architecture.cmake) refuses a dependency the
+list does not allow. Modules are named `centurion.engine.<name>`.
+
+| Directory | What it holds |
+|---|---|
+| `libs/` | Facilities with no workflow concepts: errors, JSON, logging, async executors, crypto, telemetry, the wire format ([libraries](docs/libs/README.md)) |
+| `store/` | The SQLite schema's access: runs, history, requests, signals, the state machines ([data model](docs/data-model.md)) |
+| `workflow/`, `lua/` | Deterministic evaluation and replay, and the sandboxed Lua host |
+| `activity/`, `extension/`, `capability/` | The activity worker, the registry of a program's activities, and the capabilities and grants an activity may use |
+| `scheduler/`, `runtime/` | When the engine works, and the process that owns a database and runs workflows in it |
+| `transport/`, `client/` | The daemon's Unix-socket server and the C++ client ([protocol](docs/protocol.md)) |
+| `commands/`, `cmds/centurion-workflow/` | The command families and the CLI binary ([CLI](docs/cli.md)) |
+| `examples/` | Small consumers of the engine, each with its tests ([examples](src/examples/README.md)) |
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) first. The code of conduct and the
+security policy are the organization's, in its public
+[.github](https://github.com/locusipse/.github) repository.
+
 ## Documentation
+
+The engine's architecture decision records are cited by number (`ADR-0014`).
+They are kept by the maintainers and are not in this repository; each
+document here states what a reader needs from the ones it cites.
 
 | Document | What it covers |
 |---|---|
-| [Spec](https://github.com/locusipse/products/blob/main/centurion/specs/engine-spec.md) | What the engine does, its limits, and what is not built yet |
-| [Architecture](https://github.com/locusipse/products/blob/main/centurion/architecture/engine-architecture.md) | How it is built: layers, module names, the module map, the main flows |
-| [Decisions](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md) | Why choices were made |
 | [Embedding the engine](docs/guides/embedding.md) | A first look, and building the engine into your own CMake project |
 | [Examples](src/examples/README.md) | The examples, and how to add one |
 | [Use cases](docs/use-cases.md) | Workflow shapes and hosting topologies, and which the engine supports |
@@ -88,6 +114,7 @@ To build the engine into your own program, see
 | [Toolchain](docs/toolchain.md) | Building: toolchain, presets, gates |
 | [Dependencies](docs/dependencies.md) | Third-party packages |
 | [Extraction plan](docs/extraction-plan.md), [store split](docs/store-split-map.md) | History: what moved from Centurion, and the store split |
+| [Contributing](CONTRIBUTING.md) | How to build, test and send a change |
 | [Agent guide](AGENTS.md) | Contributor and agent rules |
 
 ## License
