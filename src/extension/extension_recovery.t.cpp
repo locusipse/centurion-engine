@@ -222,7 +222,7 @@ auto spawn_handler(handler_state& shared, act::activity_context context)
     return std::format("019f2000-0000-7000-8000-{:012x}", n++);
   });
 
-  // ADR-0045's ordering rule: the intent commits before the effect starts, which is the only reason
+  // The ordering rule: the intent commits before the effect starts, which is the only reason
   // its absence later proves the effect never started.
   auto intent = publisher.publish_intent("spawn:build", R"json({"argv":["build"]})json", at(20));
   INFO((intent.has_value() ? std::string_view{} : intent.error().message()));
@@ -311,11 +311,11 @@ auto run_until_host_lost(act::activity_worker& worker, centurion::engine::async:
 } // namespace
 
 // ---------------------------------------------------------------------------------------------
-// SCN-2659 -- an attempt loses its caller after its effect commits but before result acceptance.
+// An attempt loses its caller after its effect commits but before result acceptance.
 // ---------------------------------------------------------------------------------------------
 
 TEST_CASE("a proven outcome survives losing its caller and is accepted exactly once without repeating the effect",
-          "[extension][recovery][SCN-2659]") {
+          "[extension][recovery]") {
   recovery_workspace      workspace("proven");
   auto                    connection = open_migrated(workspace.database_path());
   st::workflow_repository workflows(connection);
@@ -396,11 +396,11 @@ TEST_CASE("a proven outcome survives losing its caller and is accepted exactly o
 }
 
 // ---------------------------------------------------------------------------------------------
-// SCN-2660 -- a handler throws, or recovery cannot establish whether the side effect occurred.
+// A handler throws, or recovery cannot establish whether the side effect occurred.
 // ---------------------------------------------------------------------------------------------
 
 TEST_CASE("a handler that throws after admitting an effect is parked as unresolved rather than asserted failed",
-          "[extension][recovery][SCN-2660]") {
+          "[extension][recovery]") {
   recovery_workspace      workspace("throwing");
   auto                    connection = open_migrated(workspace.database_path());
   st::workflow_repository workflows(connection);
@@ -464,7 +464,7 @@ TEST_CASE("a handler that throws after admitting an effect is parked as unresolv
 }
 
 TEST_CASE("an admitted effect of unknown outcome is never automatically repeated across restart and reconciliation",
-          "[extension][recovery][SCN-2660]") {
+          "[extension][recovery]") {
   recovery_workspace workspace("unresolved");
   std::string        activity_id;
   {
@@ -532,10 +532,10 @@ TEST_CASE("an admitted effect of unknown outcome is never automatically repeated
 }
 
 // ---------------------------------------------------------------------------------------------
-// SCN-2661 -- cancellation changes the authoritative fence while an effect finishes.
+// Cancellation changes the authoritative fence while an effect finishes.
 // ---------------------------------------------------------------------------------------------
 
-TEST_CASE("a late result cannot resurrect a cancelled run or overwrite its terminal outcome", "[extension][recovery][SCN-2661]") {
+TEST_CASE("a late result cannot resurrect a cancelled run or overwrite its terminal outcome", "[extension][recovery]") {
   recovery_workspace      workspace("cancelled");
   auto                    connection = open_migrated(workspace.database_path());
   st::workflow_repository workflows(connection);
@@ -623,7 +623,7 @@ TEST_CASE("a late result cannot resurrect a cancelled run or overwrite its termi
 }
 
 TEST_CASE("a result published after the authoritative fence moved is documentary and creates no eligibility",
-          "[extension][recovery][SCN-2661]") {
+          "[extension][recovery]") {
   recovery_workspace      workspace("obsolete-fence");
   auto                    connection = open_migrated(workspace.database_path());
   st::workflow_repository workflows(connection);
@@ -710,10 +710,10 @@ TEST_CASE("a result published after the authoritative fence moved is documentary
 }
 
 // ---------------------------------------------------------------------------------------------
-// SCN-2676 -- the host fails after spawning a process but before recording its identity.
+// The host fails after spawning a process but before recording its identity.
 // ---------------------------------------------------------------------------------------------
 
-TEST_CASE("a crash in the process-identity window reports ambiguity rather than absence", "[extension][recovery][SCN-2676]") {
+TEST_CASE("a crash in the process-identity window reports ambiguity rather than absence", "[extension][recovery]") {
   recovery_workspace workspace("identity-window");
   std::string        activity_id;
   {
@@ -726,7 +726,7 @@ TEST_CASE("a crash in the process-identity window reports ambiguity rather than 
 
     act::activity_registry registry;
     // The handler admits its intent, performs the spawn, and the host dies before it can record
-    // the child's identity. This is the exact window ADR-0045 exists for.
+    // the child's identity. This is the exact window durable effect records exist for.
     handler_state shared{.repository_ = &activities, .behavior_ = handler_behavior::admit_then_lose_caller};
     register_spawn(registry, shared, st::activity_effect::at_most_once);
     centurion::engine::async::manual_executor executor;
@@ -761,8 +761,7 @@ TEST_CASE("a crash in the process-identity window reports ambiguity rather than 
   CHECK_FALSE(decision.action_ == ext::reconciliation_action::retry);
 }
 
-TEST_CASE("a matching pid is not ownership, and the start token is the only thing that decides it",
-          "[extension][recovery][SCN-2676]") {
+TEST_CASE("a matching pid is not ownership, and the start token is the only thing that decides it", "[extension][recovery]") {
   // A real, live process this host can genuinely attest: its own.
   const auto live        = static_cast<std::int64_t>(::getpid());
   auto       attestation = ext::attest_process_start(live);
@@ -801,7 +800,7 @@ TEST_CASE("a matching pid is not ownership, and the start token is the only thin
 }
 
 TEST_CASE("a host that cannot attest a process records that fact instead of substituting a weaker token",
-          "[extension][recovery][SCN-2676]") {
+          "[extension][recovery]") {
   recovery_workspace      workspace("unattestable");
   auto                    connection = open_migrated(workspace.database_path());
   st::workflow_repository workflows(connection);
@@ -863,7 +862,7 @@ TEST_CASE("a host that cannot attest a process records that fact instead of subs
 }
 
 TEST_CASE("staged evidence referenced by a committed record is retained while unreferenced staging is reclaimable",
-          "[extension][recovery][SCN-2676]") {
+          "[extension][recovery]") {
   recovery_workspace      workspace("staging");
   auto                    connection = open_migrated(workspace.database_path());
   st::workflow_repository workflows(connection);
@@ -907,11 +906,11 @@ TEST_CASE("staged evidence referenced by a committed record is retained while un
 }
 
 // ---------------------------------------------------------------------------------------------
-// SCN-2681 -- an attempt crashes with reserved capacity and unknown usage.
+// An attempt crashes with reserved capacity and unknown usage.
 // ---------------------------------------------------------------------------------------------
 
 TEST_CASE("a crash with reserved capacity retains the reservation until evidence resolves it, and capacity is charged once",
-          "[extension][recovery][SCN-2681]") {
+          "[extension][recovery]") {
   recovery_workspace      workspace("uncertain-capacity");
   auto                    connection = open_migrated(workspace.database_path());
   st::workflow_repository workflows(connection);
@@ -1016,8 +1015,7 @@ TEST_CASE("a crash with reserved capacity retains the reservation until evidence
   CHECK((**unchanged).input_bytes_used_ == after_retry_input + reserved_input);
 }
 
-TEST_CASE("a proven outcome parks even an activity whose contract says repetition would be safe",
-          "[extension][recovery][SCN-2659]") {
+TEST_CASE("a proven outcome parks even an activity whose contract says repetition would be safe", "[extension][recovery]") {
   recovery_workspace      workspace("proven-idempotent");
   auto                    connection = open_migrated(workspace.database_path());
   st::workflow_repository workflows(connection);
@@ -1069,7 +1067,7 @@ TEST_CASE("a proven outcome parks even an activity whose contract says repetitio
 }
 
 TEST_CASE("acceptance refuses proof that arrived under an obsolete fence even when the activity is parked",
-          "[extension][recovery][SCN-2661]") {
+          "[extension][recovery]") {
   recovery_workspace      workspace("documentary-parked");
   auto                    connection = open_migrated(workspace.database_path());
   st::workflow_repository workflows(connection);
@@ -1153,11 +1151,11 @@ TEST_CASE("acceptance refuses proof that arrived under an obsolete fence even wh
 }
 
 // ---------------------------------------------------------------------------------------------
-// ADR-0046 -- a durable activity result may not depend on how the host stopped.
+// A durable activity result may not depend on how the host stopped.
 // ---------------------------------------------------------------------------------------------
 
 TEST_CASE("a drained handler's late outcome is accepted as the same result a live completion would have committed",
-          "[extension][recovery][SCN-2659]") {
+          "[extension][recovery]") {
   recovery_workspace      workspace("drained");
   auto                    connection = open_migrated(workspace.database_path());
   st::workflow_repository workflows(connection);

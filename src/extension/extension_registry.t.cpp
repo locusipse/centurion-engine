@@ -1,5 +1,5 @@
 // Verifies `centurion.engine.extension`'s descriptor registration, authorization, and adapted dispatch.
-// Exercises the acceptance scenarios cited by task 6465 (test_scenario 2652-2655): an external
+// Exercises the acceptance scenarios: an external
 // implementation executing through normal durable dispatch, an empty catalog and nullable-result
 // handling, duplicate/incompatible registration and unauthorized/widened/downgraded invocation refusal,
 // and bounded concurrent per-attempt handler instantiation with drain-before-destruction.
@@ -454,7 +454,7 @@ TEST_CASE("extension registry drains owned work before a handler instance is des
   CHECK(alive->load(std::memory_order_acquire) == 0);
 }
 
-TEST_CASE("an adapted registration carries the capacity given at registration (ADR-0028)", "[extension][registry][capacity]") {
+TEST_CASE("an adapted registration carries the capacity given at registration", "[extension][registry][capacity]") {
   centurion::engine::extension::registry    registry;
   centurion::engine::async::thread_executor extension_executor;
   auto const                                descriptor = make_descriptor();

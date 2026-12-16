@@ -198,7 +198,7 @@ auto prepare_claim(st::workflow_repository& workflows, st::activity_repository& 
 
 } // namespace
 
-TEST_CASE("an attempt with no admitted intent is the only shape that proves absence", "[extension][evidence][SCN-2674]") {
+TEST_CASE("an attempt with no admitted intent is the only shape that proves absence", "[extension][evidence]") {
   const ext::evidence_view empty{record_uuid(0x10), {}};
   CHECK(empty.disposition() == ext::effect_disposition::no_effect_admitted);
   CHECK(empty.empty());
@@ -215,7 +215,7 @@ TEST_CASE("an attempt with no admitted intent is the only shape that proves abse
 }
 
 TEST_CASE("committed terminal evidence resolves an attempt and reconciliation accepts it without repeating the effect",
-          "[extension][evidence][SCN-2674]") {
+          "[extension][evidence]") {
   const ext::evidence_view view{record_uuid(0x10),
                                 {
                                     admitted_intent(0x20, record_uuid(0x30), 10),
@@ -240,7 +240,7 @@ TEST_CASE("committed terminal evidence resolves an attempt and reconciliation ac
 }
 
 TEST_CASE("evidence published under an obsolete generation documents the effect without reviving eligibility",
-          "[extension][evidence][SCN-2675]") {
+          "[extension][evidence]") {
   const ext::evidence_view view{record_uuid(0x10),
                                 {
                                     admitted_intent(0x20, record_uuid(0x30), 10),
@@ -256,7 +256,7 @@ TEST_CASE("evidence published under an obsolete generation documents the effect 
   CHECK(decision.detail_.contains("does not restore run eligibility"));
 }
 
-TEST_CASE("an activity is classified by its most blocking attempt", "[extension][evidence][SCN-2675]") {
+TEST_CASE("an activity is classified by its most blocking attempt", "[extension][evidence]") {
   const ext::evidence_view view{record_uuid(0x10),
                                 {
                                     admitted_intent(0x20, record_uuid(0x30), 10),
@@ -273,7 +273,7 @@ TEST_CASE("an activity is classified by its most blocking attempt", "[extension]
   CHECK(view.attempts() == std::vector<std::string>{record_uuid(0x30), record_uuid(0x31)});
 }
 
-TEST_CASE("a crash in the process identity window reports ambiguity rather than absence", "[extension][evidence][SCN-2676]") {
+TEST_CASE("a crash in the process identity window reports ambiguity rather than absence", "[extension][evidence]") {
   // The host committed its intent, spawned, and died before recording identity.
   const ext::evidence_view crashed{record_uuid(0x10), {admitted_intent(0x20, record_uuid(0x30), 10)}};
   CHECK(crashed.disposition() == ext::effect_disposition::ambiguous_start);
@@ -296,7 +296,7 @@ TEST_CASE("a crash in the process identity window reports ambiguity rather than 
   CHECK(checkpointed.process_claims(record_uuid(0x30)).front().identity_.pid_ == 4242);
 }
 
-TEST_CASE("pid reuse does not establish ownership and neither silence proves absence", "[extension][evidence][SCN-2676]") {
+TEST_CASE("pid reuse does not establish ownership and neither silence proves absence", "[extension][evidence]") {
   const auto recorded = claim_of();
 
   // Nothing was recorded: the crash window. Absence of a record is not absence of a process.
@@ -320,7 +320,7 @@ TEST_CASE("pid reuse does not establish ownership and neither silence proves abs
   CHECK(ext::classify_process_ownership(recorded, claim_of()) == ext::process_ownership::owned);
 }
 
-TEST_CASE("staging referenced by any record is reported as retained", "[extension][evidence][SCN-2676]") {
+TEST_CASE("staging referenced by any record is reported as retained", "[extension][evidence]") {
   const ext::evidence_view view{record_uuid(0x10),
                                 {
                                     admitted_intent(0x20, record_uuid(0x30), 10),
@@ -335,7 +335,7 @@ TEST_CASE("staging referenced by any record is reported as retained", "[extensio
   CHECK(view.proven_outcome()->operation_key_ == "spawn:build/output");
 }
 
-TEST_CASE("records are ordered by publication regardless of the order they are handed over", "[extension][evidence][SCN-2674]") {
+TEST_CASE("records are ordered by publication regardless of the order they are handed over", "[extension][evidence]") {
   const ext::evidence_view view{record_uuid(0x10),
                                 {
                                     committed(0x22, record_uuid(0x30), "spawn:build/exit", st::effect_record_kind::evidence, true,
@@ -353,7 +353,7 @@ TEST_CASE("records are ordered by publication regardless of the order they are h
 }
 
 TEST_CASE("a handler publishes through the fenced publisher and a reconciler accepts the proven outcome exactly once",
-          "[extension][evidence][SCN-2674]") {
+          "[extension][evidence]") {
   evidence_workspace      workspace("publisher");
   auto                    connection = open_migrated(workspace.database_path());
   st::workflow_repository workflows(connection);
@@ -435,11 +435,10 @@ TEST_CASE("a handler publishes through the fenced publisher and a reconciler acc
 }
 
 // ---------------------------------------------------------------------------------------------
-// ADR-0046 -- a documentary record must not mask the admitted proof that follows it.
+// A documentary record must not mask the admitted proof that follows it.
 // ---------------------------------------------------------------------------------------------
 
-TEST_CASE("admitted proof published after a documentary record is the outcome reconciliation acts on",
-          "[extension][evidence][SCN-2659]") {
+TEST_CASE("admitted proof published after a documentary record is the outcome reconciliation acts on", "[extension][evidence]") {
   // The reachable shape for an idempotent activity: attempt one's lease expires and it is retried,
   // attempt one's survivor reports late (documentary), and attempt two proves the outcome under a
   // live fence before its own host dies. Records arrive in publication order, so the documentary
@@ -467,8 +466,7 @@ TEST_CASE("admitted proof published after a documentary record is the outcome re
   CHECK_FALSE(decision.documentary_only_);
 }
 
-TEST_CASE("a terminal record belonging to an unresolved attempt never becomes the accepted outcome",
-          "[extension][evidence][SCN-2659]") {
+TEST_CASE("a terminal record belonging to an unresolved attempt never becomes the accepted outcome", "[extension][evidence]") {
   // Only an attempt this view classifies `resolved` can supply the proof, because the durable
   // acceptance path re-queries proof scoped to the attempt named on the request.
   const ext::evidence_view view{record_uuid(0x10),
@@ -490,7 +488,7 @@ TEST_CASE("a terminal record belonging to an unresolved attempt never becomes th
   CHECK_FALSE(decision.proven_outcome_.has_value());
 }
 
-TEST_CASE("documentary proof is still reported when no admitted record exists", "[extension][evidence][SCN-2659]") {
+TEST_CASE("documentary proof is still reported when no admitted record exists", "[extension][evidence]") {
   const ext::evidence_view view{record_uuid(0x10),
                                 {
                                     admitted_intent(0x20, record_uuid(0x30), 10),
