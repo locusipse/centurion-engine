@@ -1,9 +1,9 @@
 /**
  * @file
- * @brief Implements the `regex` table of `lua-5.5-v5`: regular expressions over RE2 (ADR-0008).
+ * @brief Implements the `regex` table of `lua-5.5-v5`: regular expressions over RE2.
  *
  * The only unit that includes RE2. Matching is linear in the subject, and every function charges the instruction
- * budget itself, at ADR-0007's rate: one instruction per 16 bytes of subject scanned or text written, and 16
+ * budget itself, at a fixed rate: one instruction per 16 bytes of subject scanned or text written, and 16
  * instructions per byte of pattern compiled. These functions are not wrapped by the generic byte meter.
  * @see centurion.engine.lua
  */

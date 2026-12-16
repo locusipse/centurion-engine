@@ -36,7 +36,7 @@ export enum class host_api {
   durable_v2,    /**< V1 plus durable operator interactions for `lua-5.5-v2`. */
   durable_v3,    /**< V2 plus contract-resolved activity effect/policy for `lua-5.5-v3`. */
   /**
-   * @brief V3 plus the journaled liveness-hold pair for `lua-5.5-v4` (ADR-0054).
+   * @brief V3 plus the journaled liveness-hold pair for `lua-5.5-v4`.
    *
    * A *new* frozen version rather than an addition to `lua-5.5-v3`, because the surface a run was
    * admitted with is part of what its committed history means. A definition already committed against
@@ -45,25 +45,25 @@ export enum class host_api {
    */
   durable_v4,
   /**
-   * @brief V4 plus a standard-library subset, the `json` table (ADR-0007) and the `regex` table (ADR-0008), for `lua-5.5-v5`.
+   * @brief V4 plus a standard-library subset, the `json` table and the `regex` table, for `lua-5.5-v5`.
    *
    * Opens `string`, `table`, `utf8` and `math` subsets and most of the base library, each function charged
    * against the instruction budget for the string bytes it reads and writes. `pcall` and `xpcall` never catch the
    * engine's own unwinds (a durable boundary, the instruction budget, the memory limit); `tostring` and
    * `string.format` never render an address; `setmetatable` refuses `__gc` and `__mode`; `pairs` and `next` visit
-   * keys in a sorted order and refuse reference keys (ADR-0011). Every `workflow.*`
+   * keys in a sorted order and refuse reference keys. Every `workflow.*`
    * function behaves exactly as on v4.
    */
   durable_v5,
   /**
-   * @brief V5 plus owned child workflows, fan-out groups and detached starts, for `lua-5.5-v6` (ADR-0015).
+   * @brief V5 plus owned child workflows, fan-out groups and detached starts, for `lua-5.5-v6`.
    *
    * Adds `workflow.child`, `workflow.children`, `workflow.child_result` and `workflow.start`. A group is one durable
    * command: the evaluation stops when it issues one, and replays its recorded outcome once the group resolved.
    */
   durable_v6,
   /**
-   * @brief V6 plus per-call options, failures as values and a structured failure, for `lua-5.5-v7` (ADR-0020).
+   * @brief V6 plus per-call options, failures as values and a structured failure, for `lua-5.5-v7`.
    *
    * `workflow.activity` takes an optional options table (`retry`, `attempt_timeout_ms`, `timeout_ms`), frozen as a
    * `schema_version: 2` retry policy document. Adds `workflow.try_activity`, which returns `nil, error_json` for a
@@ -71,21 +71,21 @@ export enum class host_api {
    */
   durable_v7,
   /**
-   * @brief V7 plus durable timers, for `lua-5.5-v8` (ADR-0021).
+   * @brief V7 plus durable timers, for `lua-5.5-v8`.
    *
    * Adds `workflow.sleep(key, ms)` and `workflow.sleep_until(key, epoch_ms)`. A timer is one durable command: the
    * evaluation stops when it issues one, and once it fired the call returns the recorded fire time.
    */
   durable_v8,
   /**
-   * @brief V8 plus signals, for `lua-5.5-v9` (ADR-0022).
+   * @brief V8 plus signals, for `lua-5.5-v9`.
    *
    * Adds `workflow.receive(key, name [, {timeout_ms}])`. A receive is one durable command: the evaluation stops when
    * it issues one, and once it settled the call returns the received payload's JSON, or `nil` when it timed out.
    */
   durable_v9,
   /**
-   * @brief V9 plus Lua modules, for `lua-5.5-v10` (ADR-0029).
+   * @brief V9 plus Lua modules, for `lua-5.5-v10`.
    *
    * Adds `require(name)`, which runs a module of the definition's frozen module map once per evaluation, in the same
    * sandbox and against the same limits, and returns what it returned. It resolves only through that map: there is no
@@ -93,7 +93,7 @@ export enum class host_api {
    */
   durable_v10,
   /**
-   * @brief V10 plus narrowed child grants, for `lua-5.5-v11` (ADR-0030 §2).
+   * @brief V10 plus narrowed child grants, for `lua-5.5-v11`.
    *
    * `workflow.children` takes `grants`, a list of capability names, on the spec and on each item;
    * `workflow.child` and `workflow.start` take it in a fourth argument, `{grants = {...}}`. A child or a started run
@@ -182,7 +182,7 @@ export auto make_evaluator(host_api api, contract_resolver resolver, sandbox_lim
 export auto make_contract_resolver(const extension::registry& source, std::unordered_map<std::string, std::string> contract_ids)
     -> contract_resolver;
 
-// ---- Lua activities (ADR-0031) -----------------------------------------------------------------------------------
+// ---- Lua activities ----------------------------------------------------------------------------------------------
 
 /// The first Lua activity surface: the `lua-5.5-v5` standard library, `json` and `regex`; `input`; `capability.call`;
 /// and `require` of the activity's modules. Versioned apart from the workflow surfaces.
@@ -227,7 +227,7 @@ export struct activity_outcome {
   std::string         unclear_json_; ///< For `unclear`, the call that was unclear, as a failure value.
 };
 
-/// Runs one attempt of a Lua activity, in a fresh state, on the calling thread, which it blocks (ADR-0031 §2). The code
+/// Runs one attempt of a Lua activity, in a fresh state, on the calling thread, which it blocks. The code
 /// returns the activity's value; a value it raises with a string `code` is its failure, with `retryable` false unless
 /// it says so; any other error is `activity_error`. A limit is `resource_exhausted`, retryable.
 /// @param code The activity's pinned code.

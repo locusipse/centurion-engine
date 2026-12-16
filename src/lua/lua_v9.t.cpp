@@ -1,4 +1,4 @@
-// The `lua-5.5-v9` surface (ADR-0022): `workflow.receive` is one durable command. A new one stops the evaluation; a
+// The `lua-5.5-v9` surface: `workflow.receive` is one durable command. A new one stops the evaluation; a
 // recorded one that settled returns the received payload's JSON, or nil when it timed out.
 #include <catch2/catch_test_macros.hpp>
 
@@ -54,7 +54,7 @@ TEST_CASE("lua-5.5-v9 names its engine version", "[lua][v9]") {
   CHECK(lua::engine_version(lua::host_api::durable_v9) == "lua-5.5-v9");
 }
 
-TEST_CASE("a new receive stops the evaluation with its command (ADR-0022)", "[lua][v9][signal]") {
+TEST_CASE("a new receive stops the evaluation with its command", "[lua][v9][signal]") {
   auto const open = evaluate(R"lua(workflow.receive("more", "photos.added") workflow.complete("{}"))lua");
   REQUIRE(open.status_ == workflow::evaluation_status::receive_signal);
   REQUIRE(open.signal_.has_value());
@@ -68,7 +68,7 @@ TEST_CASE("a new receive stops the evaluation with its command (ADR-0022)", "[lu
   CHECK(bounded.signal_->timeout_ms_ == std::optional<std::int64_t>{60'000});
 }
 
-TEST_CASE("a settled receive returns its payload JSON, or nil for a timeout, in order (ADR-0022)", "[lua][v9][signal]") {
+TEST_CASE("a settled receive returns its payload JSON, or nil for a timeout, in order", "[lua][v9][signal]") {
   auto const result = evaluate(
       R"lua(
 local first = workflow.receive("one", "nudge")
@@ -84,7 +84,7 @@ workflow.complete(json.encode({ first = json.decode(first).n, timed_out = second
   CHECK(result.command_order_[0].kind_ == workflow::command_kind::signal);
 }
 
-TEST_CASE("a recorded receive that has not settled is invalid history (ADR-0022)", "[lua][v9][signal]") {
+TEST_CASE("a recorded receive that has not settled is invalid history", "[lua][v9][signal]") {
   auto open         = received("more", "nudge", std::nullopt, std::nullopt);
   open.settled_     = false;
   auto const result = evaluate(R"lua(workflow.receive("more", "nudge") workflow.complete("{}"))lua", {open});
@@ -92,7 +92,7 @@ TEST_CASE("a recorded receive that has not settled is invalid history (ADR-0022)
   CHECK(result.error_json_.value_or("").contains("invalid_command_history"));
 }
 
-TEST_CASE("a receive's key, name and timeout are bounded, and a bad one fails the run (ADR-0022)", "[lua][v9][signal]") {
+TEST_CASE("a receive's key, name and timeout are bounded, and a bad one fails the run", "[lua][v9][signal]") {
   for (auto const* source : {
            R"lua(workflow.receive("", "nudge"))lua",
            R"lua(workflow.receive("k", ""))lua",
@@ -118,7 +118,7 @@ TEST_CASE("a receive's key, name and timeout are bounded, and a bad one fails th
         workflow::evaluation_status::receive_signal);
 }
 
-TEST_CASE("a receive key that repeats another command's key is invalid history (ADR-0022)", "[lua][v9][signal]") {
+TEST_CASE("a receive key that repeats another command's key is invalid history", "[lua][v9][signal]") {
   auto const twice = evaluate(
       R"lua(
 workflow.receive("same", "nudge")
@@ -129,7 +129,7 @@ workflow.sleep("same", 1)
   CHECK(twice.error_json_.value_or("").contains("invalid_command_history"));
 }
 
-TEST_CASE("lua-5.5-v8 has no receive (ADR-0022)", "[lua][v9][signal]") {
+TEST_CASE("lua-5.5-v8 has no receive", "[lua][v9][signal]") {
   auto const result = evaluate(R"lua(workflow.receive("k", "nudge"))lua", {}, lua::host_api::durable_v8);
   REQUIRE(result.status_ == workflow::evaluation_status::failed);
   CHECK(result.error_json_.value_or("").contains("lua_runtime_error"));

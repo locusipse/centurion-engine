@@ -37,10 +37,10 @@ export enum class evaluation_status {
   schedule_activity,   /**< Atomically persist one new activity command and wait. */
   request_interaction, /**< Atomically persist one new interaction command and wait. */
   waiting_interaction, /**< Reproduce one pending durable interaction wait. */
-  start_children,      /**< Atomically record one new child group and wait on it (ADR-0015). */
-  start_detached,      /**< Atomically start one detached run and evaluate again (ADR-0015). */
-  sleep,               /**< Atomically record one durable timer and wait for it to fire (ADR-0021). */
-  receive_signal,      /**< Atomically record one receive, then take a signal, time out, or wait (ADR-0022). */
+  start_children,      /**< Atomically record one new child group and wait on it. */
+  start_detached,      /**< Atomically start one detached run and evaluate again. */
+  sleep,               /**< Atomically record one durable timer and wait for it to fire. */
+  receive_signal,      /**< Atomically record one receive, then take a signal, time out, or wait. */
 };
 
 /** @brief New durable activity command emitted by deterministic workflow evaluation. */
@@ -58,17 +58,17 @@ export struct activity_command {
   std::optional<std::string>      contract_id_{};              /**< Pinned implementation contract; empty stays legacy. */
 };
 
-/** @brief One item of a child group, as the script wrote it (ADR-0015). */
+/** @brief One item of a child group, as the script wrote it. */
 export struct child_item_command {
   std::string item_key_;     /**< Unique within the group; letters, digits, `.`, `:`, `_` and `-`. */
   std::string workflow_ref_; /**< The workflow as named: a bundle name, `name@version` or a built-in. */
   std::string input_json_;   /**< The child's input JSON. */
   /** The capabilities the child may hold, by name, sorted and without repeats; none for all of the parent's grants
-   *  (ADR-0030 §2, `lua-5.5-v11`). Part of the group digest when present. */
+   *  (`lua-5.5-v11`). Part of the group digest when present. */
   std::optional<std::vector<std::string>> grant_names_{};
 };
 
-/** @brief A child group emitted by deterministic evaluation: new, or replayed against its record (ADR-0015). */
+/** @brief A child group emitted by deterministic evaluation: new, or replayed against its record. */
 export struct child_group_command {
   std::string                     command_key_;  /**< Stable replay identity within the run. */
   store::child_failure_mode       on_failure_;   /**< When the group resolves. */
@@ -77,24 +77,24 @@ export struct child_group_command {
   std::vector<child_item_command> items_{};      /**< The items in order; empty on a replayed command. */
 };
 
-/** @brief A detached start emitted by deterministic evaluation (ADR-0015). */
+/** @brief A detached start emitted by deterministic evaluation. */
 export struct detached_start_command {
   std::string command_key_;  /**< Stable replay identity within the run. */
   std::string workflow_ref_; /**< The workflow as named. */
   std::string input_json_;   /**< The new run's input JSON. */
   std::string input_sha256_; /**< Lowercase SHA-256 of the input. */
-  /** The capabilities the new run may hold, by name; none for all of the parent's grants (ADR-0030 §2, `lua-5.5-v11`). */
+  /** The capabilities the new run may hold, by name; none for all of the parent's grants (`lua-5.5-v11`). */
   std::optional<std::vector<std::string>> grant_names_{};
 };
 
-/** @brief A durable timer emitted by deterministic evaluation: new, or replayed against its record (ADR-0021). */
+/** @brief A durable timer emitted by deterministic evaluation: new, or replayed against its record. */
 export struct timer_command {
   std::string       command_key_;  /**< Stable replay identity within the run. */
   store::timer_kind kind_;         /**< A duration, or an absolute time. */
   std::int64_t      requested_ms_; /**< The duration in milliseconds, or the absolute time in epoch milliseconds. */
 };
 
-/** @brief A durable timer already recorded for the run, from its `timer.scheduled` and `timer.fired` events (ADR-0021). */
+/** @brief A durable timer already recorded for the run, from its `timer.scheduled` and `timer.fired` events. */
 export struct recorded_timer {
   std::string                 command_key_;  /**< The command's key. */
   store::timer_kind           kind_;         /**< How its time was asked for. */
@@ -102,14 +102,14 @@ export struct recorded_timer {
   std::optional<std::int64_t> fired_at_;     /**< When it fired, in epoch milliseconds; none while pending. */
 };
 
-/** @brief A receive emitted by deterministic evaluation: new, or replayed against its record (ADR-0022). */
+/** @brief A receive emitted by deterministic evaluation: new, or replayed against its record. */
 export struct signal_command {
   std::string                 command_key_; /**< Stable replay identity within the run. */
   std::string                 name_;        /**< The signal name it waits for. */
   std::optional<std::int64_t> timeout_ms_;  /**< 0 to 30 days, or none to wait without a deadline. */
 };
 
-/** @brief A receive already recorded for the run, from its `signal.requested` event and its outcome (ADR-0022). */
+/** @brief A receive already recorded for the run, from its `signal.requested` event and its outcome. */
 export struct recorded_signal {
   std::string                 command_key_;  /**< The command's key. */
   std::string                 name_;         /**< The signal name it waited for. */
@@ -118,13 +118,13 @@ export struct recorded_signal {
   std::optional<std::string>  payload_json_; /**< The received payload, minified; none for a timeout. */
 };
 
-/** @brief A child group already recorded for the run, with what its outcome includes (ADR-0015). */
+/** @brief A child group already recorded for the run, with what its outcome includes. */
 export struct recorded_child_group {
   store::child_group                group_;   /**< The group, open or resolved. */
   std::vector<store::settled_child> settled_; /**< Items settled through `settled_through`, in item order. */
 };
 
-/** @brief A detached start already recorded for the run, from its `child.started` event (ADR-0015). */
+/** @brief A detached start already recorded for the run, from its `child.started` event. */
 export struct recorded_detached_start {
   std::string                command_key_;  /**< The command's key. */
   std::string                workflow_ref_; /**< The workflow as named. */
@@ -133,7 +133,7 @@ export struct recorded_detached_start {
   std::optional<std::string> refusal_json_; /**< Why it was refused. */
 };
 
-/** @brief What a child workflow reference resolves to, for one item or start (ADR-0015). */
+/** @brief What a child workflow reference resolves to, for one item or start. */
 export struct child_resolution {
   std::optional<std::string> definition_id_; /**< The frozen definition to run. */
   std::optional<std::string> refusal_json_;  /**< Or why it can't run: `{"code","message","schema_version"}`. */
@@ -201,7 +201,7 @@ export [[nodiscard]] constexpr auto is_valid_liveness_label(std::string_view lab
  * *counts* rather than deduplicates -- so a host function that acquired directly would take a fresh
  * hold on every replay and the host would never retire. Recording the decision instead means the
  * script's acquire happens exactly once, at the ordinal where history first saw it; every later
- * evaluation reconstructs that ordinal from the journal and resolves nothing (ADR-0054).
+ * evaluation reconstructs that ordinal from the journal and resolves nothing.
  */
 export struct liveness_decision {
   std::string label_;     /**< Caller-supplied label; the run id half of the key is never script-supplied. */
@@ -241,10 +241,10 @@ export [[nodiscard]] auto parse_liveness_journal(std::span<const store::workflow
 export enum class command_kind {
   activity,    /**< Durable activity command. */
   interaction, /**< Durable operator interaction command. */
-  children,    /**< Child group (ADR-0015). */
-  detached,    /**< Detached start (ADR-0015). */
-  timer,       /**< Durable timer (ADR-0021). */
-  signal,      /**< Signal receive (ADR-0022). */
+  children,    /**< Child group. */
+  detached,    /**< Detached start. */
+  timer,       /**< Durable timer. */
+  signal,      /**< Signal receive. */
 };
 
 /** @brief Replay-consumed durable command identity in source order. */
@@ -269,9 +269,9 @@ export struct evaluation_result {
   std::optional<child_group_command>    children_{};              /**< New child group when requested. */
   std::vector<detached_start_command>   replayed_starts_{};       /**< Detached starts consumed from history, in order. */
   std::optional<detached_start_command> detached_start_{};        /**< New detached start when requested. */
-  std::vector<timer_command>            replayed_timers_{};       /**< Timers consumed from history, in order (ADR-0021). */
+  std::vector<timer_command>            replayed_timers_{};       /**< Timers consumed from history, in order. */
   std::optional<timer_command>          timer_{};                 /**< New timer when requested. */
-  std::vector<signal_command>           replayed_signals_{};      /**< Receives consumed from history, in order (ADR-0022). */
+  std::vector<signal_command>           replayed_signals_{};      /**< Receives consumed from history, in order. */
   std::optional<signal_command>         signal_{};                /**< New receive when requested. */
 };
 
@@ -286,8 +286,8 @@ export struct evaluation_context {
   std::vector<liveness_decision>       liveness_journal_{}; /**< Hold decisions already committed to history, in order. */
   std::vector<recorded_child_group>    child_groups_{};     /**< Child groups recorded in history, in order. */
   std::vector<recorded_detached_start> detached_starts_{};  /**< Detached starts recorded in history, in order. */
-  std::vector<recorded_timer>          timers_{};           /**< Durable timers recorded in history, in order (ADR-0021). */
-  std::vector<recorded_signal>         signals_{};          /**< Receives recorded in history, in order (ADR-0022). */
+  std::vector<recorded_timer>          timers_{};           /**< Durable timers recorded in history, in order. */
+  std::vector<recorded_signal>         signals_{};          /**< Receives recorded in history, in order. */
 };
 
 /** @brief Coroutine handler for one compatible workflow engine version. */
@@ -371,7 +371,7 @@ export using clock_source = std::function<store::timestamp()>;
 /** @brief UUIDv7 source used for workflow lifecycle events. */
 export using identifier_source = std::function<std::string()>;
 
-/** @brief How a workflow worker identifies itself and leases the runs it evaluates (ADR-0018). */
+/** @brief How a workflow worker identifies itself and leases the runs it evaluates. */
 export struct workflow_worker_options {
   std::string               worker_id_{"centurion-workflow"};            ///< Owner recorded on the runs it evaluates.
   std::chrono::milliseconds evaluation_lease_{std::chrono::seconds{30}}; ///< How long a claim or renewal holds a run.
@@ -429,7 +429,7 @@ public:
    * @param clock UTC timestamp source.
    * @param identifiers UUIDv7 event identifier source.
    * @param interactions Optional durable interaction repository required by interaction-capable evaluators.
-   * @param options Worker identity and evaluation lease (ADR-0018).
+   * @param options Worker identity and evaluation lease.
    * @return Configured worker or an invalid-configuration error.
    */
   [[nodiscard]] static auto create(store::workflow_repository& repository, store::activity_repository& activities,
@@ -445,13 +445,13 @@ public:
   auto dispatch_one(async::task_scope& scope) -> std::expected<bool, error>;
 
   /**
-   * @brief Renew the leases of this worker's evaluations that are a third of a lease from expiring (ADR-0018).
+   * @brief Renew the leases of this worker's evaluations that are a third of a lease from expiring.
    * @return How many were renewed, or a store failure.
    */
   auto renew_evaluation_leases() -> std::expected<std::size_t, error>;
 
   /**
-   * @brief Hand back runs whose evaluation lease expired: their evaluator crashed or stalled (ADR-0018).
+   * @brief Hand back runs whose evaluation lease expired: their evaluator crashed or stalled.
    *
    * Each is suspended with reason `evaluation_lease_expired`, then resumed if it may resume on its own. Runs this
    * worker is evaluating are left to `renew_evaluation_leases`.

@@ -1,4 +1,4 @@
-// The `lua-5.5-v6` surface (ADR-0015): `workflow.children`, `workflow.child`, `workflow.child_result` and
+// The `lua-5.5-v6` surface: `workflow.children`, `workflow.child`, `workflow.child_result` and
 // `workflow.start`. A group or a detached start is one durable command: a new one stops the evaluation, and a
 // recorded one is replayed from what the context carries.
 #include <catch2/catch_test_macros.hpp>
@@ -113,7 +113,7 @@ auto resolved_group(std::string command_key, store::child_failure_mode mode, std
 
 } // namespace
 
-TEST_CASE("lua-5.5-v6 is a distinct engine version, and v5 doesn't gain its functions (ADR-0015)", "[lua][v6][version]") {
+TEST_CASE("lua-5.5-v6 is a distinct engine version, and v5 doesn't gain its functions", "[lua][v6][version]") {
   CHECK(lua::engine_version(lua::host_api::durable_v6) == "lua-5.5-v6");
   CHECK_FALSE(lua::make_evaluator(lua::host_api::durable_v6).has_value());
   auto on_v5 = evaluate(R"lua(return workflow.complete(json.encode({
@@ -123,7 +123,7 @@ TEST_CASE("lua-5.5-v6 is a distinct engine version, and v5 doesn't gain its func
   CHECK(completed_with(on_v5) == R"({"child":true,"child_result":true,"children":true,"start":true})");
 }
 
-TEST_CASE("a new group stops the evaluation with the items in order and the store's digest (ADR-0015)", "[lua][v6][children]") {
+TEST_CASE("a new group stops the evaluation with the items in order and the store's digest", "[lua][v6][children]") {
   auto result = evaluate(std::string(fan_out));
   REQUIRE(result.status_ == workflow::evaluation_status::start_children);
   REQUIRE(result.children_.has_value());
@@ -138,8 +138,7 @@ TEST_CASE("a new group stops the evaluation with the items in order and the stor
   CHECK(result.replayed_children_.empty());
 }
 
-TEST_CASE("a resolved group replays its outcome and child_result from what settled through it (ADR-0015)",
-          "[lua][v6][children]") {
+TEST_CASE("a resolved group replays its outcome and child_result from what settled through it", "[lua][v6][children]") {
   auto const items  = requested_items();
   auto const digest = store::child_group_digest(items);
   // g-03 settled after the group resolved, so it is absent here, as the store leaves it out.
@@ -164,7 +163,7 @@ TEST_CASE("a resolved group replays its outcome and child_result from what settl
   CHECK(result.replayed_children_[0].items_.empty());
 }
 
-TEST_CASE("a group recorded but still open is history the run can't have resumed from (ADR-0015)", "[lua][v6][children]") {
+TEST_CASE("a group recorded but still open is history the run can't have resumed from", "[lua][v6][children]") {
   auto group =
       resolved_group("ingest", store::child_failure_mode::collect_all, 8, store::child_group_digest(requested_items()), 3, {});
   group.group_.open_ = true;
@@ -173,7 +172,7 @@ TEST_CASE("a group recorded but still open is history the run can't have resumed
   CHECK(result.replayed_children_.size() == 1U);
 }
 
-TEST_CASE("workflow.children refuses a malformed spec as a script error (ADR-0015)", "[lua][v6][children]") {
+TEST_CASE("workflow.children refuses a malformed spec as a script error", "[lua][v6][children]") {
   auto const refuses = [](std::string_view spec) {
     auto result = evaluate(std::format(R"lua(workflow.children("k", {{ {} }}) return workflow.complete("{{}}"))lua", spec));
     INFO(spec << " -> " << result.error_json_.value_or("(completed)"));
@@ -189,7 +188,7 @@ TEST_CASE("workflow.children refuses a malformed spec as a script error (ADR-001
                    items = { { key = "a", input = "{}" }, { key = "a", input = "{}" } })")); // duplicate key
 }
 
-TEST_CASE("workflow.child returns a completed child's result and fails the parent otherwise (ADR-0015)", "[lua][v6][child]") {
+TEST_CASE("workflow.child returns a completed child's result and fails the parent otherwise", "[lua][v6][child]") {
   constexpr std::string_view source = R"lua(return workflow.complete(workflow.child("scan", "media.source_scan", '{"s":1}')))lua";
   auto                       first  = evaluate(std::string(source));
   REQUIRE(first.status_ == workflow::evaluation_status::start_children);
@@ -220,7 +219,7 @@ TEST_CASE("workflow.child returns a completed child's result and fails the paren
   CHECK(failed.replayed_children_.size() == 1U);
 }
 
-TEST_CASE("workflow.start stops for a new start and replays the recorded run id or refusal (ADR-0015)", "[lua][v6][start]") {
+TEST_CASE("workflow.start stops for a new start and replays the recorded run id or refusal", "[lua][v6][start]") {
   constexpr std::string_view source = R"lua(
 local id, refusal = workflow.start("warm", "media.thumbnail_warmup", '{"g":1}')
 return workflow.complete(json.encode({ id = id or "none", refusal = refusal or "none" })))lua";
@@ -250,7 +249,7 @@ return workflow.complete(json.encode({ id = id or "none", refusal = refusal or "
   CHECK(completed_with(refused) == R"({"id":"none","refusal":"{\"code\":\"not_found\"}"})");
 }
 
-TEST_CASE("a command key names one command across activities, groups and starts (ADR-0015)", "[lua][v6][keys]") {
+TEST_CASE("a command key names one command across activities, groups and starts", "[lua][v6][keys]") {
   auto result = evaluate(R"lua(
 workflow.start("same", "w", "{}")
 return workflow.complete("{}"))lua",
