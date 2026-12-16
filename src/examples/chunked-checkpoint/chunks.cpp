@@ -59,7 +59,7 @@ auto process_chunks(settings const& with, activity::activity_context const& cont
 
   auto log = std::ofstream(with.work_log_, std::ios::app);
   for (auto chunk = resumed_after + 1; chunk <= chunks; ++chunk) {
-    // The work itself. Here it's a line in a log; in a media library it would be a batch of face scans.
+    // The work itself. Here it's a line in a log; in a real application it would be a batch of items.
     log << std::format("chunk {} attempt {}\n", chunk, claimed.attempt_.ordinal_) << std::flush;
 
     auto content = json::writer{}.begin_object().key("done").value(chunk).end_object().finish();
