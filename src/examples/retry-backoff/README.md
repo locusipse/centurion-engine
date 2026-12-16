@@ -1,8 +1,7 @@
 # retry-backoff
 
 Shape S15 (retries with backoff) in [use cases](../../../docs/use-cases.md),
-with the call options of
-ADR-0020:
+with the call options of `workflow.activity` on `lua-5.5-v7`:
 a sync job fetches a source from a flaky service, retrying it with
 exponential backoff, then mirrors it within a deadline. This is the policy
 a media library uses for transient failures.

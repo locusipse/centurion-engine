@@ -4,8 +4,7 @@ A Swift app's two roles against the engine daemon, in Swift and nothing else:
 a **caller** that starts a run and follows it to its end, and an **activity
 worker** that serves a contract no engine binary has code for. Neither links
 the engine. Both speak the [protocol](../../../docs/protocol.md) over the
-daemon's socket (ADR-0014,
-ADR-0028).
+daemon's socket.
 This is H5 in [docs/use-cases.md](../../../docs/use-cases.md), the way
 a media library would use the engine. Its Core ML and AVFoundation work would be
 activities in a worker like this one.
@@ -56,6 +55,5 @@ reads an error code it doesn't know as `internal`. Then it runs the stock
 processes. The run completes with the Swift worker's caption.
 
 The scope `app` over the socket is the same owner as `--principal app` on
-the CLI
-(ADR-0027),
+the CLI,
 and another principal's `run list` doesn't show the run.

@@ -31,8 +31,7 @@ build/debug/bin/compensation broken     # run: {"code":"payment_unavailable",...
 - **On `lua-5.5-v7` a failure is a value.** [book_v7.lua](book_v7.lua) charges
   with `workflow.try_activity`, which returns `nil` and the error when the
   charge fails. The script releases the hold and ends the run with
-  `workflow.fail` and its own reason, which names the cause
-  (ADR-0020).
+  `workflow.fail` and its own reason, which names the cause.
   The engine's limits, such as an exhausted budget, still end the run.
 - **Effect classes say what a repeat would do.** Holding and releasing are
   `idempotent`; charging is `at_most_once`, so the engine won't repeat a

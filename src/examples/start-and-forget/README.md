@@ -20,12 +20,14 @@ build/debug/bin/start-and-forget sf.db
 
 ## What to notice
 
-- **Starting a run is an activity.** There is no host function to start
-  another workflow yet (it's part of ADR-0015's
-  proposal), so `example.start_warmup@1` calls `runtime::start_bundle_run`.
+- **Starting a run is an activity here.** These bundles are on
+  `lua-5.5-v5`, which has no host function to start another workflow
+  (`lua-5.5-v6` adds `workflow.start`, which the
+  [fan-out](../fan-out/README.md) example uses), so
+  `example.start_warmup@1` calls `runtime::start_bundle_run`.
   It opens its own runtime over the same database, as another process
   would: an activity must not use its host's runtime while the scheduler
-  runs on another thread (ADR-0013).
+  runs on another thread.
 - **The request key makes it safe to repeat.** The key is
   `<parent run id>/warmup`, so a second start for the same parent returns the
   same run. That's why the activity can declare `idempotent`.
@@ -38,5 +40,5 @@ build/debug/bin/start-and-forget sf.db
     retries it at once, but its work so far is lost unless it checkpointed.
   - While the scheduler's thread runs, no other thread may use the runtime
     to start a run. Start runs before `start()`, or from an activity with
-    its own connection, as here. A thread-safe start is part of
-    ADR-0014's proposal.
+    its own connection, as here, or hand the start to `runtime::post`,
+    which runs it on the scheduler's thread between passes.
