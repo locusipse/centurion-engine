@@ -1,5 +1,5 @@
 /// @file
-/// @brief The remote worker (ADR-0014, ADR-0028): `worker.register`, then claims, heartbeats, evidence and outcomes.
+/// @brief The remote worker: `worker.register`, then claims, heartbeats, evidence and outcomes.
 module centurion.engine.client;
 
 import std;

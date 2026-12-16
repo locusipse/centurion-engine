@@ -1,4 +1,4 @@
-// The daemon transport (ADR-0014): the lock, the handshake, the read operations, principal isolation and following.
+// The daemon transport: the lock, the handshake, the read operations, principal isolation and following.
 #include <catch2/catch_test_macros.hpp>
 
 #include <poll.h>
@@ -132,7 +132,7 @@ public:
 };
 
 auto principal(std::string_view scope) -> std::string {
-  return std::string{scope}; // ADR-0027: the daemon's own uid is principals by scope
+  return std::string{scope}; // the daemon's own uid is principals by scope
 }
 
 // A daemon over a file database: the lock, a started runtime and a server.
@@ -338,7 +338,7 @@ TEST_CASE("the handshake answers welcome, or an error and a close", "[transport]
                                                  "interaction.list", "interaction.answer", "activity.pending", "run.effects",
                                                  "daemon.status", "daemon.stop", "daemon.hold", "daemon.release"});
   CHECK(welcome.limits_.max_frame_bytes_ == wire::default_max_frame_bytes);
-  // ADR-0026: the daemon names itself and digests the contracts it serves, here none.
+  // The daemon names itself and digests the contracts it serves, here none.
   CHECK(welcome.server_ == std::format("centurion-engine {}", welcome.engine_));
   CHECK(welcome.contracts_ == crypto::sha256_hex(""));
 
@@ -396,7 +396,7 @@ TEST_CASE("a principal lists and gets only the runs it owns", "[transport][princ
   REQUIRE_FALSE(pending.outcome_.has_value());
   CHECK(pending.outcome_.error().code_ == wire::status::not_found);
 
-  // ADR-0032: a run's effect log, under the same rule.
+  // A run's effect log, under the same rule.
   auto effects = alice.call(5, "run.effects", std::format(R"({{"run_id":"{}"}})", mine));
   REQUIRE(effects.outcome_.has_value());
   CHECK(field(*effects.outcome_, "/calls") == "[]");
@@ -714,7 +714,7 @@ TEST_CASE("interactions are listed for their owner and answered over the socket"
       bob.call(3, "interaction.answer", std::format(R"({{"interaction_id":{},"answer":"approve","request_key":"a1"}})", id));
   REQUIRE_FALSE(stolen.outcome_.has_value());
 
-  // ADR-0097: an answer fenced on a sequence the run has moved past is a conflict naming the current one.
+  // An answer fenced on a sequence the run has moved past is a conflict naming the current one.
   auto const current =
       field(*alice.call(5, "run.get", std::format(R"({{"run_id":"{}"}})", run)).outcome_, "/run/last_event_sequence");
   auto stale =
@@ -895,7 +895,7 @@ TEST_CASE("run.signal is refused for a stranger, an ended run, a moved run, a fu
 }
 
 // ---------------------------------------------------------------------------
-// remote workers (ADR-0014 phase 3, ADR-0028)
+// remote workers
 
 namespace {
 
@@ -1188,7 +1188,7 @@ TEST_CASE("a worker that stops heartbeating loses its attempt; one that heartbea
 }
 
 // ---------------------------------------------------------------------------
-// consumer operations (ADR-0098)
+// consumer operations
 
 namespace {
 
@@ -1218,7 +1218,7 @@ auto text_arg(std::string_view args_json, std::string_view name) -> std::string 
   return document->at_key(name).and_then([](json::value found) { return found.get<std::string>(); }).value_or("");
 }
 
-// What an application with no AI in it might serve (the boundary test of ADR-0098): a read of a run it owns, two
+// What an application with no AI in it might serve (the engine-boundary test): a read of a run it owns, two
 // mutations that act on the engine as the caller, and a stream of ticks.
 struct consumer_fixture {
   std::atomic<std::thread::id> mutation_thread_{};
@@ -1496,7 +1496,7 @@ TEST_CASE("a consumer stream sends its events, ends terminal, cancelled or shutd
 }
 
 // ---------------------------------------------------------------------------
-// withheld direct actions (ADR-0099)
+// withheld direct actions
 
 TEST_CASE("a daemon serves interaction.answer and run.signal directly unless told not to", "[transport][withheld]") {
   CHECK(transport::serve_options{}.direct_actions_);
@@ -1580,7 +1580,7 @@ TEST_CASE("a daemon without direct actions withholds answers and signals from ev
 
 TEST_CASE("withholding direct actions binds socket callers only: an in-process runtime still answers and signals",
           "[transport][withheld]") {
-  // ADR-0099 is a route rule, not an authority: a process of the daemon's uid that opens the database itself (here,
+  // The withholding is a route rule, not an authority: a process of the daemon's uid that opens the database itself (here,
   // `caller_`, its own runtime over the same file) answers and signals as before. Consumers name this as their gap.
   auto options            = transport::serve_options{};
   options.direct_actions_ = false;
@@ -1627,7 +1627,7 @@ TEST_CASE("withholding direct actions binds socket callers only: an in-process r
 }
 
 // ---------------------------------------------------------------------------
-// idle retirement (ADR-0026)
+// idle retirement
 
 namespace {
 
@@ -1648,7 +1648,7 @@ auto retiring_refusal(wire::response const& response) -> bool {
 
 TEST_CASE("an idle daemon with an idle exit retires after the cooldown: socket removed, streams ended, requests refused",
           "[transport][idle]") {
-  // A run parked on a signal and a follower of it don't keep the daemon up. (A consumer stream does: ADR-0098, decision 7.)
+  // A run parked on a signal and a follower of it don't keep the daemon up. (A consumer stream does.)
   auto       fixture = consumer_fixture{};
   auto       parked  = std::string{};
   auto const begun   = std::chrono::steady_clock::now();
@@ -1768,7 +1768,7 @@ TEST_CASE("an open consumer stream keeps the daemon up, and the cooldown runs fr
   auto caller  = client{served.server_->socket()};
   caller.hello("owner");
   caller.send(wire::request{.id_ = 1, .op_ = "libraryapp.ticks", .args_json_ = R"({"count":0})"});
-  // Open past the cooldown, it keeps the daemon up (ADR-0098, decision 7).
+  // Open past the cooldown, it keeps the daemon up.
   CHECK_FALSE(served.server_->wait_retiring(2500ms));
   CHECK(std::filesystem::exists(served.server_->socket()));
   auto status = caller.call(2, "daemon.status");
@@ -1858,7 +1858,7 @@ TEST_CASE("work keeps the daemon up, and the cooldown restarts once it is done",
 }
 
 // ---------------------------------------------------------------------------
-// the daemon's own operations and welcome fields (ADR-0026)
+// the daemon's own operations and welcome fields
 
 namespace {
 
@@ -2133,7 +2133,7 @@ auto attribute_text(telemetry::attributes const& attributes, std::string_view ke
 
 } // namespace
 
-TEST_CASE("each daemon request ends a daemon.request span and its duration, by operation and error code (ADR-0104)",
+TEST_CASE("each daemon request ends a daemon.request span and its duration, by operation and error code",
           "[transport][telemetry]") {
   auto recorded = std::make_shared<telemetry_record>();
   auto pipeline = std::make_shared<telemetry::pipeline>(std::make_unique<telemetry_recorder>(recorded));

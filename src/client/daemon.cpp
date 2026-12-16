@@ -1,5 +1,5 @@
 /// @file
-/// @brief Starting a daemon on demand and holding it (ADR-0026): the client's half of the on-demand lifecycle.
+/// @brief Starting a daemon on demand and holding it: the client's half of the on-demand lifecycle.
 module;
 
 #include <cerrno>
@@ -135,7 +135,7 @@ auto launch(start_options const& options) -> std::expected<void, error> {
   return {};
 }
 
-// ADR-0026, "Joining a compatible daemon".
+// Whether a joined daemon is compatible with what the client asks for.
 auto check_compatible(connection const& joined, start_options const& options) -> std::expected<void, error> {
   auto const& welcome = joined.welcome();
   auto const  server  = options.server_ && welcome.server_ != *options.server_;

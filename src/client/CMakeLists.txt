@@ -1,5 +1,5 @@
-# The daemon's C++ client (ADR-0014): connect, handshake, call an operation, follow a run, serve as a remote worker,
-# and start a daemon on demand and hold it (ADR-0026).
+# The daemon's C++ client: connect, handshake, call an operation, follow a run, serve as a remote worker,
+# and start a daemon on demand and hold it.
 centurion_engine_add_module(client
   LAYER domain
   DOMAIN client

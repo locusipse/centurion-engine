@@ -47,7 +47,7 @@ constexpr std::array read_operation_names{
     std::string_view{"activity.pending"}, std::string_view{"run.effects"}, std::string_view{"daemon.status"},
 };
 
-// The daemon's own operations (ADR-0026), answered on the I/O thread from its state, never from the store.
+// The daemon's own operations, answered on the I/O thread from its state, never from the store.
 constexpr std::array daemon_operation_names{
     std::string_view{"daemon.status"},
     std::string_view{"daemon.stop"},
@@ -55,29 +55,29 @@ constexpr std::array daemon_operation_names{
     std::string_view{"daemon.release"},
 };
 
-// The engine's direct actions on a run, which a daemon may withhold from socket callers (ADR-0099).
+// The engine's direct actions on a run, which a daemon may withhold from socket callers.
 constexpr std::array direct_action_names{std::string_view{"interaction.answer"}, std::string_view{"run.signal"}};
 
-// The worker operations, served when the daemon has remote contracts (ADR-0014 phase 3).
+// The worker operations, served when the daemon has remote contracts.
 constexpr std::array worker_operation_names{
     std::string_view{"worker.register"},   std::string_view{"activity.claim"},    std::string_view{"activity.heartbeat"},
     std::string_view{"activity.evidence"}, std::string_view{"activity.complete"}, std::string_view{"activity.fail"},
 };
 
-// The prefixes the engine's own operations use, which no consumer operation may take (ADR-0098).
+// The prefixes the engine's own operations use, which no consumer operation may take.
 constexpr std::array engine_prefixes{
     std::string_view{"bundle"},   std::string_view{"run"},    std::string_view{"interaction"},
     std::string_view{"activity"}, std::string_view{"worker"}, std::string_view{"daemon"},
 };
 
-// The longest consumer prefix, in bytes (ADR-0098).
+// The longest consumer prefix, in bytes.
 constexpr std::size_t max_consumer_prefix_bytes = 32;
 
 // The longest an `activity.claim` waits, and the most attempts it takes at once.
 constexpr std::uint64_t max_claim_wait_ms  = 30'000;
 constexpr std::uint64_t max_claim_attempts = 64;
 
-// The longest request key a mutation accepts, in bytes (ADR-0014).
+// The longest request key a mutation accepts, in bytes.
 constexpr std::size_t max_request_key_bytes = 128;
 // Interactions read per page.
 constexpr std::size_t interaction_page = 100;
@@ -213,7 +213,7 @@ auto write_groups(json::writer& out, std::vector<store::pending_activity_group> 
     out.key("contract_id");
     optional_text(out, group.contract_id_);
     out.key("served").value(group.served_);
-    // A remote contract is served while a worker has asked for work (ADR-0028).
+    // A remote contract is served while a worker has asked for work.
     out.key("served_by");
     if (group.served_) {
       out.value(workers != nullptr && workers->knows(group.activity_type_) ? "worker" : "in_process");
@@ -461,7 +461,7 @@ auto run_get(reader& from, std::string_view principal, std::string_view args_jso
   if (!run) {
     return std::unexpected(run.error());
   }
-  // What is served changes as workers ask for work (ADR-0028), so it is read now.
+  // What is served changes as workers ask for work, so it is read now.
   auto const served = from.host_->served();
   auto       groups = from.activities_.pending_activities(served.activities_, served.contracts_, run->id_);
   if (!groups) {
@@ -484,7 +484,7 @@ auto run_get(reader& from, std::string_view principal, std::string_view args_jso
   return finished(out);
 }
 
-// ADR-0032: a run's capability calls, under the same authorization as `run.get`.
+// A run's capability calls, under the same authorization as `run.get`.
 auto run_effects(reader& from, std::string_view principal, std::string_view args_json) -> std::expected<std::string, failure> {
   auto args = arguments::parse(args_json, {"run_id", "activity_id"});
   if (!args) {
@@ -786,7 +786,7 @@ auto parse_budget(std::string_view text) -> std::expected<runtime::run_budget, f
   return budget;
 }
 
-// A start's optional `effects` (ADR-0032): what the run records of its capability calls.
+// A start's optional `effects`: what the run records of its capability calls.
 auto start_effects(arguments const& args) -> std::expected<runtime::run_effects, failure> {
   auto text = args.value("effects", "{}");
   if (!text) {
@@ -874,7 +874,7 @@ auto start_script(runtime::runtime& host, std::string_view principal, std::strin
   if (!budget) {
     return std::unexpected(budget.error());
   }
-  // ADR-0029: `modules` maps each module's name to its source.
+  // `modules` maps each module's name to its source.
   auto modules      = std::vector<store::definition_module>{};
   auto modules_text = args->value("modules", "{}");
   if (!modules_text) {
@@ -896,7 +896,7 @@ auto start_script(runtime::runtime& host, std::string_view principal, std::strin
     modules.push_back(store::definition_module{
         .name_ = std::string{member.key_}, .source_sha256_ = crypto::sha256_hex(*text), .source_ = std::move(*text)});
   }
-  // ADR-0030: the run's grants, in the manifest's shape.
+  // The run's grants, in the manifest's shape.
   auto grants_text = args->value("grants", "[]");
   if (!grants_text) {
     return std::unexpected(grants_text.error());
@@ -1019,7 +1019,7 @@ auto with_current_sequence(runtime::runtime& host, std::string_view run_id, fail
   return failed;
 }
 
-// The store's refusals of a send (ADR-0022), which `runtime::signal` reports as `refused` with the store's message.
+// The store's refusals of a send, which `runtime::signal` reports as `refused` with the store's message.
 // The message is the one the request ledger keeps, so a retried refusal maps the same way.
 constexpr std::string_view signal_inbox_full = "the run's inbox holds 1,000 unconsumed signals";
 
@@ -1031,11 +1031,11 @@ auto signal_failure(runtime::error const& failed) -> failure {
   if (message == signal_inbox_full) {
     return failure{.code_ = wire::status::resource_exhausted, .message_ = std::move(message), .details_json_ = "{}"};
   }
-  // ADR-0097: an ended run is a conflict with a reason, so a client can tell it from a reused key.
+  // An ended run is a conflict with a reason, so a client can tell it from a reused key.
   return failure{.code_ = wire::status::conflict, .message_ = std::move(message), .details_json_ = R"({"reason":"ended"})"};
 }
 
-// One send or answer, as typed by a socket request or a consumer operation's context (ADR-0098).
+// One send or answer, as typed by a socket request or a consumer operation's context.
 struct signal_request {
   std::string_view             run_id_;
   std::string_view             name_;
@@ -1051,7 +1051,7 @@ struct answer_request {
   std::optional<std::uint64_t> expected_sequence_;
 };
 
-// ADR-0097: the existing send, as the caller's principal under its request key. `runtime::signal` computes the
+// The existing send, as the caller's principal under its request key. `runtime::signal` computes the
 // request's digest, so a send retried over the socket replays one first made in-process, and the other way round.
 auto signal_as(runtime::runtime& host, std::string_view principal, signal_request const& request)
     -> std::expected<std::string, failure> {
@@ -1076,7 +1076,7 @@ auto signal_as(runtime::runtime& host, std::string_view principal, signal_reques
 
 auto answer_as(runtime::runtime& host, std::string_view principal, answer_request const& request)
     -> std::expected<std::string, failure> {
-  // ADR-0097: the optional fence is not part of the digest, as for an in-process answer.
+  // The optional fence is not part of the digest, as for an in-process answer.
   auto const id       = std::string{request.interaction_id_};
   auto const digest   = crypto::sha256_hex(request.answer_json_);
   auto       answered = host.interactions().answer(store::interaction_answer_request{
@@ -1161,7 +1161,7 @@ auto interaction_answer(runtime::runtime& host, std::string_view principal, std:
 }
 
 // ---------------------------------------------------------------------------
-// remote workers (ADR-0014 phase 3, ADR-0028)
+// remote workers
 
 // A fence from @p args_json: the members `activity_id`, `attempt_id` and `lease_generation` of the object itself, or of
 // its `fence` member.
@@ -1276,7 +1276,7 @@ auto follow_once(reader& from, std::string_view run_id, std::uint64_t cursor, bo
   }
   // The run was read before its events, so a run read as settled has nothing after the events read here.
   step.settled_ = until_settled && !step.more_ && runtime::settled((*run)->status_);
-  // How far this step's reader is behind the run, in events, when it was read (ADR-0104).
+  // How far this step's reader is behind the run, in events, when it was read.
   if (telemetry::installed()) {
     auto const behind = (*run)->last_event_sequence_ > step.cursor_ ? (*run)->last_event_sequence_ - step.cursor_ : 0U;
     telemetry::emit(telemetry::metric_point{.name_       = "engine.follow.lag",
@@ -1353,7 +1353,7 @@ auto listen_at(std::filesystem::path const& path) -> std::expected<int, error> {
   return descriptor;
 }
 
-// Checks a consumer's operations at `server::start` (ADR-0098): `<consumer>.<rest>`, with `<consumer>` 1 to 32 of
+// Checks a consumer's operations at `server::start`: `<consumer>.<rest>`, with `<consumer>` 1 to 32 of
 // `a-z`, `0-9`, `_` and `-` and not an engine prefix, `<rest>` a valid scope, no name twice, and the kind's handler.
 auto check_operations(std::span<consumer_operation const> operations) -> std::expected<void, error> {
   auto seen = std::set<std::string_view>{};
@@ -1444,7 +1444,7 @@ auto contracts_digest(std::span<std::string const> qualified_names) -> std::stri
 }
 
 // ---------------------------------------------------------------------------
-// the consumer operation context (ADR-0098)
+// the consumer operation context
 
 /// @cond internal
 namespace detail {
@@ -1571,7 +1571,7 @@ struct server::state {
     notify::registration wake_;         // the run notifier's subscription; destroyed on the I/O thread
   };
 
-  // A stream opened by a consumer's stream operation (ADR-0098). Lives on the I/O thread.
+  // A stream opened by a consumer's stream operation. Lives on the I/O thread.
   struct consumer_stream {
     std::shared_ptr<stream_poll> poll_;         // none until the open job answers
     bool                         busy_{};       // an open or poll job is out
@@ -1581,13 +1581,13 @@ struct server::state {
     std::uint64_t                generation_{}; // tells this stream's jobs from an earlier stream's under a reused id
   };
 
-  // A hold a connection took (ADR-0026, "Holds"): the daemon stays up while it lasts.
+  // A hold a connection took: the daemon stays up while it lasts.
   struct hold {
     std::string      reason_;
     store::timestamp since_{};
   };
 
-  // When a request arrived and what it asked for, for its `daemon.request` span (ADR-0104).
+  // When a request arrived and what it asked for, for its `daemon.request` span.
   struct request_timing {
     std::string                           op_;
     std::chrono::system_clock::time_point start_;
@@ -1650,7 +1650,7 @@ struct server::state {
   int                                                           listener_{-1};
   std::array<int, 2>                                            wake_{-1, -1};
   std::atomic_bool                                              stopping_{false};
-  // Retiring (ADR-0026): asked for from any thread, done on the I/O thread, which alone sets `retiring_`.
+  // Retiring: asked for from any thread, done on the I/O thread, which alone sets `retiring_`.
   std::atomic_bool        retire_requested_{false};
   std::atomic_bool        retiring_{false};
   mutable std::mutex      retire_mutex_;
@@ -1817,7 +1817,7 @@ struct server::state {
       to.closing_ = true;
       return;
     }
-    // The daemon's own uid, the only one admitted, is principals by scope (ADR-0027): `--principal alice` in-process is
+    // The daemon's own uid, the only one admitted, is principals by scope: `--principal alice` in-process is
     // the same owner. Another uid would be `unix:<uid>:<scope>`.
     to.principal_ = to.uid_ == ::geteuid() ? hello->scope_ : std::format("unix:{}:{}", to.uid_, hello->scope_);
     to.greeted_   = true;
@@ -1869,7 +1869,7 @@ struct server::state {
       answer(failure{.code_ = wire::status::unavailable, .message_ = "the daemon is stopping", .details_json_ = "{}"});
       return;
     }
-    // ADR-0026: a retiring daemon starts nothing new. The caller waits for the lock to be released, then starts a new
+    // A retiring daemon starts nothing new. The caller waits for the lock to be released, then starts a new
     // daemon or works in-process.
     if (retiring_.load()) {
       answer(failure{
@@ -1886,7 +1886,7 @@ struct server::state {
           .code_ = wire::status::unsupported, .message_ = "the socket serves read operations only", .details_json_ = "{}"});
       return;
     }
-    // ADR-0099: refused before the request ledger is read or written, so a refusal leaves nothing behind.
+    // Refused before the request ledger is read or written, so a refusal leaves nothing behind.
     if (!options_.direct_actions_ && std::ranges::contains(direct_action_names, op)) {
       answer(failure{.code_         = wire::status::unsupported,
                      .message_      = std::format("this daemon does not serve {}", op),
@@ -1897,7 +1897,7 @@ struct server::state {
       auto outcome = daemon_request(to, message);
       auto stops   = op == "daemon.stop" && outcome.has_value();
       send(to, wire::response{.id_ = message.id_, .outcome_ = std::move(outcome)});
-      // ADR-0026, "Retiring and stopping": an explicit stop goes through the retire sequence, whatever the idle state
+      // An explicit stop goes through the retire sequence, whatever the idle state
       // and whatever holds there are. From here every new request, on any connection, is refused as retiring.
       if (stops) {
         stop_requested_.store(true);
@@ -2007,7 +2007,7 @@ struct server::state {
   }
 
   // -------------------------------------------------------------------------
-  // a consumer's operations (ADR-0098), on the I/O thread
+  // a consumer's operations, on the I/O thread
 
   auto consumer_request(std::uint64_t id, session& to, wire::request const& message, consumer_operation const& operation)
       -> void {
@@ -2035,7 +2035,7 @@ struct server::state {
       });
       return;
     case operation_kind::mutation: {
-      // The key is checked before the handler runs; the handler keys its own writes (ADR-0098, decision 6).
+      // The key is checked before the handler runs; the handler keys its own writes.
       auto key = consumer_request_key(message.args_json_);
       if (!key) {
         answer(std::move(key.error()));
@@ -2336,7 +2336,7 @@ struct server::state {
         answer(std::unexpected(invalid("error_class and message are strings")));
         return;
       }
-      // The error, as a workflow sees it (ADR-0020): the worker's own, or one built from the class and message.
+      // The error, as a workflow sees it: the worker's own, or one built from the class and message.
       auto error_json = std::string{};
       if (auto given = root.at_key("error")) {
         auto minified = json::minify(*given);
@@ -2363,7 +2363,7 @@ struct server::state {
                      : std::unexpected(fenced("fail")));
       return;
     }
-    // activity.evidence: published through the attempt's own publisher, on the scheduler's thread (ADR-0028).
+    // activity.evidence: published through the attempt's own publisher, on the scheduler's thread.
     if (auto refused = closed({"fence", "kind", "operation_key", "content", "terminal"})) {
       answer(std::unexpected(*refused));
       return;
@@ -2614,12 +2614,12 @@ struct server::state {
     connections_changed(-1.0);
     auto const held = !found->second.holds_.empty();
     sessions_.erase(found); // destroys the followers' notifier subscriptions, here on the I/O thread
-    // A hold lives no longer than its connection (ADR-0026): closing releases every hold it took.
+    // A hold lives no longer than its connection: closing releases every hold it took.
     if (held) {
       released_hold();
     }
     if (hub_) {
-      hub_->disconnect(id); // what a worker held is lost at once (ADR-0014)
+      hub_->disconnect(id); // what a worker held is lost at once
     }
   }
 
@@ -2634,7 +2634,7 @@ struct server::state {
       auto const on = 1;
       ::setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
 #endif
-      // Another uid is closed before a byte is read (ADR-0014, "Principals and isolation").
+      // Another uid is closed before a byte is read.
       auto const uid = peer_uid(descriptor);
       if (!uid || *uid != ::geteuid() || !set_nonblocking(descriptor)) {
         ::close(descriptor);
@@ -2710,7 +2710,7 @@ struct server::state {
   }
 
   // -------------------------------------------------------------------------
-  // idle retirement (ADR-0026), on the I/O thread
+  // idle retirement, on the I/O thread
 
   // How often the idle check looks again while it waits on the runtime, which doesn't wake this thread.
   static constexpr auto idle_recheck = std::chrono::milliseconds{250};
@@ -2743,7 +2743,7 @@ struct server::state {
     retired_.notify_all();
   }
 
-  // Why the daemon is not retiring now (ADR-0026), the first conjunct of the idle check that fails, and while it waits
+  // Why the daemon is not retiring now, the first conjunct of the idle check that fails, and while it waits
   // out its cooldown, when that ends. Keeps `quiet_since_` as the check does.
   struct stay {
     std::string_view                                     reason_; // `none` once the cooldown has passed
@@ -2757,7 +2757,7 @@ struct server::state {
     if (!options_.idle_exit_) {
       return {.reason_ = "long_running"};
     }
-    // A consumer's open stream counts as a request in flight (ADR-0098, decision 7); an engine follow doesn't (ADR-0026).
+    // A consumer's open stream counts as a request in flight; an engine follow doesn't.
     auto open = std::size_t{};
     for (auto const& [id, to] : sessions_) {
       open += to.open_.size() + to.consumer_streams_.size();
@@ -2816,7 +2816,7 @@ struct server::state {
   }
 
   // -------------------------------------------------------------------------
-  // the daemon's own operations (ADR-0026), on the I/O thread
+  // the daemon's own operations, on the I/O thread
 
   auto holds() const -> std::size_t {
     auto count = std::size_t{};
@@ -2882,7 +2882,7 @@ struct server::state {
       return daemon_status();
     }
     // Stopping and holding spend the owner's resources: only the daemon's own uid may, whatever its scope. Every peer
-    // admitted today has that uid (ADR-0014); this keeps the rule should another uid ever be admitted.
+    // admitted today has that uid; this keeps the rule should another uid ever be admitted.
     if (to.uid_ != ::geteuid()) {
       return std::unexpected(failure{.code_         = wire::status::unsupported,
                                      .message_      = std::format("only the daemon's own uid may call {}", op),
@@ -3112,7 +3112,7 @@ auto server::start(runtime::runtime& host, daemon_lock const& lock, serve_option
   }
   if (s->hub_) {
     // An offer that answers a claim wakes the I/O thread; a claim that waits wakes the scheduler, which may now claim
-    // an activity for it (ADR-0028).
+    // an activity for it.
     s->hub_->connect([raw = s.get()] { raw->wake(); }, [&host] { host.post([] {}); });
   }
   s->io_ = std::thread([raw = s.get()] { raw->io_thread(); });
