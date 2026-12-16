@@ -82,7 +82,7 @@ auto serve(context& invocation, serve_arguments const& arguments) -> exit_code {
   if (arguments.idle_exit_) {
     options.idle_exit_ = *arguments.idle_exit_;
   }
-  // One daemon per database (ADR-0014): take the lock before opening anything.
+  // One daemon per database: take the lock before opening anything.
   auto const database = invocation.options_.database_.path_;
   auto       lock     = transport::daemon_lock::acquire(database);
   if (!lock) {
@@ -90,7 +90,7 @@ auto serve(context& invocation, serve_arguments const& arguments) -> exit_code {
     return refuse(invocation, exit_code::failure,
                   std::format("error: {}{}", conflict ? "conflict: " : "", lock.error().message()));
   }
-  // Remote contracts (ADR-0014, ADR-0028) are proxy extensions, registered before the runtime opens. The proxies wait
+  // Remote contracts are proxy extensions, registered before the runtime opens. The proxies wait
   // on their own executor, which outlives the runtime.
   auto proxies = std::optional<async::thread_executor>{};
   if (auto const& file = arguments.remote_contracts_) {
@@ -136,7 +136,7 @@ auto serve(context& invocation, serve_arguments const& arguments) -> exit_code {
                                            : std::string{"interrupt to stop"});
   while (!stop_requested.load() && !listening->wait_retiring(std::chrono::milliseconds{100})) {
   }
-  // ADR-0026, "Retiring and stopping": an interrupt goes through the same sequence as an idle retirement. Stop
+  // An interrupt goes through the same sequence as an idle retirement. Stop
   // accepting and refuse new requests as retiring; drain the scheduler, bounded; then exit, which releases the lock.
   invocation.err_ << (stop_requested.load()         ? "stopping\n"
                       : listening->stop_requested() ? "stopping: daemon.stop\n"
@@ -160,7 +160,7 @@ auto serve(context& invocation, serve_arguments const& arguments) -> exit_code {
   return exit_code::ok;
 }
 
-// `serve status`: why the daemon is still up (ADR-0026, `daemon.status`).
+// `serve status`: why the daemon is still up (`daemon.status`).
 auto serve_status(context& invocation) -> exit_code {
   auto daemon = connect_served(invocation);
   if (!daemon) {
@@ -208,7 +208,7 @@ auto serve_status(context& invocation) -> exit_code {
   return exit_code::ok;
 }
 
-// `serve stop`: `daemon.stop`, then wait for the daemon to exit, which releases its lock (ADR-0026).
+// `serve stop`: `daemon.stop`, then wait for the daemon to exit, which releases its lock.
 auto serve_stop(context& invocation, serve_stop_arguments const& arguments) -> exit_code {
   auto const database = std::filesystem::path{invocation.options_.database_.path_};
   auto const pid      = transport::served_by(database);

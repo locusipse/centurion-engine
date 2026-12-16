@@ -1,4 +1,4 @@
-// The command families as a consumer binary uses them (ADR-0025, ADR-0037): its own global defaults, only the
+// The command families as a consumer binary uses them: its own global defaults, only the
 // families it chooses, its own commands beside them, and the exit codes and failure text the failure hook gives.
 #include <catch2/catch_test_macros.hpp>
 

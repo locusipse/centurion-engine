@@ -15,7 +15,7 @@ namespace centurion::engine::commands::handlers {
 
 namespace {
 
-// `--modules DIR` (ADR-0029): every `.lua` file under it, other than the script itself, is one of its modules.
+// `--modules DIR`: every `.lua` file under it, other than the script itself, is one of its modules.
 auto script_modules(std::optional<std::string> const& directory, std::filesystem::path const& script)
     -> std::expected<std::vector<store::definition_module>, runtime::error> {
   if (!directory) {
@@ -85,12 +85,12 @@ auto script_run(context& invocation, script_run_arguments const& arguments) -> e
   if (!modules) {
     return fail(invocation, modules.error());
   }
-  // ADR-0030: the run's grants, as a JSON array of {"capability": NAME, "limits": {…}}.
+  // The run's grants, as a JSON array of {"capability": NAME, "limits": {…}}.
   auto grants = runtime::parse_grants_json(arguments.grants_.value_or("[]"));
   if (!grants) {
     return refuse(invocation, exit_code::usage, std::format("error: --grants: {}", grants.error().message()));
   }
-  // ADR-0032: what the run records of its capability calls.
+  // What the run records of its capability calls.
   auto const effects_text = arguments.effects_.value_or("{}");
   auto       effects      = runtime::parse_effects_json(effects_text);
   if (!effects) {
@@ -100,7 +100,7 @@ auto script_run(context& invocation, script_run_arguments const& arguments) -> e
     return *refused;
   }
   if (through_daemon(invocation, arguments.local_)) {
-    // Client mode (ADR-0014, ADR-0026): the daemon starts the run, and evaluates it.
+    // Client mode: the daemon starts the run, and evaluates it.
     auto input = json::document::parse(arguments.input_);
     if (!input) {
       return refuse(invocation, exit_code::usage, "error: --input is not JSON");

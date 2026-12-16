@@ -42,7 +42,7 @@ auto serve_stop(context& invocation, serve_stop_arguments const& arguments) -> e
 /// another program may leave it out, or declare it again under a name of its own.
 /// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @tparam Extra The consumer's own subcommands of the group: each an `etcli::command_tree<Caps>`, such as
-///         `declare_for<Caps>::cmd(...)` (ADR-0038).
+///         `declare_for<Caps>::cmd(...)`.
 /// @param extra Placed in the group after the engine's own commands, in the order given. A name the group already
 ///        has makes the tree invalid (`etcli::valid`), which stops the build.
 /// @return The subtree: with no extra commands, exactly the engine's own.

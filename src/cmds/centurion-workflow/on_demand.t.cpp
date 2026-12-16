@@ -1,4 +1,4 @@
-// Starting centurion-workflow's daemon on demand through the client (ADR-0026, "Starting on demand"): the built binary
+// Starting centurion-workflow's daemon on demand through the client: the built binary
 // is started detached, joined, and stopped again, and clients that race start exactly one daemon. Every daemon a test
 // starts is stopped before the test ends, and has a short cooldown, so a failed test leaves none behind for long.
 #include <catch2/catch_test_macros.hpp>
@@ -85,7 +85,7 @@ auto stop(client::connection& joined, std::filesystem::path const& database) -> 
 
 } // namespace
 
-TEST_CASE("start_or_join starts the daemon detached when none serves, and joins it after (ADR-0026)", "[cli][on-demand]") {
+TEST_CASE("start_or_join starts the daemon detached when none serves, and joins it after", "[cli][on-demand]") {
   scratch    space;
   auto const database = space.database();
   REQUIRE_FALSE(transport::served_by(database).has_value());
@@ -117,7 +117,7 @@ TEST_CASE("start_or_join starts the daemon detached when none serves, and joins 
   CHECK_FALSE(std::filesystem::exists(client::daemon_socket(database)));
 }
 
-TEST_CASE("a client that finds the daemon retiring waits for it to go and starts the next (ADR-0026)", "[cli][on-demand]") {
+TEST_CASE("a client that finds the daemon retiring waits for it to go and starts the next", "[cli][on-demand]") {
   scratch    space;
   auto const database = space.database();
   auto       first    = client::start_or_join(on_demand(database));
@@ -135,7 +135,7 @@ TEST_CASE("a client that finds the daemon retiring waits for it to go and starts
   stop(*next, database);
 }
 
-TEST_CASE("clients that race to start a daemon all join the one that takes the lock (ADR-0026)", "[cli][on-demand]") {
+TEST_CASE("clients that race to start a daemon all join the one that takes the lock", "[cli][on-demand]") {
   scratch        space;
   auto const     database = space.database();
   constexpr auto racers   = std::size_t{6};
@@ -193,7 +193,7 @@ auto invoke(std::filesystem::path const& database, std::vector<std::string> word
 
 } // namespace
 
-TEST_CASE("daemon mode auto starts a daemon on demand, goes through it, and serve stop stops it (ADR-0026)",
+TEST_CASE("daemon mode auto starts a daemon on demand, goes through it, and serve stop stops it",
           "[cli][on-demand][daemon-mode]") {
   scratch    space;
   auto const database = space.database();

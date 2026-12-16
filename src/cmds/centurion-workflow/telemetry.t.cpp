@@ -1,4 +1,4 @@
-// centurion-workflow installs the engine's OTLP exporter from its environment (ADR-0104): a refused endpoint is
+// centurion-workflow installs the engine's OTLP exporter from its environment: a refused endpoint is
 // reported once on stderr, and the command still runs.
 #include <catch2/catch_test_macros.hpp>
 

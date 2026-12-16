@@ -1,5 +1,5 @@
 /// @file
-/// @brief The engine's command families, for any binary built on etcli (ADR-0025, ADR-0037, ADR-0038).
+/// @brief The engine's command families, for any binary built on etcli.
 ///
 /// `centurion-workflow` is one binary built from these families; a consumer builds its own over its own runtime
 /// options, so the commands serve its activities. Each family is a compile-time subtree (`db_family()`, `bundle_family()`,
@@ -8,7 +8,7 @@
 /// function that returns the family's handlers bound to a `session` (`db_entries(session&)`, ...). `handlers_of<tree>`
 /// builds the handler table from the entries; `etcli::run` runs it with `session::run_options()`. A family function also
 /// takes subcommands of the consumer's own, which it places in the family's group after the engine's
-/// (`run_family(declare::cmd(...))`); their handler entries are the consumer's, composed in the same table (ADR-0038). The
+/// (`run_family(declare::cmd(...))`); their handler entries are the consumer's, composed in the same table. The
 /// commands, their options, exit codes and `--json` output are documented once, in docs/cli.md.
 export module centurion.engine.commands;
 

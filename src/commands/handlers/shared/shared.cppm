@@ -99,20 +99,20 @@ export auto parse_selector(std::string_view selector)
 export auto drive(runtime::runtime& host, context& invocation, std::string_view run_id, std::chrono::milliseconds timeout)
     -> exit_code;
 
-/// Returns whether a daemon serves the invocation's database (ADR-0014): its lock is held.
+/// Returns whether a daemon serves the invocation's database: its lock is held.
 /// @param invocation The context.
 /// @return The daemon's pid (0 when its lock file names none), or none when no daemon serves the file.
 export [[nodiscard]] auto daemon_pid(context const& invocation) -> std::optional<int>;
 
-/// Returns whether a request goes through a daemon (ADR-0026, "Three ways to run"): under `--daemon auto` always, under
+/// Returns whether a request goes through a daemon: under `--daemon auto` always, under
 /// `join` when a daemon serves the database, under `never` or with a start's `--local` never.
 /// @param invocation The context.
 /// @param local Whether a start's `--local` was given.
 /// @return Whether to send the request to a daemon.
 export [[nodiscard]] auto through_daemon(context const& invocation, bool local = false) -> bool;
 
-/// Starts a run through a daemon (client mode, ADR-0014; on demand, ADR-0026), as the principal `--principal` names
-/// (ADR-0027). Under `join` it is the daemon that serves the database; under `auto` that one, or one it starts. Without
+/// Starts a run through a daemon (client mode, started on demand), as the principal `--principal` names.
+/// Under `join` it is the daemon that serves the database; under `auto` that one, or one it starts. Without
 /// @p wait it prints the run as started. With it, it follows the run over the socket until it settles, then prints it
 /// and exits as `drive` does; a run waiting on an activity the daemon doesn't serve exits `run_waiting` at once, naming
 /// the type, as `drive` does in-process. A daemon that retires before it answers is asked again: under `auto` the next
@@ -149,7 +149,7 @@ export auto refuse_lineage(context& invocation, std::optional<std::string> const
 /// @return The refusal's exit code, or none when the start may go ahead.
 export auto refuse_local(context& invocation, bool local) -> std::optional<exit_code>;
 
-/// Returns the daemon command a daemon started on demand runs (ADR-0026): the binary's `daemon_command_`, its program
+/// Returns the daemon command a daemon started on demand runs: the binary's `daemon_command_`, its program
 /// resolved next to the running executable when it is a bare name found there, or the running executable with `serve`.
 /// @param invocation The context.
 /// @return The program and its words, or empty when the running executable can't be found.

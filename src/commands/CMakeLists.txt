@@ -1,5 +1,5 @@
-# The engine's command families (ADR-0025): the handlers behind `centurion-workflow`, shared with every binary built
-# on etcli (ADR-0037). Each handlers/<domain>/ directory owns one family; handlers/shared/ holds what several
+# The engine's command families: the handlers behind `centurion-workflow`, shared with every binary built
+# on etcli. Each handlers/<domain>/ directory owns one family; handlers/shared/ holds what several
 # families use. docs/cli.md documents the commands once.
 centurion_engine_add_module(commands
   LAYER domain
