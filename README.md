@@ -99,9 +99,9 @@ security policy are the organization's, in its public
 
 ## Documentation
 
-The engine's architecture decision records are cited by number (`ADR-0014`).
-They are kept by the maintainers and are not in this repository; each
-document here states what a reader needs from the ones it cites.
+The engine's architecture decision records are kept by the maintainers and
+are not in this repository. Each document here states, in its own words, the
+decisions a reader needs.
 
 | Document | What it covers |
 |---|---|
@@ -115,7 +115,7 @@ document here states what a reader needs from the ones it cites.
 | [Libraries](docs/libs/README.md) | The reusable libraries |
 | [Toolchain](docs/toolchain.md) | Building: toolchain, presets, gates |
 | [Dependencies](docs/dependencies.md) | Third-party packages |
-| [Extraction plan](docs/extraction-plan.md), [store split](docs/store-split-map.md) | History: what moved from Centurion, and the store split |
+| [Extraction plan](docs/extraction-plan.md) | History: what moved from Centurion, and how the store was split |
 | [Contributing](CONTRIBUTING.md) | How to build, test and send a change |
 | [Agent guide](AGENTS.md) | Contributor and agent rules |
 

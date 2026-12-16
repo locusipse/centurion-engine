@@ -19,8 +19,8 @@ one.
 
 ## Build and test
 
-Run the commands under "verify before reporting done" in
-[AGENTS.md](AGENTS.md#workflow) before pushing. They are the gate: CI does
+Run `make test-all` and `make test PRESET=asan`, as
+[AGENTS.md](AGENTS.md#workflow) says, before pushing. They are the gate: CI does
 not run by itself. Use `make fmt` to format; `make help` lists the rest.
 
 ## Pull requests
