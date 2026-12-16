@@ -53,8 +53,8 @@ route engine records into its own logging; without one, records go to stderr
 through Quill's background thread, which starts on the first record the
 default sink receives. Records below the minimum level are never built.
 
-- **Structured records** (ADR-0104, "Structured log records"; the shape is
-  project-standards' `log:record-shape`). A `log::logger` names a
+- **Structured records** (the shape is project-standards'
+  [`log:record-shape`](https://github.com/locusipse/project-standards/blob/main/general/logging.md#logrecord-shape--a-log-record-carries-a-level-a-component-a-fixed-message-and-typed-fields)). A `log::logger` names a
   component, a dotted name such as `engine.workflow`, and writes records of
   a fixed message and typed fields: `logger.warn("activity lease not
   released", {{"run_id", id}, {"error", failure.message()}})`. Field keys
@@ -81,7 +81,6 @@ scheduler's end, the idle check).
 
 ## `centurion.engine.telemetry`
 
-New (ADR-0104, proposed in change P-82).
 Spans, metric points (counters, up-down counters, histograms) and log
 records, a replaceable `exporter` that receives batches of each, and a
 `pipeline` that batches them on one background thread. Engine code calls
@@ -126,8 +125,7 @@ on loopback.
 
 ### The run lifecycle's signals
 
-Emitted once, at the commit point, never from replay (ADR-0104, "Emitted
-once"). Every workflow event goes through the store's `insert_event`; with
+Emitted once, at the commit point, never from replay. Every workflow event goes through the store's `insert_event`; with
 telemetry installed, it makes that event's spans and metric points there
 (`src/store/telemetry.cpp`) and hands them to
 `store::sqlite::after_commit`, which runs them after the outermost
@@ -170,8 +168,7 @@ restart cannot emit a step twice.
 
 ## `centurion.engine.wire`
 
-New, for the daemon (ADR-0014). It
-holds the protocol's framing (`encode_frame`, `frame_reader`), the handshake
+New, for the daemon. It holds the protocol's framing (`encode_frame`, `frame_reader`), the handshake
 (`hello`, `welcome`, `negotiate`) and the message envelope (`request`,
 `response`, `event`, `end`, `cancel`, `error`), encoded and parsed over
 `centurion.engine.json`. It has no sockets and no workflow concepts: the

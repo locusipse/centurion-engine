@@ -4,8 +4,11 @@ The engine's durable state: what each table holds, how the tables relate, and
 the state machines the store enforces on them. The schema itself is
 [`migrations/0001_engine_core.up.sql`](../migrations/0001_engine_core.up.sql);
 how it is versioned, migrated and shared with consumers is in
-[schema](schema.md). The decisions behind the shape are ADR-0002 (requests),
-ADR-0003 (ownership), ADR-0004 (composition) and ADR-0005 (schema ownership).
+[schema](schema.md). Four decisions shape it: the engine keeps its own record
+of request identity for idempotency (`engine_requests`); a run's owners are
+opaque principals in a generic table (`run_owners`), not a consumer's session
+tables; a consumer composes its writes with the engine's in one transaction;
+and the engine owns its schema and versions it apart from a consumer's.
 
 Every diagram on this page was checked against the schema's foreign keys and
 the store's transition rules; when either changes, update the diagram in the
@@ -109,7 +112,7 @@ flowchart LR
 ```mermaid
 erDiagram
   workflow_definitions ||--o{ workflow_runs : "is run as"
-  workflow_definitions ||--o{ workflow_definition_modules : "freezes (ADR-0029)"
+  workflow_definitions ||--o{ workflow_definition_modules : "freezes"
   lua_module_sources ||--o{ workflow_definition_modules : "is named by"
   workflow_definitions ||--o| workflow_bundles : "is frozen into"
   workflow_bundles ||--|| workflow_bundle_lifecycle : "has admission state"
@@ -117,13 +120,13 @@ erDiagram
   workflow_runs ||--|{ workflow_events : "records"
   workflow_events ||--o{ workflow_events : "causes"
   workflow_runs ||--o| run_resource_budgets : "root run is bounded by"
-  workflow_runs ||--o{ workflow_child_groups : "waits on (ADR-0015)"
+  workflow_runs ||--o{ workflow_child_groups : "waits on"
   workflow_child_groups ||--|{ workflow_child_items : "holds, in order"
   workflow_child_items |o--o| workflow_runs : "started as child run"
-  workflow_runs ||--o{ workflow_signals : "inbox (ADR-0022)"
-  workflow_runs ||--o{ run_capability_grants : "holds (ADR-0030)"
-  workflow_runs ||--o| run_effect_settings : "records calls as (ADR-0032)"
-  activity_attempts ||--o{ capability_calls : "made (ADR-0032)"
+  workflow_runs ||--o{ workflow_signals : "inbox"
+  workflow_runs ||--o{ run_capability_grants : "holds"
+  workflow_runs ||--o| run_effect_settings : "records calls as"
+  activity_attempts ||--o{ capability_calls : "made"
   workflow_bundles ||--o{ workflow_bundle_grants : "requests for its runs"
   workflow_runs ||--o{ workflow_signal_waits : "receives"
   workflow_signals |o--o| workflow_signal_waits : "consumed by"
@@ -159,8 +162,8 @@ erDiagram
     integer cancellation_generation
     integer last_event_sequence
     text evaluation_owner "worker evaluating it, while running"
-    integer evaluation_lease_expires_at "ADR-0018"
-    text started_by_run_id FK "detached start (ADR-0015)"
+    integer evaluation_lease_expires_at "evaluation lease"
+    text started_by_run_id FK "detached start"
     text started_by_command_key
   }
   workflow_child_groups {
@@ -244,16 +247,16 @@ erDiagram
 
 | Table | Holds | Key invariants |
 |---|---|---|
-| `workflow_definitions` | Immutable, versioned workflow source and the host surface it was frozen against | `(name, version)` unique; rows are never updated or deleted (schema triggers). Built-ins are reconciled, never rewritten (ADR-0006) |
-| `workflow_definition_modules` | A definition's module map: each module name `require` resolves, and the digest of its source (ADR-0029) | `(definition_id, name)` unique; written with the definition and never changed (schema triggers). Only `lua-5.5-v10` and later definitions have one |
+| `workflow_definitions` | Immutable, versioned workflow source and the host surface it was frozen against | `(name, version)` unique; rows are never updated or deleted (schema triggers). Built-ins are reconciled, never rewritten |
+| `workflow_definition_modules` | A definition's module map: each module name `require` resolves, and the digest of its source | `(definition_id, name)` unique; written with the definition and never changed (schema triggers). Only `lua-5.5-v10` and later definitions have one |
 | `lua_module_sources` | Module sources, stored once per digest however many definitions name them | Keyed by the source's SHA-256; never changed (schema triggers) |
 | `workflow_runs` | The current projection of each run: status, lineage, control intent and fences, counters | Status moves only along the [run state machine](#runs); a child or continuation shares its root's policy and budget |
 | `workflow_events` | The append-only history replay reads | `(run_id, sequence)` unique; each insert must take the next sequence, and events are never updated or deleted (schema triggers); the projection's `last_event_sequence` is the latest one |
 | `run_resource_budgets` | The frozen resource ceilings of a root run and what has been used | One row per root run, written at creation |
-| `run_effect_settings` | What a run records of its capability calls (capture, retention, byte ceiling) and what its unclear once calls do (ADR-0032, ADR-0031) | One row per run, written at creation and fixed; only `bytes_recorded` grows. A descendant holds its lineage's settings; a run without a row has the defaults |
-| `capability_calls` | The effect log: one row per capability call, beside the history and never read by replay (ADR-0032) | `(attempt_id, position)` unique; written `started` and settled once, or written `memoized` naming the row it reuses; payloads may later be dropped, nothing else changes, and no row is deleted (schema triggers) |
-| `run_capability_grants` | The capabilities a run may call, each with the limits the capability enforces (ADR-0030) | `(run_id, capability)` unique; written with the run and never changed (schema triggers). A child or a continuation holds at most its lineage's grants, with the same limits |
-| `workflow_signals` | A run's inbox: signals sent to it, outside its history (ADR-0022) | `(run_id, ordinal)` unique; a send never changes the run's event sequence; at most 1,000 pending per run; a receive consumes the oldest pending of its name, once |
+| `run_effect_settings` | What a run records of its capability calls (capture, retention, byte ceiling) and what its unclear once calls do | One row per run, written at creation and fixed; only `bytes_recorded` grows. A descendant holds its lineage's settings; a run without a row has the defaults |
+| `capability_calls` | The effect log: one row per capability call, beside the history and never read by replay | `(attempt_id, position)` unique; written `started` and settled once, or written `memoized` naming the row it reuses; payloads may later be dropped, nothing else changes, and no row is deleted (schema triggers) |
+| `run_capability_grants` | The capabilities a run may call, each with the limits the capability enforces | `(run_id, capability)` unique; written with the run and never changed (schema triggers). A child or a continuation holds at most its lineage's grants, with the same limits |
+| `workflow_signals` | A run's inbox: signals sent to it, outside its history | `(run_id, ordinal)` unique; a send never changes the run's event sequence; at most 1,000 pending per run; a receive consumes the oldest pending of its name, once |
 | `workflow_signal_waits` | Each `workflow.receive` a run made, and how it settled | `(run_id, command_key)` unique; at most one `open` per run; `received` exactly when it names the signal it consumed |
 | `workflow_bundles` | A host-installed bundle: its frozen definition, input contract and authorized principals | Immutable once installed; reinstalling identical content is idempotent |
 | `workflow_bundle_lifecycle` | Whether new starts may use a bundle version | At most one `published` version per name; `retired` is terminal |
@@ -270,7 +273,7 @@ erDiagram
   activity_attempts ||--o| activity_attempt_resource_reservations : "reserves"
   activity_attempts ||--o{ activity_effect_records : "records evidence of"
   activities ||--o{ activity_effect_records : "owns evidence"
-  activities ||--o| activity_lua_sources : "runs pinned Lua (ADR-0031)"
+  activities ||--o| activity_lua_sources : "runs pinned Lua"
   activity_lua_sources ||--o{ activity_lua_modules : "may require"
   activities ||--o{ activity_park_deadlines : "fails a park at"
   activity_attempts ||--o{ activity_park_deadlines : "parked by"
@@ -351,11 +354,11 @@ erDiagram
 | `activities` | Each effect a workflow requested, its effect class, lease and result | `(run_id, command_key)` unique, so a replayed command finds its activity instead of scheduling another; status moves along the [activity state machine](#activities-1) |
 | `activity_attempts` | Each try at an activity, under one lease generation | Ordinals and lease generations are unique per activity; a late result from an old generation is fenced out |
 | `activity_contracts` | The frozen contract an extension activity was registered with | Immutable; an activity pinned to a contract must agree with its effect class |
-| `activity_effect_records` | Evidence of external effects: the intent before an effect, checkpoints while it runs, and evidence of what happened (Centurion ADR-0045/0046) | One record per `(attempt_id, operation_key)`; repeating identical content is idempotent; changed content is refused |
-| `durable_timers` | Timers that survive restarts: an activity's retry, or a run's `workflow.sleep` (ADR-0021) | A retry timer names its activity, at most one pending per activity; a sleep names its run and command key, unique in the run |
-| `activity_lua_sources`, `activity_lua_modules` | The code a Lua activity's first attempt ran: its surface, source and modules (ADR-0031) | Written once by the first attempt, then read by every retry, so memoization by position compares the same code; sources are stored once per digest in `lua_module_sources`; immutable and never deleted (schema triggers) |
-| `activity_park_deadlines` | When an activity parked for an unclear once call fails if nobody reconciles it (ADR-0031) | Written with the park, from the run's `park_timeout_ms`; the scheduler fails a still-parked activity with `effect_outcome_unknown` once it passes; immutable and never deleted |
-| `activity_attempt_resource_reservations` | The bytes an attempt reserved against its root's budget, and how they settled | Settled exactly once; a completion whose result or evidence exceeds the reservation is refused, and the worker fails the activity with `result_exceeds_reservation`; an attempt whose usage is unknown stays `uncertain` until reconciled; a proven or reconciled outcome above its reservation settles in full and is marked `overran` (ADR-0024) |
+| `activity_effect_records` | Evidence of external effects: the intent before an effect, checkpoints while it runs, and evidence of what happened | One record per `(attempt_id, operation_key)`; repeating identical content is idempotent; changed content is refused |
+| `durable_timers` | Timers that survive restarts: an activity's retry, or a run's `workflow.sleep` | A retry timer names its activity, at most one pending per activity; a sleep names its run and command key, unique in the run |
+| `activity_lua_sources`, `activity_lua_modules` | The code a Lua activity's first attempt ran: its surface, source and modules | Written once by the first attempt, then read by every retry, so memoization by position compares the same code; sources are stored once per digest in `lua_module_sources`; immutable and never deleted (schema triggers) |
+| `activity_park_deadlines` | When an activity parked for an unclear once call fails if nobody reconciles it | Written with the park, from the run's `park_timeout_ms`; the scheduler fails a still-parked activity with `effect_outcome_unknown` once it passes; immutable and never deleted |
+| `activity_attempt_resource_reservations` | The bytes an attempt reserved against its root's budget, and how they settled | Settled exactly once; a completion whose result or evidence exceeds the reservation is refused, and the worker fails the activity with `result_exceeds_reservation`; an attempt whose usage is unknown stays `uncertain` until reconciled; a proven or reconciled outcome above its reservation settles in full and is marked `overran` |
 
 ## Requests, ownership, control and interactions
 
@@ -416,11 +419,11 @@ erDiagram
 
 | Table | Holds | Key invariants |
 |---|---|---|
-| `engine_requests` | One row per operation admitted with an idempotency key (ADR-0002) | `(scope, request_key)` unique; a retry replays the recorded outcome; another operation or digest under the same key is a conflict; `running` exists only inside the admitting transaction |
-| `run_owners` | Who may control a run and answer its interactions (ADR-0003) | One `lineage_kind` per run; unique per `(run, principal, ref)` and per `(run, principal)` without a ref; immutable |
-| `run_control_outcomes` | The first-delivery result of each pause, resume or cancel, so a replay returns it unchanged (Centurion ADR-0018) | Keyed by the request row it answered |
+| `engine_requests` | One row per operation admitted with an idempotency key | `(scope, request_key)` unique; a retry replays the recorded outcome; another operation or digest under the same key is a conflict; `running` exists only inside the admitting transaction |
+| `run_owners` | Who may control a run and answer its interactions | One `lineage_kind` per run; unique per `(run, principal, ref)` and per `(run, principal)` without a ref; immutable |
+| `run_control_outcomes` | The first-delivery result of each pause, resume or cancel, so a replay returns it unchanged | Keyed by the request row it answered |
 | `bundle_run_admissions` | Which bundle admitted a run, for whom, under which request | The principal must equal the request's scope (schema trigger) |
-| `interactions` | Questions, approvals and choices a workflow asked, and their answers (Centurion ADR-0019) | `(run_id, command_key)` unique; one pending per run; answered once; an answer releases a `waiting_user` run |
+| `interactions` | Questions, approvals and choices a workflow asked, and their answers | `(run_id, command_key)` unique; one pending per run; answered once; an answer releases a `waiting_user` run |
 
 ### Who may act on a run
 
@@ -511,7 +514,7 @@ stateDiagram-v2
 ```
 
 A run is `running` only while one worker evaluates it, and that worker holds
-an evaluation lease on it (ADR-0018): the
+an evaluation lease on it: the
 claim sets `evaluation_owner` and `evaluation_lease_expires_at`, the worker
 renews the lease every third of a lease while a slow evaluation runs, and a
 trigger clears both as the run leaves `running`. Recovery (`recover()`, as a
@@ -521,8 +524,7 @@ whose lease expired, with reason `evaluation_lease_expired`, so a crashed
 process's runs move again within one lease. A pass doesn't take a `running`
 run that has no lease: no worker claimed it, so it is left to recovery.
 
-A run that starts owned children waits on them as one command
-(ADR-0015). Its evaluation
+A run that starts owned children waits on them as one command. Its evaluation
 records a group, `workflow_child_groups`, and the group's items,
 `workflow_child_items`, and the run becomes `waiting_children`. A scheduler
 pass starts children for waiting items, in ordinal order and within the
@@ -544,7 +546,7 @@ and once none is live write the recorded outcome. A resume of a closing run
 returns it to `waiting_children`, and a resume of a run with a pending
 interaction returns it to `waiting_user`.
 
-A run that sleeps (ADR-0021) records a
+A run that sleeps records a
 `workflow_sleep` timer and `timer.scheduled`, and waits in `waiting_timer`
 with no worker and no lease. A scheduler pass fires a due timer whose run
 still waits on it and has no control intent: it records `timer.fired` with the
@@ -552,7 +554,7 @@ fire time, which the sleep returns to the script, and makes the run
 runnable. A paused run's timer waits, a resume returns the run to
 `waiting_timer` while its timer is pending, and a cancel cancels it.
 
-A run receives signals through its inbox (ADR-0022).
+A run receives signals through its inbox.
 A send, authorized by the run's owners and idempotent through
 `engine_requests`, adds a `pending` row to `workflow_signals` and never
 touches the run's history, so it can't conflict with an evaluation in flight.
@@ -584,14 +586,14 @@ stateDiagram-v2
   running --> failed: non-retryable failure
   running --> waiting_retry: retryable failure, safe effect
   running --> reconciliation_required: unresolved failure, unsafe effect
-  running --> reconciliation_required: handler parks it, any effect (ADR-0031)
+  running --> reconciliation_required: handler parks it, any effect
   running --> pending: lease expired or released, safe to repeat
   running --> reconciliation_required: lease expired or released, unsafe to repeat
   waiting_retry --> pending: retry timer fires
-  pending --> failed: timeout_at passed (ADR-0020)
-  waiting_retry --> failed: timeout_at passed (ADR-0020)
+  pending --> failed: timeout_at passed
+  waiting_retry --> failed: timeout_at passed
   reconciliation_required --> completed: reconciled outcome accepted
-  reconciliation_required --> failed: park deadline passed (ADR-0031)
+  reconciliation_required --> failed: park deadline passed
   pending --> cancelled
   running --> cancelled
   waiting_retry --> cancelled
@@ -604,7 +606,7 @@ The schema also allows `waiting_user` and `abandoned` for an activity; the
 store does not enter them today.
 
 A `lua-5.5-v7` call can freeze a retry policy and timeouts in
-`retry_policy_json` (ADR-0020).
+`retry_policy_json`.
 The worker then decides each retry from the policy: the failure must be
 retryable, the call must have attempts left, and the delay follows the
 call's backoff. The call's `timeout_ms` becomes `timeout_at` when the
@@ -619,7 +621,7 @@ An `attempt_timeout_ms` fails only the attempt, as a retryable
 `attempt_timed_out`.
 
 A Lua activity whose once call's outcome is unclear parks, whatever its
-effect class (ADR-0031). If
+effect class. If
 its run sets `park_timeout_ms`, a scheduler pass fails it with
 `effect_outcome_unknown` once the deadline in `activity_park_deadlines`
 passes, unless the run's owner reconciled it first.
@@ -651,8 +653,7 @@ stateDiagram-v2
 A worker completion above its reservation is refused and the reservation stays
 `reserved` until the worker records a failure. A proven or reconciled outcome
 describes an effect that already happened, so it settles even above the
-reservation, charged in full and marked `overran`
-(ADR-0024).
+reservation, charged in full and marked `overran`.
 
 (The `a_`, `t_` and `r_` prefixes only keep the diagram's state names apart;
 the stored values are the plain names.)
@@ -684,8 +685,7 @@ stateDiagram-v2
 ## Consumers
 
 A consumer's own tables live in the same file and may reference engine
-tables; engine tables never reference consumer tables
-(ADR-0005). For
+tables; engine tables never reference consumer tables. For
 example, Centurion's console links a run and records its owner in the same
 transaction:
 
