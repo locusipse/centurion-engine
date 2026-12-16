@@ -93,7 +93,7 @@ auto run_lanes(std::vector<lane> const& lanes, std::size_t process_limit) -> std
     return std::unexpected(source.error());
   }
 
-  // Every run is started before the scheduler, which owns the connection once it runs (ADR-0013).
+  // Every run is started before the scheduler, which owns the connection once it runs.
   auto runs = std::vector<std::string>{};
   for (auto const& each : lanes) {
     for (auto item = std::size_t{0}; item < each.jobs_; ++item) {

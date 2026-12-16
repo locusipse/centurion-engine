@@ -1,4 +1,4 @@
--- Book an item as book.lua does, on lua-5.5-v7 (ADR-0020): a payment that
+-- Book an item as book.lua does, on lua-5.5-v7: a payment that
 -- FAILS is now a value too. workflow.try_activity returns nil and the error,
 -- so the script gives the hold back and then fails the run with its own,
 -- structured reason.

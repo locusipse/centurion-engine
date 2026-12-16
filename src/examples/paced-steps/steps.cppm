@@ -1,5 +1,5 @@
 /// @file
-/// @brief The `paced-steps` example's activity, for `startup.lua` (ADR-0021).
+/// @brief The `paced-steps` example's activity, for `startup.lua`.
 module;
 
 export module centurion.engine.example.paced_steps.steps;

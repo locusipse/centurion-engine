@@ -42,7 +42,7 @@ expect '"end":"terminal"'
 expect '"caption":"IMG_0001: beach, sunset"'
 expect '"by":"swift"'
 
-# Scope `app` over the socket and `--principal app` on the CLI are one owner (ADR-0027).
+# Scope `app` over the socket and `--principal app` on the CLI are one owner.
 run_id="$(sed -n 's/.*"id":"\([^"]*\)".*/\1/p' <<<"${out}")"
 shown="$("${workflow}" --database "${database}" --principal app run show "${run_id}")"
 [[ "${shown}" == *completed* ]] || { echo "run show as app: ${shown}" >&2; exit 1; }

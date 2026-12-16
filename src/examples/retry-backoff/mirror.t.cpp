@@ -1,5 +1,5 @@
 // Runs the retry-backoff example: a flaky fetch is retried with backoff until it answers, a missing source isn't
-// retried, a fetch that never answers runs out of attempts, and a slow mirror is cut off by its timeout (ADR-0020).
+// retried, a fetch that never answers runs out of attempts, and a slow mirror is cut off by its timeout.
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.engine.async;

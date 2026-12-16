@@ -1,4 +1,4 @@
-// A remote activity worker (docs/protocol.md, "Remote workers"; ADR-0014, ADR-0028).
+// A remote activity worker (docs/protocol.md, "Remote workers").
 import Foundation
 
 /// The attempt a worker holds. Every call about the attempt carries it.

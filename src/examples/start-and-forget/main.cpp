@@ -33,7 +33,7 @@ auto main(int argc, char** argv) -> int {
     return fail(installed.error().message());
   }
   // Start the ingest before the scheduler: while the scheduler's thread runs, no other thread may use the
-  // runtime to start runs (ADR-0013). The warm-up is started from an activity through its own connection.
+  // runtime to start runs. The warm-up is started from an activity through its own connection.
   auto ingest = rt::start_bundle_run(*host, {.name_        = "ingest",
                                              .input_json_  = R"({"gallery":"summer"})",
                                              .principal_   = "local",

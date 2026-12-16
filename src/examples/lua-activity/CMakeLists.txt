@@ -1,4 +1,4 @@
-# The lua-activity example (README.md): a Lua activity over two toy capabilities (ADR-0030 §4, ADR-0031).
+# The lua-activity example (README.md): a Lua activity over two toy capabilities.
 centurion_engine_add_example(lua-activity
   INTERFACES toys.cppm
   SOURCES toys.cpp

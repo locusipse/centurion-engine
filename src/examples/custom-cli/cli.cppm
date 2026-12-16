@@ -1,6 +1,6 @@
 /// @file
 /// @brief The `custom-cli` example: a consumer's own command line built from some of the engine's command families and
-/// a command of its own (ADR-0037, ADR-0038).
+/// a command of its own.
 ///
 /// The tree is a constant: the global options with this binary's defaults, the `db`, `bundle` and `run` families, `tally`,
 /// which counts the runs the principal owns, and `run latest`, which the binary adds to the engine's `run` group. `run` builds
@@ -39,7 +39,7 @@ export inline constexpr etcli::capacities capacities{.max_text_          = 80,
 using declare = commands::declare_for<capacities>;
 
 /// The command tree: the global options, three of the engine's families, `tally`, and `run latest`, a command of its own
-/// in the engine's `run` group (ADR-0038).
+/// in the engine's `run` group.
 export inline constexpr auto tree =
     declare::cmd({.name_        = "custom-cli",
                   .summary_     = "A command line built from some of the engine's commands",

@@ -1,6 +1,6 @@
 // Runs the compensation example: a declined card releases the hold, a good card keeps it, and on lua-5.5-v5 a
 // failing activity fails the run before the script can compensate. On lua-5.5-v7 the failure is a value, so the
-// script releases the hold and fails the run with its own reason (ADR-0020).
+// script releases the hold and fails the run with its own reason.
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.engine.async;

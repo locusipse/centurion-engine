@@ -1,5 +1,5 @@
 /// @file
-/// @brief The `fan-out` example: a `scan` run that fans out one owned `gallery` child per gallery (ADR-0015).
+/// @brief The `fan-out` example: a `scan` run that fans out one owned `gallery` child per gallery.
 module;
 
 export module centurion.engine.example.fan_out.scan;
@@ -16,7 +16,7 @@ namespace centurion::engine::example::fan_out {
 export [[nodiscard]] auto install(runtime::runtime& host) -> std::expected<void, runtime::error>;
 
 /// Starts a `scan` of @p galleries as the principal `local`.
-/// @param host The runtime; its scheduler must not be running (ADR-0013).
+/// @param host The runtime; its scheduler must not be running.
 /// @param galleries The gallery names, in start order. A name starting with `broken` fails its child.
 /// @param concurrency At most this many galleries are ingested at once, 1 to 256.
 /// @param on_failure `collect_all` or `fail_fast`.
