@@ -1,10 +1,10 @@
 # custom-cli
 
 A consumer's own command line, built from some of the engine's command
-families and two commands of its own (ADR-0037).
+families and two commands of its own.
 It composes `db`, `bundle` and `run` under its own defaults and adds `tally`,
 which counts the runs the principal owns, and `run latest`, a command of its own
-in the engine's `run` group (ADR-0038).
+in the engine's `run` group.
 It has no `script`, `definition`, `interaction` or `serve` command: they are
 not in its tree, so its help does not list them and its parser rejects them.
 

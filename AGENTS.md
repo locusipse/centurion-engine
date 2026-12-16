@@ -16,8 +16,8 @@ Find the area you're touching and read that source of truth first. This
 repository is public: it routes only to documents in this repository and to
 the public project-standards. The engine's product documents (why it exists,
 for whom, in what order) and its architecture decision records are not in this
-repository; ADRs are cited by number (`ADR-0014`), and what each one decided
-that a reader needs is stated in the document it is cited from.
+repository and are not cited from it: a document states the decision a reader
+needs in its own words.
 
 | If the work is about… | Read first |
 |---|---|
@@ -29,14 +29,14 @@ that a reader needs is stated in the document it is cited from.
 | Third-party packages and how to add one | [docs/dependencies.md](docs/dependencies.md) + [vendor/README.md](vendor/README.md) |
 | Tables, relationships and state machines (with diagrams) | [docs/data-model.md](docs/data-model.md) |
 | The engine schema's migrations, and what consumers may do with it | [docs/schema.md](docs/schema.md), [shared SQL migration rules](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |
-| The `centurion-workflow` commands, exit codes, help and errors, handler layout, the Lua host surfaces, and building another binary (the commands are [etcli-cpp](https://github.com/locusipse/etcli-cpp) trees, ADR-0037; a consumer adds commands to a family's group, ADR-0038) | [docs/cli.md](docs/cli.md), [src/examples/custom-cli/README.md](src/examples/custom-cli/README.md) |
+| The `centurion-workflow` commands, exit codes, help and errors, handler layout, the Lua host surfaces, and building another binary (the commands are [etcli-cpp](https://github.com/locusipse/etcli-cpp) trees; a consumer adds commands to a family's group) | [docs/cli.md](docs/cli.md), [src/examples/custom-cli/README.md](src/examples/custom-cli/README.md) |
 | The daemon protocol: frames, handshake, messages, errors, operations | [docs/protocol.md](docs/protocol.md) |
 | Embedding the engine in a program: a first look, building it as a CMake subproject | [docs/guides/embedding.md](docs/guides/embedding.md) |
 | Example consumers, and how to add one | [src/examples/README.md](src/examples/README.md) |
 | Workflow shapes and hosting topologies the engine supports, and what it does not yet | [docs/use-cases.md](docs/use-cases.md) |
 | Toolchain, presets, sanitizers, editor setup | [docs/toolchain.md](docs/toolchain.md) |
 | Engine semantics: replay, the Lua host surfaces, activities | [docs/cli.md#host-surfaces](docs/cli.md#host-surfaces), [docs/data-model.md](docs/data-model.md), [docs/protocol.md](docs/protocol.md) |
-| History: what moved from Centurion, the phases (complete), and the store split (decisions D1-D6) | [docs/extraction-plan.md](docs/extraction-plan.md), [docs/store-split-map.md](docs/store-split-map.md) |
+| History: what moved from Centurion, the phases (complete), and how the store was split | [docs/extraction-plan.md](docs/extraction-plan.md) |
 | Contributing from outside: prerequisites, pull request rules, reporting a bug | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Community and security policy | The organization's public [.github](https://github.com/locusipse/.github) repository: `CODE_OF_CONDUCT.md` and `SECURITY.md` |
 
@@ -56,12 +56,10 @@ docs.
 ## Rules
 
 - **Engine boundary.** The engine never learns the words model, prompt,
-  token or tool. The test is an application with no AI in it, such as a
-  media library written in Swift: if an application like that could not use
-  a feature, the feature belongs in Centurion, not here (ADR-0033).
+  token or tool. The test: if an application with no AI in it could not use
+  a feature, the feature belongs in Centurion, not in the engine.
 - Named modules and `import std;` for first-party code. Modules are
-  `centurion.engine.<name>`, namespaces `centurion::engine::<name>`
-  (ADR-0001).
+  `centurion.engine.<name>`, namespaces `centurion::engine::<name>`.
 - `snake_case` for types, functions and variables. Private and protected
   members use a leading underscore and go at the top of the class. Template
   parameters are CamelCase.
@@ -87,9 +85,9 @@ docs.
   [docs/data-model.md](docs/data-model.md) in the same change.
 - Moving code from Centurion must not change behaviour: move its tests with
   it and keep them green.
-- **Telemetry is emitted at a commit point, never from replay**
-  (ADR-0104): a span or metric point about a step is made from its event
-  in the store and emitted after the transaction commits
+- **Telemetry is emitted at a commit point, never from replay**: a span or
+  metric point about a step is made from its event in the store and emitted
+  after the transaction commits
   ([libraries](docs/libs/README.md#the-run-lifecycles-signals)). A change
   that adds something worth watching adds its panel to the maintainers'
   telemetry dashboards, which are kept outside this repository.

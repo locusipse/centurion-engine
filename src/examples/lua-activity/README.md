@@ -1,13 +1,11 @@
 # lua-activity
 
-A Lua activity over two toy capabilities, as
-ADR-0030 §4
-asks for, retried call by call as
-ADR-0031
-decides. A photo app labels a photo with the names of its albums: the step
+A Lua activity over two toy capabilities, retried call by call: a retry
+reuses the calls that finished, except those marked `fresh`, and makes the
+others again. A photo app labels a photo with the names of its albums: the step
 is Lua, and it touches the world only through a fake clock and a key-value
-lookup. Nothing here is about AI: a media library could write its import steps
-this way.
+lookup. Nothing here is about AI: any application could write its import
+steps this way.
 
 ```sh
 build/debug/bin/lua-activity               # kv.get fails once; the retry reuses what finished

@@ -1,11 +1,9 @@
 # retry-backoff
 
 Shape S15 (retries with backoff) in [use cases](../../../docs/use-cases.md),
-with the call options of
-ADR-0020:
+with the call options of `workflow.activity` on `lua-5.5-v7`:
 a sync job fetches a source from a flaky service, retrying it with
-exponential backoff, then mirrors it within a deadline. This is the policy
-a media library uses for transient failures.
+exponential backoff, then mirrors it within a deadline.
 
 ```sh
 build/debug/bin/retry-backoff photos 2        # fetch attempts: 3   result: {"attempts":3,"bytes":600,"mirrored":true}

@@ -4,13 +4,11 @@
 [README](../README.md), [CLI](cli.md), [protocol](protocol.md) and
 [data model](data-model.md), and how it is built is in the
 [source layout](../README.md#source-layout). This page is kept as the record
-of what moved from Centurion and why; its anchors are cited from accepted
-ADRs.
+of what moved from Centurion and why.
 
-Status: P0 to P6 done. P5 (Centurion consumes the engine) was re-scoped by
-Centurion
-ADR-0058
-and done on 2026-12-05 (centurion pull request #28). Survey baseline: Centurion's repository at `b98cb4aa`
+Status: P0 to P6 done. P5 (Centurion consumes the engine) was re-scoped when
+Centurion chose to rebuild on the engine instead of migrating its databases,
+and was done on 2026-12-05. Survey baseline: Centurion's repository at `b98cb4aa`
 (November 2026). Every module size, dependency and migration fact below was
 read from that checkout. Where this plan goes beyond the code, it says so.
 
@@ -22,12 +20,10 @@ read from that checkout. Where this plan goes beyond the code, it says so.
   C++ conventions (now [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp)): named modules and
   `import std`, CPM-vendored release archives committed under `vendor/`,
   colocated `*.t.cpp` tests, target helpers with an architecture check, and
-  the Doxygen policy. Engine-specific rules (ADRs for architectural
+  the Doxygen policy. Engine-specific rules (recorded decisions for architectural
   contracts, migrations, coroutine rules, versioned Lua host surfaces) carry
-  over from Centurion. See ADR-0001
-  and the [source layout](../README.md#source-layout).
-- **Names:** modules `centurion.engine.*`, CLI binary `centurion-workflow`
-  (ADR-0001).
+  over from Centurion. See the [source layout](../README.md#source-layout).
+- **Names:** modules `centurion.engine.*`, CLI binary `centurion-workflow`.
 - **The CLI runs the engine in-process** against one SQLite file. There is no
   daemon, no gRPC and no TUI in the engine.
 - **Consumers extend it:** they link the core and CLI libraries, register
@@ -61,7 +57,7 @@ The core set's dependencies close over themselves: async, notify, crypto,
 identity, store, workflow, lua, activity and extension import nothing outside
 that set except the utility library.
 
-### Engine semantics (from `docs/workflow-engine.md`)
+### Engine semantics (from Centurion's engine documentation)
 
 - **Replay model:** every evaluation is a **fresh Lua state** that loads the
   frozen source, replays committed history and stops at the first of:
@@ -76,15 +72,14 @@ that set except the utility library.
   `workflow.activity(key, type, input_json)`, `workflow.interact`, and
   `workflow.hold`/`workflow.release` (`lua-5.5-v4`). Inputs and results are
   **JSON strings**. Every new capability lands on a new engine version, and
-  each one needs an ADR.
+  each one needs a recorded decision.
 - **Effects** leave only as activities, run by a separate activity
   supervisor with leases, effect classes, evidence records (`intent` before
-  effect, `ambiguous_start` on a crash in the window) and reconciliation
-  (ADR-0045/0046). `lua-5.5-v3`+ resolves an activity's effect class and
-  contract from the extension registry (ADR-0052).
+  effect, `ambiguous_start` on a crash in the window) and reconciliation. `lua-5.5-v3`+ resolves an activity's effect class and
+  contract from the extension registry.
 - **Bundles:** `bundle.json` + one `entry` file, installed by the host,
-  published and retired by lifecycle (ADR-0047/0048/0055).
-- **Run control:** durable pause/resume/cancel with safe quiescence (ADR-0018).
+  published and retired by lifecycle.
+- **Run control:** durable pause/resume/cancel with safe quiescence.
 - **Recovery:** `recover_workflows` at start-up (suspend, then auto-resume).
 
 ### Third-party dependencies
@@ -98,13 +93,11 @@ plus public replacements for what the utility library provides (JSON, logging, a
 parsing; see [dependencies](dependencies.md#planned-packages)). It drops gRPC, protobuf,
 abseil, BoringSSL, curl and FTXUI.
 
-The utility library is a private library of Centurion's (Centurion
-ADR-0028) that the engine no longer uses; in this history its modules are
+The utility library is a private library of Centurion's that the engine no longer uses; in this history its modules are
 written `utility.<name>`. The engine used
 `utility.error`, `utility.json`, `utility.log` and (for the CLI) `utility.argpcli`.
 **Decided:** the engine replaces them with first-party modules over public
-packages (ADR-0001,
-[dependencies](dependencies.md#planned-packages)), which also removes the
+packages ([dependencies](dependencies.md#planned-packages)), which also removes the
 blocker for a public release.
 
 ## 3. The boundary in detail
@@ -113,7 +106,7 @@ blocker for a public release.
 
 `async`, `notify`, `crypto`, `identity`, `workflow`, `lua`, `activity`,
 `extension`, plus the core part of `store`. Module names change from
-`centurion.*` to `centurion.engine.*` (decided, ADR-0001). Where each one
+`centurion.*` to `centurion.engine.*` (decided). Where each one
 lands is in the [module map](#9-where-each-module-landed).
 
 ### 3.2 Splitting `store` (the largest piece of work)
@@ -134,8 +127,28 @@ before cutting: list every function in `store.cpp` with the repositories it
 touches, and treat any cross-boundary transaction as a design question, not
 a mechanical move.
 
-The map is [store-split-map.md](store-split-map.md): 453 functions, 25
-cross-boundary items, and decisions D1 to D6 for the owner.
+The map, made before the cut, covered 453 functions and found 25 items that
+crossed the boundary. They came down to six decisions, all taken on
+2026-11-29:
+
+1. **Request identity.** Engine methods wrote Centurion's RPC idempotency
+   ledger inside their own transactions. The engine now keeps its own
+   record, `engine_requests`, keyed by an opaque scope and caller key.
+2. **Run ownership.** Engine code authorized run control and interactions
+   by joining Centurion's console tables. The engine now keeps a generic
+   `run_owners` table of opaque principals and lineage kinds.
+3. **Composition.** Centurion wrote engine rows with raw SQL inside its own
+   transactions. The engine now gives a consumer a transaction handle, so
+   its writes and the engine's commit together, and the engine's tables are
+   written only through engine operations.
+4. **Schema ownership.** The engine has its own migration series and
+   version table, so it can share a database file with a consumer's series
+   ([schema](schema.md)).
+5. **The SQLite layer.** The engine exports its connection, statement and
+   transaction layer (`centurion.engine.store.sqlite`) instead of Centurion
+   copying the shared helpers.
+6. **Built-in workflows.** The store no longer knows Centurion's built-in
+   workflows; a consumer registers its own.
 
 ### 3.3 Splitting the schema
 
@@ -164,18 +177,16 @@ Plan:
    Centurion database can share one file.
 3. For Centurion's existing databases: one Centurion migration marks the
    engine schema as already at its baseline, so nothing is re-created (Dropped
-   on 2026-12-05: under Centurion ADR-0058 no Centurion database is migrated.)
+   on 2026-12-05: Centurion was rebuilt on the engine, and no Centurion
+   database is migrated.)
    Centurion's later migrations keep their non-core tables and their
    references to core tables.
 4. `run_control_outcomes` and `bundle_run_admissions` reference
    `rpc_requests` because of Centurion's RPC idempotency ledger. **Decided:**
-   the engine owns its idempotency record, `engine_requests`
-   (ADR-0002); run
-   ownership replaces the console joins (ADR-0003);
-   consumers compose through an engine transaction handle
-   (ADR-0004); the engine has
-   its own version table and a documented read-only schema subset
-   (ADR-0005).
+   the engine owns its idempotency record, `engine_requests`; run
+   ownership replaces the console joins;
+   consumers compose through an engine transaction handle; the engine has
+   its own version table and a documented read-only schema subset.
 
 ### 3.4 A minimal runtime composition
 
@@ -185,21 +196,21 @@ store, run migrations, recover, run the workflow supervisor and the activity
 supervisor on one executor, accept an `extension::registry`, and shut down
 in bounded time. Start from `runtime/engine.cppm`'s lifecycle and leave out
 everything that isn't in the core module set. (Since
-ADR-0009, one scheduler replaces
+then, one scheduler replaces
 the two supervisors.)
 
 ## 4. The engine CLI
 
-Binary `centurion-workflow` (decided, ADR-0001; Centurion's CLI is already
+Binary `centurion-workflow` (decided; Centurion's CLI is already
 `centurion`). Its command handlers belong to the binary, one directory per
 domain under `src/commands/handlers/` (the module `centurion.engine.commands`, which the binary composes), as etcli-cpp
-trees (a lib-layer CLI11 wrapper, `centurion_engine::cli`, until change P-177
+trees (a lib-layer CLI11 wrapper, `centurion_engine::cli`, until etcli-cpp
 replaced it; see [the CLI guide](cli.md#layout)).
 
 | Command | Purpose |
 |---|---|
 | `db migrate` / `db status` | apply or report engine migrations |
-| `bundle install <dir>` / `bundle list` / `bundle publish <name@ver>` / `bundle retire <name@ver>` | bundle lifecycle (the host-side capability from ADR-0047/0055) |
+| `bundle install <dir>` / `bundle list` / `bundle publish <name@ver>` / `bundle retire <name@ver>` | bundle lifecycle, as Centurion's host had it |
 | `script check <file.lua>` | load in the sandbox, report syntax errors and the engine version |
 | `script run <file.lua> [--input JSON] [--wait]` | install as a `generated` definition, start, and optionally wait |
 | `run start <name@ver> [--input JSON] [--wait]` | start a bundle run |
@@ -223,23 +234,23 @@ binary or point at a bundle directory, and declare the consumer's own schema
 
 ## 5. Gaps found for the first consumer (impulsor)
 
-The consumer was named herdr-prompter until 2026-12-01; accepted ADRs keep that name.
+The consumer was named herdr-prompter until 2026-12-01.
 
 Each item that changes the Lua host surface, the replay model or the schema
-needs an engine ADR.
+needs a recorded engine decision.
 
 | ID | Gap | Why impulsor needs it | Proposed direction |
 |---|---|---|---|
-| G1 | **No standard library in the sandbox, and JSON only as strings** | Scenarios read activity results (turn kind, timestamps, reply text) and branch on them. Without `string`/`table` and JSON there is no practical way to do that. | A new engine version (`lua-5.5-v5`) that opens a safe subset (`string`, `table`, `utf8`, `math` without `random`) and adds host `json.decode`/`json.encode` with canonical output. Deterministic by construction. Accepted as ADR-0007 and implemented: the runtime always serves `lua-5.5-v5`, by name. |
-| G2 | **One file per bundle**, and no `require` | impulsor ships a Lua helper library (`continue_while_running` and so on) next to scenarios. | Either (a) a consumer build step concatenates the library and the scenario into the bundle's frozen entry, with no engine change, or (b) bundles become multi-file, frozen as a set, with a sandboxed `require` restricted to them (ADR). Start with (a). |
-| G3 | **One new durable command per evaluation**, so one outstanding activity per run | T-071's chat groups run concurrently, but each group is sequential inside. | Built: `workflow.children` and `workflow.child` on `lua-5.5-v6` (ADR-0015). |
-| G4 | **No timers in Lua** (`timer.sleep` is `Planned`) | Windows such as "within 15 s of a turn end" and "5 min after a send". | Built: `workflow.sleep` and `workflow.sleep_until` on `lua-5.5-v8` (ADR-0021). Before v8, deadlines were absolute times computed in Lua from recorded timestamps and passed to activities. |
+| G1 | **No standard library in the sandbox, and JSON only as strings** | Scenarios read activity results (turn kind, timestamps, reply text) and branch on them. Without `string`/`table` and JSON there is no practical way to do that. | A new engine version (`lua-5.5-v5`) that opens a safe subset (`string`, `table`, `utf8`, `math` without `random`) and adds host `json.decode`/`json.encode` with canonical output. Deterministic by construction. Accepted and implemented: the runtime always serves `lua-5.5-v5`, by name. |
+| G2 | **One file per bundle**, and no `require` | impulsor ships a Lua helper library (`continue_while_running` and so on) next to scenarios. | Either (a) a consumer build step concatenates the library and the scenario into the bundle's frozen entry, with no engine change, or (b) bundles become multi-file, frozen as a set, with a sandboxed `require` restricted to them (a recorded decision). Start with (a). |
+| G3 | **One new durable command per evaluation**, so one outstanding activity per run | impulsor's chat scenario runs groups of chats concurrently, but each group is sequential inside. | Built: `workflow.children` and `workflow.child` on `lua-5.5-v6`. |
+| G4 | **No timers in Lua** (`timer.sleep` is `Planned`) | Windows such as "within 15 s of a turn end" and "5 min after a send". | Built: `workflow.sleep` and `workflow.sleep_until` on `lua-5.5-v8`. Before v8, deadlines were absolute times computed in Lua from recorded timestamps and passed to activities. |
 | G5 | **One attempt and no timeout for every activity** | Sends must not be retried. Waits are long (up to an hour). | Fine as it is: one attempt is what a send needs, and the handler enforces its own deadline and heartbeats its lease. Check lease and heartbeat behaviour for hour-long activities. |
 | G6 | **No consumer-owned schema** | impulsor keeps chat bindings, operator notes and fixture locks. | Either the consumer gets its own migration series in the same file (the engine's separate version table makes this possible), or it keeps a sidecar file. Decide with 3.3. |
-| G7 | **A failure reason doesn't reach every client surface** (a known Centurion defect in library-consumption.md) | impulsor's stop outcomes (`blocked`, `needs_session` and so on) must be visible to the CLI and the viewer. | The embedded CLI reads the store directly, so it can show the reason. Make the failure payload structured (`{"outcome":..., "reason":...}`). |
-| G8 | **No regular expressions in the sandbox** | Reply rules such as T-071's B4 (`\bsign(ing)?[\s-]*off\b`) need alternation, word boundaries and Unicode classes; Lua patterns have none of them. | Decided: host functions over **RE2** on the same new engine version as G1. RE2 runs in linear time for any pattern, so a script cannot stall the host outside the instruction budget, and a pinned version gives the same answer on every platform. Patterns are compiled and cached per evaluation. Accepted as ADR-0008 and implemented: `regex.find`, `match`, `gmatch`, `gsub` and `escape` on `lua-5.5-v5`. |
-| G9 | **No consumer path to settle an ambiguous effect from external evidence** | `impulsor.send` records its intent before it types and its outcome after. If the host dies in between, the activity is parked in `reconciliation_required` (`ambiguous_start`). The proof of what happened is outside the engine: a turn in the Codex rollout that opened after the intent. `reconcile_recovered_activities` and `accept_reconciled_outcome` accept only terminal evidence published under the parked attempt's live fence, and evidence published after the fence moved is `documentary` and can't be accepted. So the consumer can find the answer (`impulsor::activities::reconcile_send`) but can't settle the activity. | Open; needs an ADR because it changes the public consumer API and the recovery model. One direction: an optional per-contract reconciler in the extension registry. The recovery pass would call it for parked activities of that contract, and it would return a proven result, a proven absence (which permits a retry only if the contract allows one), or nothing. The engine would record its finding as evidence and accept it once, under the same fencing as today. Until then, a parked send waits for the operator. |
-| G10 | **Every run gets the compiled default budget** (16 attempts, 4 live, 1 MiB of input, results and evidence, a 30-minute deadline), and an exhausted budget stalls the run instead of failing it | T-071 chat B needs 18 activities before any repeat, and runs wait on agents for over an hour. impulsor's scenario tests stop at the attempt ceiling. | Accepted as ADR-0012 and implemented: `runtime::run_budget` on `runtime_options` (profile) and on `bundle_start` / `script_start` (invocation), resolved by `runtime::resolve_budget` and built by `store::admission_snapshots`. A budget that can't admit an attempt fails it with `resource_exhausted` or `run_deadline_exceeded`, naming the ceiling. |
+| G7 | **A failure reason doesn't reach every client surface** (a known Centurion defect) | impulsor's stop outcomes (`blocked`, `needs_session` and so on) must be visible to the CLI and the viewer. | The embedded CLI reads the store directly, so it can show the reason. Make the failure payload structured (`{"outcome":..., "reason":...}`). |
+| G8 | **No regular expressions in the sandbox** | Reply rules in impulsor's chat scenario, such as `\bsign(ing)?[\s-]*off\b`, need alternation, word boundaries and Unicode classes; Lua patterns have none of them. | Decided: host functions over **RE2** on the same new engine version as G1. RE2 runs in linear time for any pattern, so a script cannot stall the host outside the instruction budget, and a pinned version gives the same answer on every platform. Patterns are compiled and cached per evaluation. Accepted and implemented: `regex.find`, `match`, `gmatch`, `gsub` and `escape` on `lua-5.5-v5`. |
+| G9 | **No consumer path to settle an ambiguous effect from external evidence** | `impulsor.send` records its intent before it types and its outcome after. If the host dies in between, the activity is parked in `reconciliation_required` (`ambiguous_start`). The proof of what happened is outside the engine: a turn in the Codex rollout that opened after the intent. `reconcile_recovered_activities` and `accept_reconciled_outcome` accept only terminal evidence published under the parked attempt's live fence, and evidence published after the fence moved is `documentary` and can't be accepted. So the consumer can find the answer (`impulsor::activities::reconcile_send`) but can't settle the activity. | Open; needs a recorded decision because it changes the public consumer API and the recovery model. One direction: an optional per-contract reconciler in the extension registry. The recovery pass would call it for parked activities of that contract, and it would return a proven result, a proven absence (which permits a retry only if the contract allows one), or nothing. The engine would record its finding as evidence and accept it once, under the same fencing as today. Until then, a parked send waits for the operator. |
+| G10 | **Every run gets the compiled default budget** (16 attempts, 4 live, 1 MiB of input, results and evidence, a 30-minute deadline), and an exhausted budget stalls the run instead of failing it | One chat in impulsor's chat scenario needs 18 activities before any repeat, and runs wait on agents for over an hour. impulsor's scenario tests stop at the attempt ceiling. | Accepted and implemented: `runtime::run_budget` on `runtime_options` (profile) and on `bundle_start` / `script_start` (invocation), resolved by `runtime::resolve_budget` and built by `store::admission_snapshots`. A budget that can't admit an attempt fails it with `resource_exhausted` or `run_deadline_exceeded`, naming the ceiling. |
 
 ## 6. Phases
 
@@ -248,13 +259,13 @@ Each phase ends with a green build and green tests on the `debug` and
 
 | Phase | Work | Exit criteria |
 |---|---|---|
-| P0 Bootstrap | `CLAUDE.md`, `docs/` (imported conventions, architecture, ADR index and ADR-0001, dependencies, toolchain), `CMakeLists.txt`, `CMakePresets.json` (LLVM toolchain file, `import std`, Ninja, CMake 4.5), `cmake/` helpers (targets, architecture check, lint), `Makefile` gates, Catch2 vendored under `vendor/` (each later phase vendors what it uses), CI | an empty library and a test target build on macOS and Linux |
+| P0 Bootstrap | `CLAUDE.md`, `docs/` (imported conventions, architecture, the decision records' index and the first decision, dependencies, toolchain), `CMakeLists.txt`, `CMakePresets.json` (LLVM toolchain file, `import std`, Ninja, CMake 4.5), `cmake/` helpers (targets, architecture check, lint), `Makefile` gates, Catch2 vendored under `vendor/` (each later phase vendors what it uses), CI | an empty library and a test target build on macOS and Linux |
 | P1 Move the leaf modules | `async` (without `io_executor` and libuv), `notify`, `crypto` and their tests; `identity` is deferred to P2 (see [where each module landed](#9-where-each-module-landed)) | their tests pass in the engine |
-| P2 Split `store` (per ADR-0002 to ADR-0006) | in three stages: P2a the SQLite layer, migrator and engine schema; P2b workflow and activity; P2c run control, interactions and bundles. The engine repositories and their tests (`workflow_repository_tests`, `activity_repository_tests`, `run_control_repository_tests`, `interaction_repository_tests`, `workflow_bundle_tests`, `activity_contract_tests`, `activity_effect_record_tests`, `store_tests` where they apply); the engine migration series (3.3) | store tests pass against the engine schema |
+| P2 Split `store` (per the decisions in 3.2) | in three stages: P2a the SQLite layer, migrator and engine schema; P2b workflow and activity; P2c run control, interactions and bundles. The engine repositories and their tests (`workflow_repository_tests`, `activity_repository_tests`, `run_control_repository_tests`, `interaction_repository_tests`, `workflow_bundle_tests`, `activity_contract_tests`, `activity_effect_record_tests`, `store_tests` where they apply); the engine migration series (3.3) | store tests pass against the engine schema |
 | P3 Move the engine modules | `workflow`, `lua`, `activity`, `extension` and their tests (`tests/workflow`, `tests/lua`, `tests/activity`, `tests/extension`) | the replay, nondeterminism, recovery and extension tests pass |
-| P4 Runtime and CLI | the minimal composition (3.4), `centurion_engine::cli` (since replaced by etcli-cpp, ADR-0037), the `centurion-workflow` binary, an end-to-end test: install a bundle, run it, replay it, export it | `script run` completes a sample workflow; `run replay` reports no divergence; a forced edit reports `nondeterministic` |
-| P5 Centurion consumes the engine | Per Centurion ADR-0058 (accepted 2026-12-05), which replaces the earlier plan for this phase. The old daemon's code, console, gRPC and embedded engine retire (tagged `legacy/daemon-final`), and Centurion is rebuilt on the engine as a submodule with the engine's toolchain and libraries. `centuriond` comes back later on the engine's daemon (ADR-0014) and an on-demand lifecycle, not as part of P5. No schema baseline, backfill or store split: no Centurion database is migrated. | `make test-all` and `make test PRESET=asan` pass in Centurion against a pinned engine commit; its `centurion` binary runs a bundle and a script; a Centurion-registered activity runs from a Lua workflow |
-| P6 Gaps for impulsor | engine ADRs and implementations for G1 and G8 (and G2/G6 as decided) | impulsor's T-071 scenario runs against fake activities |
+| P4 Runtime and CLI | the minimal composition (3.4), `centurion_engine::cli` (since replaced by etcli-cpp), the `centurion-workflow` binary, an end-to-end test: install a bundle, run it, replay it, export it | `script run` completes a sample workflow; `run replay` reports no divergence; a forced edit reports `nondeterministic` |
+| P5 Centurion consumes the engine | Per Centurion's decision of 2026-12-05 to rebuild on the engine, which replaces the earlier plan for this phase. The old daemon's code, console, gRPC and embedded engine retire (tagged `legacy/daemon-final`), and Centurion is rebuilt on the engine as a submodule with the engine's toolchain and libraries. `centuriond` comes back later on the engine's daemon and an on-demand lifecycle, not as part of P5. No schema baseline, backfill or store split: no Centurion database is migrated. | `make test-all` and `make test PRESET=asan` pass in Centurion against a pinned engine commit; its `centurion` binary runs a bundle and a script; a Centurion-registered activity runs from a Lua workflow |
+| P6 Gaps for impulsor | engine decisions and implementations for G1 and G8 (and G2/G6 as decided) | impulsor's chat scenario runs against fake activities |
 | P7 Public release | resolve the utility-library blocker (done: the engine does not use it), add the licence and DCO, documentation | the repository can be made public. When is the maintainers' decision |
 
 P5 can run in parallel with P6. Nothing in impulsor waits on P5.
@@ -264,8 +275,8 @@ P5 can run in parallel with P6. Nothing in impulsor waits on P5.
 - **The store split is bigger than it looks:** 21k lines in one
   implementation unit, with transactions that may cross repositories. Do
   P2's mapping before moving anything.
-- **Schema identity across two projects.** No longer applies: under
-  Centurion ADR-0058 no Centurion database is migrated.
+- **Schema identity across two projects.** No longer applies:
+  Centurion was rebuilt on the engine and migrates no database.
 - **Replacing the utility library** adds package choices to P1 to P4 and
   means every move rewrites its `utility` imports.
 - **C++26:** Centurion has to move from C++23 to C++26 before P5, because
@@ -278,21 +289,19 @@ P5 can run in parallel with P6. Nothing in impulsor waits on P5.
 
 ## 8. Open decisions (for the owner)
 
-Decided on 2026-11-29 and recorded in
-ADR-0001: replace
+Decided on 2026-11-29: replace
 the utility library with public libraries; module names `centurion.engine.*`; CLI binary
 `centurion-workflow`; the shared C++ conventions with C++26.
 
 Open when the plan was written, answered since:
 
 4. Consumer schema (G6): a migration series in the same file, or a sidecar
-   file? Answered by ADR-0005:
-   the engine keeps its own version table and a documented schema subset,
+   file? Answered: the engine keeps its own version table and a read-only
+   schema subset for consumers (still to be defined),
    and a consumer may keep its own migrations in the same file
    ([schema](schema.md)).
 5. Multi-file bundles (G2): concatenate at build time (no engine change), or
-   frozen multi-file bundles with a sandboxed `require`? Answered by
-   ADR-0029: bundles carry
+   frozen multi-file bundles with a sandboxed `require`? Answered: bundles carry
    Lua modules, frozen with the definition, loaded with `require` on
    `lua-5.5-v10`.
 
@@ -311,7 +320,7 @@ the state of the repository at that date.
 | `version` | lib | (new) | P0 | built |
 | `async` | lib | `centurion.async`, without `io_executor` | P1 | built |
 | `notify` | lib | `centurion.notify` | P1 | built |
-| `wire` | lib | (new, ADR-0014) the daemon protocol's framing, handshake and envelope ([protocol](protocol.md)) | after P4 | built |
+| `wire` | lib | (new) the daemon protocol's framing, handshake and envelope ([protocol](protocol.md)) | after P4 | built |
 | `crypto` | lib | `centurion.crypto` | P1 | built |
 | `error` | lib | `utility.error` | before P2 | built |
 | `json` | lib | `utility.json` (over Glaze) | before P2 | built |
@@ -321,14 +330,14 @@ the state of the repository at that date.
 | `workflow` | domain | `centurion.workflow` | P3 | built |
 | `activity` | domain | `centurion.activity` | P3 | built |
 | `extension` | domain | `centurion.extension` | P3 | built |
-| `capability` | domain | (new, ADR-0030) the capability interface a host implements, the registry of what a runtime serves, the grant check every call passes, and an attempt's calls recorded in the effect log (ADR-0032) under ADR-0031's retry rules. The engine ships no capability | after P4 | built |
-| `lua` | domain | `centurion.lua`; also runs Lua activities on `lua-5.5-activity-v1` (ADR-0031) | P3 | built |
-| `scheduler` | domain | (new, ADR-0009) the pass and when it runs; replaces the workflow and activity supervisors and takes run-control reconciliation from `runtime` | after P4 | built |
+| `capability` | domain | (new) the capability interface a host implements, the registry of what a runtime serves, the grant check every call passes, and an attempt's calls recorded in the effect log, which a retry reuses call by call. The engine ships no capability | after P4 | built |
+| `lua` | domain | `centurion.lua`; also runs Lua activities on `lua-5.5-activity-v1` | P3 | built |
+| `scheduler` | domain | (new) the pass and when it runs; replaces the workflow and activity supervisors and takes run-control reconciliation from `runtime` | after P4 | built |
 | `runtime` | domain | minimal composition (plan 3.4): recovery, bundle loading and starts, and starting the scheduler | P4 | built |
-| `client` | domain | (new, ADR-0014) the daemon's C++ client: connect, handshake, call an operation, follow a run, and serve activities as a remote worker ([protocol](protocol.md)) | after P4 | built |
-| `transport` | domain | (new, ADR-0014) the daemon lock and the Unix-socket server: handshake, principals, reads, following, mutations posted to the scheduler's thread, and remote workers through proxy extensions ([protocol](protocol.md), ADR-0028) | after P4 | phase 3 worker operations built |
-| `cli` | lib | `utility.argpcli` (over CLI11): command trees, global options, help and usage | P4 | removed: the commands are etcli-cpp trees (ADR-0037) |
-| `commands` | domain | (new, ADR-0025) the command families, one per domain, for any binary ([CLI](cli.md#layout)) | after P4 | built |
+| `client` | domain | (new) the daemon's C++ client: connect, handshake, call an operation, follow a run, and serve activities as a remote worker ([protocol](protocol.md)) | after P4 | built |
+| `transport` | domain | (new) the daemon lock and the Unix-socket server: handshake, principals, reads, following, mutations posted to the scheduler's thread, and remote workers through proxy extensions ([protocol](protocol.md)) | after P4 | phase 3 worker operations built |
+| `cli` | lib | `utility.argpcli` (over CLI11): command trees, global options, help and usage | P4 | removed: the commands are etcli-cpp trees |
+| `commands` | domain | (new) the command families, one per domain, for any binary ([CLI](cli.md#layout)) | after P4 | built |
 | `centurion-workflow` | cmd | (new) the engine's binary: every command family with its own defaults ([CLI](cli.md)) | P4 | built |
 
 Not moving:

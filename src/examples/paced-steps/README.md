@@ -1,9 +1,8 @@
 # paced-steps
 
 Shape S10 (durable timers) in [use cases](../../../docs/use-cases.md), with
-the sleeps of ADR-0021: a
-startup job runs its steps one gap apart, as a media library spaces its startup
-maintenance, then publishes at a fixed time after it began.
+`workflow.sleep` and `workflow.sleep_until` on `lua-5.5-v8`: a
+startup job runs its steps one gap apart, then publishes at a fixed time after it began.
 
 ```sh
 build/debug/bin/paced-steps              # steps about 1 s apart; publishes 3 s after the start

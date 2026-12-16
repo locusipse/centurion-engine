@@ -1,8 +1,7 @@
 # capacity-lanes
 
 Many runs sharing activity types that may run only so many attempts at
-once, like a media library's lanes (gallery enumeration 2, thumbnails 2,
-analysis 1). This is shape S14 in
+once, such as lanes for enumeration (2), rendering (2) and analysis (1). This is shape S14 in
 [docs/use-cases.md](../../../docs/use-cases.md).
 
 ```sh
@@ -24,7 +23,7 @@ There are three, and every run shares them:
 |---|---|---|
 | Per activity type | `activity_descriptor::max_concurrent_attempts_` | a queue per type: a claim waits for a free slot of its type |
 | Per process | `runtime_options::scheduling_.limits_.activities_` (default 4) | a queue: the scheduler claims only when a slot is free |
-| Per run | `run_budget::activity_concurrency_` | matters once a run can wait on several activities (ADR-0015) |
+| Per run | `run_budget::activity_concurrency_` | matters once a run can wait on several activities |
 
 The tests in [lanes.t.cpp](lanes.t.cpp) show each:
 
@@ -37,7 +36,7 @@ The tests in [lanes.t.cpp](lanes.t.cpp) show each:
 ## A lane is a queue
 
 A claim skips a type while this process already runs as many attempts of it
-as its limit allows (ADR-0017).
+as its limit allows.
 The skipped activities stay pending, oldest first, and are claimed as slots
 free up; other types are claimed meanwhile. Two tests pin it:
 
@@ -46,7 +45,8 @@ free up; other types are claimed meanwhile. Two tests pin it:
 - twenty 100 ms jobs in a lane of one all complete, each on its first
   attempt.
 
-Before ADR-0017 the limit was checked only after the claim. An attempt over
+Before a claim took only what a lane could hold, the limit was checked only
+after the claim. An attempt over
 it was refused and retried a second later, and every refusal used one of
 the run's admitted attempts (16 by default), so long queues failed jobs.
 The encode lane above took 5.5 s, not 2.5 s.
