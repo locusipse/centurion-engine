@@ -120,7 +120,7 @@ struct server_encoder {
     out_.key("max_frame_bytes").value(value.limits_.max_frame_bytes_);
     out_.key("max_in_flight").value(value.limits_.max_in_flight_);
     out_.end_object();
-    // Added within protocol 1 (ADR-0026); left out when empty, as a daemon before them sent neither.
+    // Added within protocol 1; left out when empty, as a daemon before them sent neither.
     if (!value.server_.empty()) {
       out_.key("server").value(value.server_);
     }

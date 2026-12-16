@@ -1,5 +1,5 @@
 /// @file
-/// @brief The daemon protocol's framing, handshake and message envelope (ADR-0014), with no sockets and no
+/// @brief The daemon protocol's framing, handshake and message envelope, with no sockets and no
 /// workflow concepts.
 ///
 /// A frame is a 4-byte unsigned big-endian length, then that many bytes of one UTF-8 JSON object. The first
@@ -121,9 +121,9 @@ export struct welcome {
   std::string              principal_;                  ///< Who the server says the client is.
   std::vector<std::string> ops_;                        ///< The operations this server serves.
   connection_limits        limits_{};                   ///< The connection's limits.
-  /// The daemon binary's name and version, such as `centurion 0.2.0` (ADR-0026); empty from a daemon that sends none.
+  /// The daemon binary's name and version, such as `centurion 0.2.0`; empty from a daemon that sends none.
   std::string server_{};
-  /// A digest of the activity contracts the daemon serves (ADR-0026), 64 lowercase hexadecimal digits; empty from a
+  /// A digest of the activity contracts the daemon serves, 64 lowercase hexadecimal digits; empty from a
   /// daemon that sends none.
   std::string contracts_{};
 };

@@ -1,4 +1,4 @@
-// The OTLP/HTTP JSON exporter against a fake collector on loopback (ADR-0104): the three paths, valid OTLP JSON,
+// The OTLP/HTTP JSON exporter against a fake collector on loopback: the three paths, valid OTLP JSON,
 // cumulative metrics, failures reported at most once a minute, and nothing sent without an endpoint.
 #include <catch2/catch_test_macros.hpp>
 

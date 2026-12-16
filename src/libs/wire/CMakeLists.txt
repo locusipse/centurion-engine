@@ -1,4 +1,4 @@
-# The daemon protocol's framing, handshake and message envelope (ADR-0014). No sockets and no workflow
+# The daemon protocol's framing, handshake and message envelope. No sockets and no workflow
 # concepts: the server (transport) and the client both use it, and a client in another language checks
 # itself against the golden frames under testdata/.
 centurion_engine_add_module(wire

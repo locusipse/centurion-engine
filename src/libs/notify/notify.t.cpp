@@ -7,7 +7,7 @@ import centurion.engine.notify;
 import std;
 
 // ---------------------------------------------------------------------------
-// Scenario 1497 — publish with no subscribers does not crash or hang.
+// Publish with no subscribers does not crash or hang.
 // ---------------------------------------------------------------------------
 TEST_CASE("publish with no subscribers does not crash or hang", "[notify][publish]") {
   centurion::engine::notify::run_notifier notifier;
@@ -27,7 +27,7 @@ TEST_CASE("publish with no subscribers does not crash or hang", "[notify][publis
 }
 
 // ---------------------------------------------------------------------------
-// Scenario 1498 — coalescing: wait() returns the high-water mark, not an
+// Coalescing: wait() returns the high-water mark, not an
 // intermediate sequence.
 // ---------------------------------------------------------------------------
 TEST_CASE("wait returns the coalesced high-water mark not an intermediate value", "[notify][wait][coalescing]") {
@@ -56,7 +56,7 @@ TEST_CASE("wait returns the coalesced high-water mark not an intermediate value"
 }
 
 // ---------------------------------------------------------------------------
-// quiesce behaviour (supports scenario 1500 — hint during shutdown).
+// quiesce behaviour (a hint during shutdown).
 // ---------------------------------------------------------------------------
 TEST_CASE("quiesce wakes blocked waiters and causes new waits to return cancelled", "[notify][quiesce]") {
   centurion::engine::notify::run_notifier notifier;
@@ -82,7 +82,7 @@ TEST_CASE("quiesce wakes blocked waiters and causes new waits to return cancelle
 }
 
 // ---------------------------------------------------------------------------
-// Scenario 1499 — unsubscribe racing with publish is sanitizer-clean and the
+// Unsubscribe racing with publish is sanitizer-clean and the
 // callback never fires after registration destruction has completed.
 // ---------------------------------------------------------------------------
 TEST_CASE("unsubscribe concurrently with publish is sanitizer-clean", "[notify][unsubscribe][race]") {
@@ -128,7 +128,7 @@ TEST_CASE("unsubscribe concurrently with publish is sanitizer-clean", "[notify][
 }
 
 // ---------------------------------------------------------------------------
-// R2 — tracked_runs() stays zero when only a global subscriber is registered;
+// `tracked_runs()` stays zero when only a global subscriber is registered;
 // exactly one run is tracked (and pruned) when subscribe_run() is active.
 // ---------------------------------------------------------------------------
 TEST_CASE("tracked_runs stays zero with only global subscribers", "[notify][hwm][bounded]") {
