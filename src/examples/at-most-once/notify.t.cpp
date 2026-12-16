@@ -41,8 +41,7 @@ TEST_CASE("at-most-once sends once when nothing crashes", "[example][at_most_onc
   CHECK(lines(at.outbox_) == sent_once);
 }
 
-TEST_CASE("at-most-once retries a send that crashed before declaring its intent, and sends it once (ADR-0019)",
-          "[example][at_most_once]") {
+TEST_CASE("at-most-once retries a send that crashed before declaring its intent, and sends it once", "[example][at_most_once]") {
   auto const at = trial{};
   CHECK(at.run("before-intent") == support::crash_status);
   CHECK(lines(at.outbox_).empty());

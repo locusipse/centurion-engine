@@ -29,7 +29,7 @@ auto pass_report::idle() const noexcept -> bool {
 
 namespace {
 
-// ADR-0015's step between admission and dispatch. Every part is driven by durable state, so a crash between parts
+// The children's step between admission and dispatch. Every part is driven by durable state, so a crash between parts
 // is picked up by the next pass: groups still open, children left live by a resolution, runs still closing.
 auto advance_children(parts const& p, pass_report& report) -> std::expected<void, std::string> {
   auto groups = p.workflows_->open_child_groups();
@@ -249,7 +249,7 @@ auto scheduler::pass(limits const& bounds) -> std::expected<pass_report, error> 
     p.after_recovery_(*recovered);
   }
 
-  // Evaluation leases (ADR-0018): this worker's own first, so a slow evaluation here is never handed back below.
+  // Evaluation leases: this worker's own first, so a slow evaluation here is never handed back below.
   if (auto renewed = p.workflow_worker_->renew_evaluation_leases(); !renewed) {
     return std::unexpected(store_error("renew evaluation leases", renewed.error().message()));
   }
@@ -266,27 +266,27 @@ auto scheduler::pass(limits const& bounds) -> std::expected<pass_report, error> 
   }
   report.timers_fired_ = *fired;
 
-  // 3a. Sleeps (ADR-0021): wake runs whose durable timer is due.
+  // 3a. Sleeps: wake runs whose durable timer is due.
   auto slept = p.workflows_->fire_due_sleeps(now, [&p] { return p.identifiers_(); });
   if (!slept) {
     return std::unexpected(store_error("fire sleep timers", slept.error().message()));
   }
   report.sleeps_fired_ = *slept;
 
-  // 3c. Signals (ADR-0022): deliver a waiting signal, or time out a due receive.
+  // 3c. Signals: deliver a waiting signal, or time out a due receive.
   auto received = p.workflows_->settle_signal_waits(now, [&p] { return p.identifiers_(); });
   if (!received) {
     return std::unexpected(store_error("settle signal waits", received.error().message()));
   }
   report.signal_waits_settled_ = *received;
 
-  // 3b. Timeouts (ADR-0020): fail what waited past its call's deadline.
+  // 3b. Timeouts: fail what waited past its call's deadline.
   auto timed_out = p.activities_->expire_timed_out(now, [&p] { return p.identifiers_(); });
   if (!timed_out) {
     return std::unexpected(store_error("expire timed-out activities", timed_out.error().message()));
   }
   report.activities_timed_out_ = *timed_out;
-  // ADR-0031: a park with a deadline nobody reconciled by then fails.
+  // A park with a deadline nobody reconciled by then fails.
   auto parks = p.activities_->expire_parks(now, [&p] { return p.identifiers_(); });
   if (!parks) {
     return std::unexpected(store_error("expire parks", parks.error().message()));
@@ -300,7 +300,7 @@ auto scheduler::pass(limits const& bounds) -> std::expected<pass_report, error> 
   }
   report.admitted_ = *admitted;
 
-  // 4b. Children (ADR-0015): start them, resolve groups, cancel what no parent waits on, and finish closing runs.
+  // 4b. Children: start them, resolve groups, cancel what no parent waits on, and finish closing runs.
   if (auto advanced = advance_children(p, report); !advanced) {
     return std::unexpected(store_error("advance child workflows", advanced.error()));
   }

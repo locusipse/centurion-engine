@@ -1,4 +1,4 @@
-// Verifies the run lifecycle's telemetry end to end (ADR-0104): a run's `run`, `evaluation` and `activity.attempt` spans
+// Verifies the run lifecycle's telemetry end to end: a run's `run`, `evaluation` and `activity.attempt` spans
 // and its metrics are emitted once, when the event that closes each step commits, keyed by (run, sequence); a run
 // continued in a new process after a restart emits no step twice, and a replay emits nothing.
 #include <catch2/catch_test_macros.hpp>
@@ -190,8 +190,7 @@ workflow.complete(fetched)
 
 } // namespace
 
-TEST_CASE("a run emits its run, evaluation and attempt spans and its metrics once each step commits (ADR-0104)",
-          "[runtime][telemetry]") {
+TEST_CASE("a run emits its run, evaluation and attempt spans and its metrics once each step commits", "[runtime][telemetry]") {
   installed_recorder recorder;
   host_parts         parts;
   auto               host    = parts.open(":memory:");
@@ -268,7 +267,7 @@ return workflow.complete(workflow.activity("fetch", "test.flaky@1", '{"fail":1,"
 }
 
 TEST_CASE("a run continued after a restart emits each step's span once, keyed by (run, sequence), and a replay emits "
-          "nothing (ADR-0104)",
+          "nothing",
           "[runtime][telemetry][restart]") {
   auto const directory =
       std::filesystem::temp_directory_path() /
@@ -333,7 +332,7 @@ TEST_CASE("a run continued after a restart emits each step's span once, keyed by
   std::filesystem::remove_all(directory, ignored);
 }
 
-TEST_CASE("an engine log record about a run names its component and run, and carries the run's span (ADR-0104)",
+TEST_CASE("an engine log record about a run names its component and run, and carries the run's span",
           "[runtime][telemetry][log]") {
   namespace logging = centurion::engine::log;
   struct kept {

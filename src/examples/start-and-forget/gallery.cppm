@@ -21,7 +21,7 @@ export [[nodiscard]] auto activities(std::filesystem::path database) -> std::vec
 
 /// Starts the `warmup` bundle for @p gallery, on behalf of the run @p parent_run_id. It opens its own runtime
 /// over @p database, as another process would: an activity must not use its host's runtime while the
-/// scheduler runs (ADR-0013). The request key is `<parent_run_id>/warmup`, so a repeat returns the same run.
+/// scheduler runs. The request key is `<parent_run_id>/warmup`, so a repeat returns the same run.
 /// @param database The database.
 /// @param parent_run_id The run starting it.
 /// @param gallery The gallery.

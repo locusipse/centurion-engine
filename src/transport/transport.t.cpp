@@ -1,4 +1,4 @@
-// The daemon transport (ADR-0014): the lock, the handshake, the read operations, principal isolation and following.
+// The daemon transport: the lock, the handshake, the read operations, principal isolation and following.
 #include <catch2/catch_test_macros.hpp>
 
 #include <poll.h>
@@ -132,7 +132,7 @@ public:
 };
 
 auto principal(std::string_view scope) -> std::string {
-  return std::string{scope}; // ADR-0027: the daemon's own uid is principals by scope
+  return std::string{scope}; // the daemon's own uid is principals by scope
 }
 
 // A daemon over a file database: the lock, a started runtime and a server.
@@ -338,7 +338,7 @@ TEST_CASE("the handshake answers welcome, or an error and a close", "[transport]
                                                  "interaction.list", "interaction.answer", "activity.pending", "run.effects",
                                                  "daemon.status", "daemon.stop", "daemon.hold", "daemon.release"});
   CHECK(welcome.limits_.max_frame_bytes_ == wire::default_max_frame_bytes);
-  // ADR-0026: the daemon names itself and digests the contracts it serves, here none.
+  // The daemon names itself and digests the contracts it serves, here none.
   CHECK(welcome.server_ == std::format("centurion-engine {}", welcome.engine_));
   CHECK(welcome.contracts_ == crypto::sha256_hex(""));
 
@@ -396,7 +396,7 @@ TEST_CASE("a principal lists and gets only the runs it owns", "[transport][princ
   REQUIRE_FALSE(pending.outcome_.has_value());
   CHECK(pending.outcome_.error().code_ == wire::status::not_found);
 
-  // ADR-0032: a run's effect log, under the same rule.
+  // A run's effect log, under the same rule.
   auto effects = alice.call(5, "run.effects", std::format(R"({{"run_id":"{}"}})", mine));
   REQUIRE(effects.outcome_.has_value());
   CHECK(field(*effects.outcome_, "/calls") == "[]");
@@ -714,7 +714,7 @@ TEST_CASE("interactions are listed for their owner and answered over the socket"
       bob.call(3, "interaction.answer", std::format(R"({{"interaction_id":{},"answer":"approve","request_key":"a1"}})", id));
   REQUIRE_FALSE(stolen.outcome_.has_value());
 
-  // ADR-0097: an answer fenced on a sequence the run has moved past is a conflict naming the current one.
+  // An answer fenced on a sequence the run has moved past is a conflict naming the current one.
   auto const current =
       field(*alice.call(5, "run.get", std::format(R"({{"run_id":"{}"}})", run)).outcome_, "/run/last_event_sequence");
   auto stale =
@@ -895,7 +895,7 @@ TEST_CASE("run.signal is refused for a stranger, an ended run, a moved run, a fu
 }
 
 // ---------------------------------------------------------------------------
-// remote workers (ADR-0014 phase 3, ADR-0028)
+// remote workers
 
 namespace {
 
@@ -1188,7 +1188,7 @@ TEST_CASE("a worker that stops heartbeating loses its attempt; one that heartbea
 }
 
 // ---------------------------------------------------------------------------
-// consumer operations (ADR-0098)
+// consumer operations
 
 namespace {
 
@@ -1218,15 +1218,15 @@ auto text_arg(std::string_view args_json, std::string_view name) -> std::string 
   return document->at_key(name).and_then([](json::value found) { return found.get<std::string>(); }).value_or("");
 }
 
-// What media-vault might serve (the boundary test of ADR-0098): a read of a run it owns, two mutations that act on the
-// engine as the caller, and a stream of ticks.
+// What an application with no AI in it might serve (the engine-boundary test): a read of a run it owns, two
+// mutations that act on the engine as the caller, and a stream of ticks.
 struct consumer_fixture {
   std::atomic<std::thread::id> mutation_thread_{};
   std::atomic_int              mutations_run_{};
 
   auto operations() -> std::vector<transport::consumer_operation> {
     auto ops = std::vector<transport::consumer_operation>{};
-    ops.push_back(read_op("mediavault.status", [](transport::operation_context const& context, std::string_view args) {
+    ops.push_back(read_op("libraryapp.status", [](transport::operation_context const& context, std::string_view args) {
       auto run = context.owned_run(text_arg(args, "run_id"));
       if (!run) {
         return std::expected<std::string, wire::failure>{std::unexpected(run.error())};
@@ -1239,23 +1239,23 @@ struct consumer_fixture {
       return std::expected<std::string, wire::failure>{
           std::format(R"({{"principal":"{}","run":"{}","acts":{}}})", context.principal(), run->id_, !refused)};
     }));
-    ops.push_back(mutation_op("mediavault.approve", [this](transport::operation_context const& context, std::string_view args) {
+    ops.push_back(mutation_op("libraryapp.approve", [this](transport::operation_context const& context, std::string_view args) {
       mutation_thread_ = std::this_thread::get_id();
       ++mutations_run_;
       return context.answer_interaction(text_arg(args, "interaction_id"), R"("approve")",
                                         std::format("approve:{}", context.request_key().value_or("")));
     }));
-    ops.push_back(mutation_op("mediavault.rescan", [this](transport::operation_context const& context, std::string_view args) {
+    ops.push_back(mutation_op("libraryapp.rescan", [this](transport::operation_context const& context, std::string_view args) {
       ++mutations_run_;
       return context.send_signal(text_arg(args, "run_id"), "go", R"({"by":"rescan"})", *context.request_key());
     }));
-    ops.push_back(mutation_op("mediavault.broken", [](transport::operation_context const&, std::string_view args) {
+    ops.push_back(mutation_op("libraryapp.broken", [](transport::operation_context const&, std::string_view args) {
       if (text_arg(args, "how") == "throws") {
         throw std::runtime_error{"the library is gone"};
       }
       return std::expected<std::string, wire::failure>{"not json"};
     }));
-    ops.push_back(stream_op("mediavault.ticks", [](transport::operation_context const&, std::string_view args) {
+    ops.push_back(stream_op("libraryapp.ticks", [](transport::operation_context const&, std::string_view args) {
       auto document = json::document::parse(args);
       auto count    = std::optional<std::uint64_t>{};
       if (document) {
@@ -1310,22 +1310,22 @@ TEST_CASE("a consumer operation's name needs a consumer prefix that is not the e
   refused({read_op(".scan", ok)}, "has no consumer prefix");
   refused({read_op("Media.scan", ok)}, "has no consumer prefix");
   refused({read_op(std::string(33, 'm') + ".scan", ok)}, "has no consumer prefix");
-  refused({read_op("mediavault.", ok)}, "bad name after its prefix");
-  refused({read_op("mediavault.Scan", ok)}, "bad name after its prefix");
+  refused({read_op("libraryapp.", ok)}, "bad name after its prefix");
+  refused({read_op("libraryapp.Scan", ok)}, "bad name after its prefix");
   for (auto const* engine : {"bundle", "run", "interaction", "activity", "worker", "daemon"}) {
     refused({read_op(std::format("{}.mine", engine), ok)}, "uses the engine's prefix");
   }
-  refused({read_op("mediavault.scan", ok), mutation_op("mediavault.scan", ok)}, "is registered twice");
-  refused({read_op("mediavault.scan", {})}, "needs a handler");
+  refused({read_op("libraryapp.scan", ok), mutation_op("libraryapp.scan", ok)}, "is registered twice");
+  refused({read_op("libraryapp.scan", {})}, "needs a handler");
   refused({transport::consumer_operation{
-              .name_    = "mediavault.scan",
+              .name_    = "libraryapp.scan",
               .kind_    = transport::operation_kind::read,
               .handler_ = ok,
               .stream_  = [](auto const&, auto) { return std::expected<transport::stream_poll, wire::failure>{}; }}},
           "needs a handler and no stream handler");
-  refused({stream_op("mediavault.watch", {})}, "is a stream");
+  refused({stream_op("libraryapp.watch", {})}, "is a stream");
   refused({transport::consumer_operation{
-              .name_ = "mediavault.watch", .kind_ = transport::operation_kind::stream, .handler_ = ok, .stream_ = {}}},
+              .name_ = "libraryapp.watch", .kind_ = transport::operation_kind::stream, .handler_ = ok, .stream_ = {}}},
           "is a stream");
   CHECK_FALSE(std::filesystem::exists(served.space_.path_ / "other.sock"));
 }
@@ -1340,21 +1340,21 @@ TEST_CASE("consumer operations are listed after the engine's, and a read-only so
     auto engine = transport::served_operations();
     REQUIRE(ops.size() == engine.size() + 5);
     CHECK(std::ranges::equal(std::span{ops}.first(engine.size()), engine));
-    CHECK(std::vector(ops.end() - 5, ops.end()) == std::vector<std::string>{"mediavault.status", "mediavault.approve",
-                                                                            "mediavault.rescan", "mediavault.broken",
-                                                                            "mediavault.ticks"});
+    CHECK(std::vector(ops.end() - 5, ops.end()) == std::vector<std::string>{"libraryapp.status", "libraryapp.approve",
+                                                                            "libraryapp.rescan", "libraryapp.broken",
+                                                                            "libraryapp.ticks"});
   }
   auto       served = served_daemon{served_with(fixture.operations(), true)};
   auto const run    = served.start(waits_for_signal, principal("owner"));
   auto       caller = client{served.server_->socket()};
   auto       ops    = caller.hello("owner").ops_;
-  CHECK(ops.back() == "mediavault.status");
-  CHECK(std::ranges::count_if(ops, [](std::string const& op) { return op.starts_with("mediavault."); }) == 1);
-  CHECK(caller.call(1, "mediavault.status", std::format(R"({{"run_id":"{}"}})", run)).outcome_.has_value());
-  auto mutation = caller.call(2, "mediavault.rescan", std::format(R"({{"run_id":"{}","request_key":"r1"}})", run));
+  CHECK(ops.back() == "libraryapp.status");
+  CHECK(std::ranges::count_if(ops, [](std::string const& op) { return op.starts_with("libraryapp."); }) == 1);
+  CHECK(caller.call(1, "libraryapp.status", std::format(R"({{"run_id":"{}"}})", run)).outcome_.has_value());
+  auto mutation = caller.call(2, "libraryapp.rescan", std::format(R"({{"run_id":"{}","request_key":"r1"}})", run));
   REQUIRE_FALSE(mutation.outcome_.has_value());
   CHECK(mutation.outcome_.error().code_ == wire::status::unsupported);
-  auto stream = caller.call(3, "mediavault.ticks", R"({"count":1})");
+  auto stream = caller.call(3, "libraryapp.ticks", R"({"count":1})");
   REQUIRE_FALSE(stream.outcome_.has_value());
   CHECK(stream.outcome_.error().code_ == wire::status::unsupported);
   CHECK(fixture.mutations_run_ == 0);
@@ -1367,13 +1367,13 @@ TEST_CASE("a consumer read sees the caller's principal and only the runs it owns
   auto const run     = served.start(waits_for_signal, principal("owner"));
   auto       owner   = client{served.server_->socket()};
   owner.hello("owner");
-  auto read = owner.call(1, "mediavault.status", std::format(R"({{"run_id":"{}"}})", run));
+  auto read = owner.call(1, "libraryapp.status", std::format(R"({{"run_id":"{}"}})", run));
   REQUIRE(read.outcome_.has_value());
   CHECK(*read.outcome_ == std::format(R"({{"principal":"owner","run":"{}","acts":false}})", run));
 
   auto stranger = client{served.server_->socket()};
   stranger.hello("stranger");
-  auto hidden = stranger.call(1, "mediavault.status", std::format(R"({{"run_id":"{}"}})", run));
+  auto hidden = stranger.call(1, "libraryapp.status", std::format(R"({{"run_id":"{}"}})", run));
   REQUIRE_FALSE(hidden.outcome_.has_value());
   CHECK(hidden.outcome_.error().code_ == wire::status::not_found);
 }
@@ -1396,31 +1396,31 @@ TEST_CASE("a consumer mutation needs a request key, runs on the scheduler's thre
   for (auto const& args : {std::format(R"({{"interaction_id":{}}})", interaction),
                            std::format(R"({{"interaction_id":{},"request_key":""}})", interaction),
                            std::format(R"({{"interaction_id":{},"request_key":"{}"}})", interaction, std::string(129, 'k'))}) {
-    auto keyless = owner.call(2, "mediavault.approve", args);
+    auto keyless = owner.call(2, "libraryapp.approve", args);
     REQUIRE_FALSE(keyless.outcome_.has_value());
     CHECK(keyless.outcome_.error().code_ == wire::status::invalid);
   }
   CHECK(fixture.mutations_run_ == 0);
 
   // A principal that doesn't own the run is refused by the engine's own check, as if the run didn't exist.
-  auto stolen = stranger.call(3, "mediavault.approve", std::format(R"({{"interaction_id":{},"request_key":"a1"}})", interaction));
+  auto stolen = stranger.call(3, "libraryapp.approve", std::format(R"({{"interaction_id":{},"request_key":"a1"}})", interaction));
   REQUIRE_FALSE(stolen.outcome_.has_value());
   CHECK(stolen.outcome_.error().code_ == wire::status::not_found);
-  auto nudged = stranger.call(4, "mediavault.rescan", std::format(R"({{"run_id":"{}","request_key":"r1"}})", waiting));
+  auto nudged = stranger.call(4, "libraryapp.rescan", std::format(R"({{"run_id":"{}","request_key":"r1"}})", waiting));
   REQUIRE_FALSE(nudged.outcome_.has_value());
   CHECK(nudged.outcome_.error().code_ == wire::status::not_found);
 
   // The owner answers and signals; the same key replays.
-  auto answered = owner.call(5, "mediavault.approve", std::format(R"({{"interaction_id":{},"request_key":"a1"}})", interaction));
+  auto answered = owner.call(5, "libraryapp.approve", std::format(R"({{"interaction_id":{},"request_key":"a1"}})", interaction));
   REQUIRE(answered.outcome_.has_value());
   CHECK(field(*answered.outcome_, "/outcome") == R"("answered")");
   CHECK(field(*answered.outcome_, "/replayed") == "false");
-  auto again = owner.call(6, "mediavault.approve", std::format(R"({{"interaction_id":{},"request_key":"a1"}})", interaction));
+  auto again = owner.call(6, "libraryapp.approve", std::format(R"({{"interaction_id":{},"request_key":"a1"}})", interaction));
   REQUIRE(again.outcome_.has_value());
   CHECK(field(*again.outcome_, "/replayed") == "true");
   served.wait_until(asked, store::run_status::completed);
 
-  auto sent = owner.call(7, "mediavault.rescan", std::format(R"({{"run_id":"{}","request_key":"r1"}})", waiting));
+  auto sent = owner.call(7, "libraryapp.rescan", std::format(R"({{"run_id":"{}","request_key":"r1"}})", waiting));
   REQUIRE(sent.outcome_.has_value());
   CHECK(field(*sent.outcome_, "/outcome") == R"("delivered")");
   served.wait_until(waiting, store::run_status::completed);
@@ -1438,11 +1438,11 @@ TEST_CASE("a consumer handler that throws, or answers what isn't JSON, answers i
   auto served  = served_daemon{served_with(fixture.operations())};
   auto caller  = client{served.server_->socket()};
   caller.hello("owner");
-  auto thrown = caller.call(1, "mediavault.broken", R"({"how":"throws","request_key":"b1"})");
+  auto thrown = caller.call(1, "libraryapp.broken", R"({"how":"throws","request_key":"b1"})");
   REQUIRE_FALSE(thrown.outcome_.has_value());
   CHECK(thrown.outcome_.error().code_ == wire::status::internal);
   CHECK(thrown.outcome_.error().message_ == "the library is gone");
-  auto garbled = caller.call(2, "mediavault.broken", R"({"how":"garbles","request_key":"b2"})");
+  auto garbled = caller.call(2, "libraryapp.broken", R"({"how":"garbles","request_key":"b2"})");
   REQUIRE_FALSE(garbled.outcome_.has_value());
   CHECK(garbled.outcome_.error().code_ == wire::status::internal);
   // The connection is still good.
@@ -1456,11 +1456,11 @@ TEST_CASE("a consumer stream sends its events, ends terminal, cancelled or shutd
   auto caller  = client{served.server_->socket()};
   caller.hello("owner");
 
-  auto refused = caller.call(1, "mediavault.ticks", "{}");
+  auto refused = caller.call(1, "libraryapp.ticks", "{}");
   REQUIRE_FALSE(refused.outcome_.has_value());
   CHECK(refused.outcome_.error().code_ == wire::status::invalid);
 
-  caller.send(wire::request{.id_ = 2, .op_ = "mediavault.ticks", .args_json_ = R"({"count":3})"});
+  caller.send(wire::request{.id_ = 2, .op_ = "libraryapp.ticks", .args_json_ = R"({"count":3})"});
   for (auto tick = 1; tick <= 3; ++tick) {
     auto message = caller.next();
     REQUIRE(message.has_value());
@@ -1475,7 +1475,7 @@ TEST_CASE("a consumer stream sends its events, ends terminal, cancelled or shutd
   CHECK(std::get<wire::stream_end>(*ended).cursor_ == 3);
 
   // A stream that never ends is cancelled by the client, and its id can be reused at once.
-  caller.send(wire::request{.id_ = 2, .op_ = "mediavault.ticks", .args_json_ = R"({"count":0})"});
+  caller.send(wire::request{.id_ = 2, .op_ = "libraryapp.ticks", .args_json_ = R"({"count":0})"});
   CHECK_FALSE(caller.next(200ms).has_value());
   caller.send(wire::cancel{.id_ = 2});
   auto cancelled = caller.next();
@@ -1485,7 +1485,7 @@ TEST_CASE("a consumer stream sends its events, ends terminal, cancelled or shutd
   CHECK(std::get<wire::stream_end>(*cancelled).cursor_ == 0);
 
   // `server::stop()` ends an open stream with shutdown.
-  caller.send(wire::request{.id_ = 2, .op_ = "mediavault.ticks", .args_json_ = R"({"count":0})"});
+  caller.send(wire::request{.id_ = 2, .op_ = "libraryapp.ticks", .args_json_ = R"({"count":0})"});
   CHECK_FALSE(caller.next(200ms).has_value());
   served.server_->stop();
   auto stopped = caller.next();
@@ -1496,7 +1496,7 @@ TEST_CASE("a consumer stream sends its events, ends terminal, cancelled or shutd
 }
 
 // ---------------------------------------------------------------------------
-// withheld direct actions (ADR-0099)
+// withheld direct actions
 
 TEST_CASE("a daemon serves interaction.answer and run.signal directly unless told not to", "[transport][withheld]") {
   CHECK(transport::serve_options{}.direct_actions_);
@@ -1524,7 +1524,7 @@ TEST_CASE("a daemon without direct actions withholds answers and signals from ev
   CHECK_FALSE(std::ranges::contains(ops, "interaction.answer"));
   CHECK_FALSE(std::ranges::contains(ops, "run.signal"));
   CHECK(ops.size() == transport::served_operations().size() - 2 + 5);
-  for (auto const* kept : {"interaction.list", "run.pause", "run.cancel", "run.start_script", "mediavault.approve"}) {
+  for (auto const* kept : {"interaction.list", "run.pause", "run.cancel", "run.start_script", "libraryapp.approve"}) {
     CHECK(std::ranges::contains(ops, kept));
   }
   auto const interaction = field(*owner.call(1, "interaction.list").outcome_, "/interactions/0/id");
@@ -1562,17 +1562,17 @@ TEST_CASE("a daemon without direct actions withholds answers and signals from ev
   // A consumer mutation is the route: it answers and signals as its caller, so a stranger's run is not_found.
   auto stranger = client{served.server_->socket()};
   stranger.hello("stranger");
-  auto stolen = stranger.call(1, "mediavault.approve", std::format(R"({{"interaction_id":{},"request_key":"a1"}})", interaction));
+  auto stolen = stranger.call(1, "libraryapp.approve", std::format(R"({{"interaction_id":{},"request_key":"a1"}})", interaction));
   REQUIRE_FALSE(stolen.outcome_.has_value());
   CHECK(stolen.outcome_.error().code_ == wire::status::not_found);
-  auto nudged = stranger.call(2, "mediavault.rescan", std::format(R"({{"run_id":"{}","request_key":"r1"}})", waiting));
+  auto nudged = stranger.call(2, "libraryapp.rescan", std::format(R"({{"run_id":"{}","request_key":"r1"}})", waiting));
   REQUIRE_FALSE(nudged.outcome_.has_value());
   CHECK(nudged.outcome_.error().code_ == wire::status::not_found);
-  auto approved = owner.call(4, "mediavault.approve", std::format(R"({{"interaction_id":{},"request_key":"a1"}})", interaction));
+  auto approved = owner.call(4, "libraryapp.approve", std::format(R"({{"interaction_id":{},"request_key":"a1"}})", interaction));
   REQUIRE(approved.outcome_.has_value());
   CHECK(field(*approved.outcome_, "/outcome") == R"("answered")");
   served.wait_until(asked, store::run_status::completed);
-  auto rescanned = owner.call(5, "mediavault.rescan", std::format(R"({{"run_id":"{}","request_key":"r1"}})", waiting));
+  auto rescanned = owner.call(5, "libraryapp.rescan", std::format(R"({{"run_id":"{}","request_key":"r1"}})", waiting));
   REQUIRE(rescanned.outcome_.has_value());
   CHECK(field(*rescanned.outcome_, "/outcome") == R"("delivered")");
   served.wait_until(waiting, store::run_status::completed);
@@ -1580,7 +1580,7 @@ TEST_CASE("a daemon without direct actions withholds answers and signals from ev
 
 TEST_CASE("withholding direct actions binds socket callers only: an in-process runtime still answers and signals",
           "[transport][withheld]") {
-  // ADR-0099 is a route rule, not an authority: a process of the daemon's uid that opens the database itself (here,
+  // The withholding is a route rule, not an authority: a process of the daemon's uid that opens the database itself (here,
   // `caller_`, its own runtime over the same file) answers and signals as before. Consumers name this as their gap.
   auto options            = transport::serve_options{};
   options.direct_actions_ = false;
@@ -1627,7 +1627,7 @@ TEST_CASE("withholding direct actions binds socket callers only: an in-process r
 }
 
 // ---------------------------------------------------------------------------
-// idle retirement (ADR-0026)
+// idle retirement
 
 namespace {
 
@@ -1648,7 +1648,7 @@ auto retiring_refusal(wire::response const& response) -> bool {
 
 TEST_CASE("an idle daemon with an idle exit retires after the cooldown: socket removed, streams ended, requests refused",
           "[transport][idle]") {
-  // A run parked on a signal and a follower of it don't keep the daemon up. (A consumer stream does: ADR-0098, decision 7.)
+  // A run parked on a signal and a follower of it don't keep the daemon up. (A consumer stream does.)
   auto       fixture = consumer_fixture{};
   auto       parked  = std::string{};
   auto const begun   = std::chrono::steady_clock::now();
@@ -1683,7 +1683,7 @@ TEST_CASE("an idle daemon with an idle exit retires after the cooldown: socket r
   CHECK(retiring_refusal(caller.call(3, "run.list")));
   CHECK(retiring_refusal(
       caller.call(4, "run.signal", std::format(R"({{"run_id":"{}","name":"go","payload":{{}},"request_key":"k"}})", parked))));
-  CHECK(retiring_refusal(caller.call(5, "mediavault.status", std::format(R"({{"run_id":"{}"}})", parked))));
+  CHECK(retiring_refusal(caller.call(5, "libraryapp.status", std::format(R"({{"run_id":"{}"}})", parked))));
 
   // Nothing was done to the parked run: it is durable, and the next daemon recovers it.
   auto const run = served.caller_->workflows().run(parked);
@@ -1739,7 +1739,7 @@ TEST_CASE("a request in flight keeps the daemon up, and the cooldown runs from w
   auto release  = std::make_shared<std::atomic_bool>(false);
   auto answered = std::make_shared<std::atomic<std::chrono::steady_clock::time_point>>();
   auto ops      = std::vector<transport::consumer_operation>{};
-  ops.push_back(read_op("mediavault.slow", [release, answered](transport::operation_context const&, std::string_view) {
+  ops.push_back(read_op("libraryapp.slow", [release, answered](transport::operation_context const&, std::string_view) {
     while (!release->load()) {
       std::this_thread::sleep_for(10ms);
     }
@@ -1749,7 +1749,7 @@ TEST_CASE("a request in flight keeps the daemon up, and the cooldown runs from w
   auto served = served_daemon{idle_after(1s, std::move(ops))};
   auto caller = client{served.server_->socket()};
   caller.hello("owner");
-  caller.send(wire::request{.id_ = 1, .op_ = "mediavault.slow", .args_json_ = "{}"});
+  caller.send(wire::request{.id_ = 1, .op_ = "libraryapp.slow", .args_json_ = "{}"});
   // Held past the cooldown, it keeps the daemon up.
   CHECK_FALSE(served.server_->wait_retiring(2500ms));
   release->store(true);
@@ -1767,8 +1767,8 @@ TEST_CASE("an open consumer stream keeps the daemon up, and the cooldown runs fr
   auto served  = served_daemon{idle_after(1s, fixture.operations())};
   auto caller  = client{served.server_->socket()};
   caller.hello("owner");
-  caller.send(wire::request{.id_ = 1, .op_ = "mediavault.ticks", .args_json_ = R"({"count":0})"});
-  // Open past the cooldown, it keeps the daemon up (ADR-0098, decision 7).
+  caller.send(wire::request{.id_ = 1, .op_ = "libraryapp.ticks", .args_json_ = R"({"count":0})"});
+  // Open past the cooldown, it keeps the daemon up.
   CHECK_FALSE(served.server_->wait_retiring(2500ms));
   CHECK(std::filesystem::exists(served.server_->socket()));
   auto status = caller.call(2, "daemon.status");
@@ -1790,7 +1790,7 @@ TEST_CASE("an open consumer stream keeps the daemon up until the server ends it,
   auto finish = std::make_shared<std::atomic_bool>(false);
   auto ended  = std::make_shared<std::atomic<std::chrono::steady_clock::time_point>>();
   auto ops    = std::vector<transport::consumer_operation>{};
-  ops.push_back(stream_op("mediavault.watch", [finish, ended](transport::operation_context const&, std::string_view) {
+  ops.push_back(stream_op("libraryapp.watch", [finish, ended](transport::operation_context const&, std::string_view) {
     return std::expected<transport::stream_poll, wire::failure>{
         [finish, ended](transport::operation_context const&) -> std::expected<transport::stream_step, wire::failure> {
           if (!finish->load()) {
@@ -1803,7 +1803,7 @@ TEST_CASE("an open consumer stream keeps the daemon up until the server ends it,
   auto served = served_daemon{idle_after(1s, std::move(ops))};
   auto caller = client{served.server_->socket()};
   caller.hello("owner");
-  caller.send(wire::request{.id_ = 1, .op_ = "mediavault.watch", .args_json_ = "{}"});
+  caller.send(wire::request{.id_ = 1, .op_ = "libraryapp.watch", .args_json_ = "{}"});
   CHECK_FALSE(served.server_->wait_retiring(2500ms));
   CHECK(std::filesystem::exists(served.server_->socket()));
 
@@ -1824,7 +1824,7 @@ TEST_CASE("retiring ends an open consumer stream shutdown with its cursor", "[tr
   auto served  = served_daemon{idle_after(1s, fixture.operations())};
   auto caller  = client{served.server_->socket()};
   caller.hello("owner");
-  caller.send(wire::request{.id_ = 1, .op_ = "mediavault.ticks", .args_json_ = R"({"count":0})"});
+  caller.send(wire::request{.id_ = 1, .op_ = "libraryapp.ticks", .args_json_ = R"({"count":0})"});
   CHECK_FALSE(caller.next(200ms).has_value());
   served.server_->retire();
   REQUIRE(served.server_->wait_retiring(5s));
@@ -1858,7 +1858,7 @@ TEST_CASE("work keeps the daemon up, and the cooldown restarts once it is done",
 }
 
 // ---------------------------------------------------------------------------
-// the daemon's own operations and welcome fields (ADR-0026)
+// the daemon's own operations and welcome fields
 
 namespace {
 
@@ -1903,11 +1903,11 @@ TEST_CASE("welcome names the daemon's server and digests the contracts it serves
 
   // A consumer binary names itself.
   auto options    = transport::serve_options{};
-  options.server_ = "mediavault 3.2.0";
+  options.server_ = "libraryapp 3.2.0";
   auto named      = served_daemon{std::move(options)};
   auto other      = client{named.server_->socket()};
-  CHECK(other.hello("app").server_ == "mediavault 3.2.0");
-  CHECK(field(status_of(other, 1), "/server") == R"("mediavault 3.2.0")");
+  CHECK(other.hello("app").server_ == "libraryapp 3.2.0");
+  CHECK(field(status_of(other, 1), "/server") == R"("libraryapp 3.2.0")");
 }
 
 TEST_CASE("daemon.status reports the mode, cooldown, uptime, holds and why the daemon is not retiring", "[transport][daemon]") {
@@ -2133,7 +2133,7 @@ auto attribute_text(telemetry::attributes const& attributes, std::string_view ke
 
 } // namespace
 
-TEST_CASE("each daemon request ends a daemon.request span and its duration, by operation and error code (ADR-0104)",
+TEST_CASE("each daemon request ends a daemon.request span and its duration, by operation and error code",
           "[transport][telemetry]") {
   auto recorded = std::make_shared<telemetry_record>();
   auto pipeline = std::make_shared<telemetry::pipeline>(std::make_unique<telemetry_recorder>(recorded));

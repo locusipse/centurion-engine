@@ -1,4 +1,4 @@
-// Verifies the capability registry and the grant check (ADR-0030): a call needs the run's grant, reaches the
+// Verifies the capability registry and the grant check: a call needs the run's grant, reaches the
 // capability with that grant's limits, and a substitute answers under the same name.
 #include <catch2/catch_test_macros.hpp>
 
@@ -119,7 +119,7 @@ auto value_of(cap::call_outcome const& outcome) -> std::string {
 
 } // namespace
 
-TEST_CASE("capability names are short dotted lowercase words (ADR-0030)", "[capability]") {
+TEST_CASE("capability names are short dotted lowercase words", "[capability]") {
   CHECK(cap::valid_name("process.exec"));
   CHECK(cap::valid_name("impulsor.host.codex"));
   CHECK_FALSE(cap::valid_name(""));
@@ -128,7 +128,7 @@ TEST_CASE("capability names are short dotted lowercase words (ADR-0030)", "[capa
   CHECK_FALSE(cap::valid_name(std::string(65, 'a')));
 }
 
-TEST_CASE("the registry holds one capability per name (ADR-0030)", "[capability]") {
+TEST_CASE("the registry holds one capability per name", "[capability]") {
   cap::registry capabilities;
   REQUIRE(capabilities.add(std::make_shared<lookup>()).has_value());
   CHECK(capabilities.find("kv.lookup") != nullptr);
@@ -140,7 +140,7 @@ TEST_CASE("the registry holds one capability per name (ADR-0030)", "[capability]
   CHECK_FALSE(capabilities.add(nullptr).has_value());
 }
 
-TEST_CASE("a call needs the run's grant, and gets the grant's limits (ADR-0030 §2)", "[capability][grant]") {
+TEST_CASE("a call needs the run's grant, and gets the grant's limits", "[capability][grant]") {
   cap::registry capabilities;
   auto          implementation = std::make_shared<lookup>();
   REQUIRE(capabilities.add(implementation).has_value());
@@ -165,7 +165,7 @@ TEST_CASE("a call needs the run's grant, and gets the grant's limits (ADR-0030 �
   CHECK(unknown.error().code_ == "capability_unavailable");
 }
 
-TEST_CASE("a substitute answers under the same name and says so (ADR-0030 §3)", "[capability][substitute]") {
+TEST_CASE("a substitute answers under the same name and says so", "[capability][substitute]") {
   cap::registry capabilities;
   REQUIRE(capabilities.add(std::make_shared<lookup>("replay")).has_value());
   CHECK(capabilities.find("kv.lookup")->descriptor().implementation_ == "replay");
@@ -174,7 +174,7 @@ TEST_CASE("a substitute answers under the same name and says so (ADR-0030 §3)",
   CHECK(value_of(answered) == R"({"value":"replay:a","position":2})");
 }
 
-TEST_CASE("a call carries its run's root and its definition to the capability (ADR-0036)", "[capability][provenance]") {
+TEST_CASE("a call carries its run's root and its definition to the capability", "[capability][provenance]") {
   cap::registry capabilities;
   auto          implementation = std::make_shared<witness>();
   REQUIRE(capabilities.add(implementation).has_value());
@@ -212,7 +212,7 @@ TEST_CASE("a call carries its run's root and its definition to the capability (A
                                     .cancellation_  = {},
                                     .deadline_      = std::nullopt});
   CHECK(implementation->seen_->run_id_ == "child");
-  // The activity type that makes the call (ADR-0122).
+  // The activity type that makes the call.
   CHECK(implementation->seen_->activity_type_ == "test.job@2");
   CHECK(implementation->seen_->root_run_id_ == "root");
   CHECK(implementation->seen_->caller_.definition_id_ == "definition");

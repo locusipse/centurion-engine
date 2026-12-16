@@ -1,5 +1,5 @@
 /// @file
-/// @brief The `debounced-rescan` example's activity and signal sender, for `rescan.lua` (ADR-0022).
+/// @brief The `debounced-rescan` example's activity and signal sender, for `rescan.lua`.
 module;
 
 export module centurion.engine.example.debounced_rescan.rescan;

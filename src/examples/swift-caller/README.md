@@ -4,10 +4,9 @@ A Swift app's two roles against the engine daemon, in Swift and nothing else:
 a **caller** that starts a run and follows it to its end, and an **activity
 worker** that serves a contract no engine binary has code for. Neither links
 the engine. Both speak the [protocol](../../../docs/protocol.md) over the
-daemon's socket ([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md),
-[ADR-0028](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0028-remote-workers-through-proxy-handlers.md)).
+daemon's socket.
 This is H5 in [docs/use-cases.md](../../../docs/use-cases.md), the way
-media-vault would use the engine. Its Core ML and AVFoundation work would be
+a Swift application uses the engine: its work in Apple frameworks would be
 activities in a worker like this one.
 
 ```sh
@@ -56,6 +55,5 @@ reads an error code it doesn't know as `internal`. Then it runs the stock
 processes. The run completes with the Swift worker's caption.
 
 The scope `app` over the socket is the same owner as `--principal app` on
-the CLI
-([ADR-0027](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0027-own-uid-callers-are-principals-by-scope.md)),
+the CLI,
 and another principal's `run list` doesn't show the run.

@@ -4,7 +4,7 @@ Long work over many items, done by one activity that records a checkpoint
 after each chunk. If the process dies, the next process recovers the run and
 a new attempt picks up after the last checkpoint instead of starting over.
 This is shape S5 in [docs/use-cases.md](../../../docs/use-cases.md), the one
-media-vault's face scans and thumbnail warm-ups need.
+a long scan over thousands of items needs.
 
 ```sh
 make build

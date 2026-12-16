@@ -431,7 +431,7 @@ TEST_CASE("dispatched cancellation retains and fences uncertain resource settlem
               .schedule(schedule_request(*resumed, "01990000-0000-7000-8000-000000000d25", "01990000-0000-7000-8000-000000000d26",
                                          "budget-two", centurion::engine::store::activity_effect::idempotent, 'e', 41))
               .has_value());
-  // The uncertain reservation still holds capacity: nothing is claimed until it settles (ADR-0012).
+  // The uncertain reservation still holds capacity: nothing is claimed until it settles.
   auto blocked = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000d27", "worker-blocked", 42, 60));
   REQUIRE(blocked.has_value());
   CHECK_FALSE(blocked->has_value());
@@ -472,7 +472,7 @@ TEST_CASE("dispatched cancellation retains and fences uncertain resource settlem
 }
 
 TEST_CASE("reconciled usage above its reservation settles in full and is marked an overrun", "[store][activity][budget]") {
-  // ADR-0024: reconciled usage describes an effect that already happened. Result and evidence bytes over
+  // Reconciled usage describes an effect that already happened. Result and evidence bytes over
   // the reservation are charged in full and marked; input, known before the attempt ran, stays bounded.
   using centurion::engine::store::error_code;
 
@@ -601,7 +601,7 @@ TEST_CASE("root descendants reserve UTF-8 bytes and settle aggregate capacity", 
       .result_bytes_reservation_   = 40U,
       .evidence_bytes_reservation_ = 40U,
       .served_                     = centurion::engine::store::testing::every_effect("fake.activity")});
-  // The first attempt's reservation holds the bytes: nothing is claimed until it settles (ADR-0012).
+  // The first attempt's reservation holds the bytes: nothing is claimed until it settles.
   REQUIRE(aggregate_blocked.has_value());
   CHECK_FALSE(aggregate_blocked->has_value());
 
@@ -700,7 +700,7 @@ TEST_CASE("resource claims reject zero fallback capacity and retain the activity
                                          .now_              = activity_time(20),
                                          .lease_expires_at_ = activity_time(60),
                                          .served_           = centurion::engine::store::testing::every_effect("fake.activity")});
-  // A zero share per attempt claims nothing, so a worker that reserves some may (ADR-0012).
+  // A zero share per attempt claims nothing, so a worker that reserves some may.
   REQUIRE(fallback.has_value());
   CHECK_FALSE(fallback->has_value());
 
@@ -1157,7 +1157,7 @@ TEST_CASE("the next deadline follows leases and live retry timers", "[store][act
               .schedule(schedule_request(run, "019a0000-0000-7000-8000-000000000120", "019a0000-0000-7000-8000-000000000121",
                                          "deadline", centurion::engine::store::activity_effect::idempotent, '9', 10))
               .has_value());
-  // A pending activity is claimable now, which is work, not a deadline; its timeout is one (ADR-0020).
+  // A pending activity is claimable now, which is work, not a deadline; its timeout is one.
   CHECK(activities.next_deadline().value() == std::optional{activity_time(1'010)});
 
   auto claimed = activities.claim_next(claim_request("019a0000-0000-7000-8000-000000000122", "worker-deadline", 20, 60));
@@ -1320,7 +1320,7 @@ TEST_CASE("releasing a lease ends it now only for its current owner", "[store][a
   CHECK(release("worker-one", 1).has_value());
 }
 
-TEST_CASE("a claim waits for a free slot of a type with a limit, per worker (ADR-0017)", "[store][activity][claim][limit]") {
+TEST_CASE("a claim waits for a free slot of a type with a limit, per worker", "[store][activity][claim][limit]") {
   centurion::engine::store::testing::memory_database workspace("lane-limit");
   auto                                               connection = open_activity_database(workspace.database_path());
   migrate_activity_database(connection);
@@ -1366,7 +1366,7 @@ TEST_CASE("a claim waits for a free slot of a type with a limit, per worker (ADR
   CHECK(third->attempt_.ordinal_ == 1U);
 }
 
-TEST_CASE("a pending activity past its timeout fails, and its run becomes runnable (ADR-0020)", "[store][activity][timeout]") {
+TEST_CASE("a pending activity past its timeout fails, and its run becomes runnable", "[store][activity][timeout]") {
   centurion::engine::store::testing::memory_database workspace("timeout");
   auto                                               connection = open_activity_database(workspace.database_path());
   migrate_activity_database(connection);
@@ -1404,7 +1404,7 @@ TEST_CASE("a pending activity past its timeout fails, and its run becomes runnab
   CHECK(activities.next_deadline().value() == std::nullopt);
 }
 
-TEST_CASE("a recorded sleep waits until it is due, then wakes its run with the fire time (ADR-0021)", "[store][timer]") {
+TEST_CASE("a recorded sleep waits until it is due, then wakes its run with the fire time", "[store][timer]") {
   namespace st = centurion::engine::store;
   st::testing::memory_database workspace("sleep");
   auto                         connection = open_activity_database(workspace.database_path());
@@ -1464,7 +1464,7 @@ TEST_CASE("a recorded sleep waits until it is due, then wakes its run with the f
   CHECK(activities.next_deadline().value() == std::nullopt);
 }
 
-TEST_CASE("a run records each sleep's command key once (ADR-0021)", "[store][timer]") {
+TEST_CASE("a run records each sleep's command key once", "[store][timer]") {
   namespace st = centurion::engine::store;
   st::testing::memory_database workspace("sleep-key");
   auto                         connection = open_activity_database(workspace.database_path());
@@ -1526,7 +1526,7 @@ TEST_CASE("a run records each sleep's command key once (ADR-0021)", "[store][tim
 }
 
 TEST_CASE("a completion larger than its reservation is refused and leaves the reservation held", "[store][activity][budget]") {
-  // ADR-0012: completion records bounded usage. A result over its reservation used to commit anyway while
+  // Completion records bounded usage. A result over its reservation used to commit anyway while
   // its settlement matched no row, so the reservation stayed `reserved` for good and the run was never
   // charged for what it consumed.
   using centurion::engine::store::error_code;

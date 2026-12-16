@@ -410,7 +410,7 @@ auto workflow_repository::create_run(const new_workflow_run& request, std::optio
     budget_snapshot     = defaults.second;
   }
 
-  // ADR-0030: a root run holds what it was started with; a child or a continuation holds at most its lineage's
+  // A root run holds what it was started with; a child or a continuation holds at most its lineage's
   // grants, and by default exactly them.
   auto grants = std::vector<capability_grant>{};
   if (lineage_id) {
@@ -438,7 +438,7 @@ auto workflow_repository::create_run(const new_workflow_run& request, std::optio
     return std::unexpected(std::move(sorted.error()));
   }
 
-  // ADR-0032: a root run's effect settings are its own; a descendant's are its lineage's.
+  // A root run's effect settings are its own; a descendant's are its lineage's.
   auto effects = request.effects_.value_or(effect_settings{});
   if (lineage_id) {
     auto inherited = read_effect_settings_row(connection, *lineage_id);
@@ -534,8 +534,8 @@ INSERT INTO workflow_runs (
       // The admission is fenced to the request row just written: its schema
       // trigger re-derives the principal from that row's scope, so an
       // admission can never claim an identity its request was not made
-      // under. The owner row is what run control authorizes against
-      // (ADR-0003): a bundle owner carries no lineage ref.
+      // under. The owner row is what run control authorizes against:
+      // a bundle owner carries no lineage ref.
       statement admission;
       if (auto prepared = admission.prepare(connection, R"sql(
 INSERT INTO bundle_run_admissions (run_id, bundle_id, principal, engine_request_id, admitted_at)
@@ -587,7 +587,7 @@ VALUES (?1, ?2, 'bundle', NULL, ?3)
     return std::unexpected(std::move(committed.error()));
   }
   // Inside a caller's transaction nothing is durable yet, so the hook is not
-  // called; the caller signals after its own commit (ADR-0004).
+  // called; the caller signals after its own commit.
   if (!nested) {
     // Load a snapshot of the hook under the mutex so that clear_event_hook()
     // on another thread cannot race with this read. The invocation happens

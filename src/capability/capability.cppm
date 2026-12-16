@@ -1,5 +1,5 @@
 /// @file
-/// @brief Capabilities (ADR-0030): the only code that touches the world, implemented by the host and reached only
+/// @brief Capabilities: the only code that touches the world, implemented by the host and reached only
 /// from an activity, and the grant a run must hold to call one.
 export module centurion.engine.capability;
 
@@ -10,7 +10,7 @@ import centurion.engine.store;
 
 namespace centurion::engine::capability {
 
-/// What a retried activity does with a finished call that has no per-call option (ADR-0031 §3).
+/// What a retried activity does with a finished call that has no per-call option.
 export enum class call_default : std::uint8_t {
   run_again, ///< A retry calls it again.
   once,      ///< A retry returns the finished call's recorded output.
@@ -25,11 +25,11 @@ export struct capability_descriptor {
   std::string   limits_schema_digest_;             ///< Digest of what a grant may constrain.
   call_default  default_{call_default::run_again}; ///< The retry default for its calls.
   /// Which implementation answers, such as `real` or `replay`. A substitute names itself, so a dry run's record never
-  /// passes for a real one (ADR-0030 §3).
+  /// passes for a real one.
   std::string implementation_{"real"};
 };
 
-/// The frozen definition of the run that makes a call, as stored (ADR-0036). A capability may admit a call by it, such as
+/// The frozen definition of the run that makes a call, as stored. A capability may admit a call by it, such as
 /// by whether the run's code was installed by an operator or proposed in a script.
 export struct caller_definition {
   std::string   definition_id_; ///< The definition-version identifier.
@@ -44,12 +44,12 @@ export struct caller_definition {
 /// Where a call comes from. It carries no store handle: a capability doesn't write to the engine.
 export struct capability_context {
   std::string       run_id_;      ///< The run whose grant allows the call.
-  std::string       root_run_id_; ///< The root of the run's tree (ADR-0036); a root's own id.
-  caller_definition caller_;      ///< The definition the run executes (ADR-0036).
-  caller_definition granted_by_;  ///< The definition that fixed the run's grants (ADR-0036).
+  std::string       root_run_id_; ///< The root of the run's tree; a root's own id.
+  caller_definition caller_;      ///< The definition the run executes.
+  caller_definition granted_by_;  ///< The definition that fixed the run's grants.
   std::string       activity_id_; ///< The activity making it.
   /// The registered type of the activity making it, as its record holds it (`name@version`); empty when nobody filled
-  /// it (ADR-0122).
+  /// it.
   std::string                                          activity_type_;
   std::string                                          attempt_id_;   ///< The attempt making it.
   std::uint64_t                                        position_{};   ///< The call's place within the attempt, from 0.
@@ -60,16 +60,16 @@ export struct capability_context {
 /// A finished call: what the caller receives, and what the record keeps.
 export struct capability_result {
   json::document value_;    ///< What the activity receives.
-  json::document recorded_; ///< What the effect log stores: `value_` with anything secret redacted (ADR-0032 §3).
+  json::document recorded_; ///< What the effect log stores: `value_` with anything secret redacted.
 };
 
-/// A failed call, as a value (ADR-0020's shape).
+/// A failed call, as a value, shaped like an activity's failure.
 export struct capability_failure {
   std::string code_;        ///< Such as `capability_not_granted`, `timeout` or a capability's own code.
   std::string message_;     ///< For people.
   bool        retryable_{}; ///< Whether calling again may succeed.
-  /// Set only with the code `outcome_unclear`: an earlier attempt started this once call and recorded no result
-  /// (ADR-0031 §3, rule 4). The capability wasn't called and no position was taken. The caller runs its check, or ends
+  /// Set only with the code `outcome_unclear`: an earlier attempt started this once call and recorded no result.
+  /// The capability wasn't called and no position was taken. The caller runs its check, or ends
   /// the attempt as this says: park it, or fail it with `effect_outcome_unknown`.
   std::optional<store::unclear_call> unclear_{};
 };
@@ -77,7 +77,7 @@ export struct capability_failure {
 /// The outcome of one call.
 export using call_outcome = std::expected<capability_result, capability_failure>;
 
-/// A native capability the host implements and registers by name. The engine ships none (ADR-0030 §4).
+/// A native capability the host implements and registers by name. The engine ships none.
 export class capability {
 public:
   /// Capabilities are polymorphic.
@@ -121,7 +121,7 @@ public:
   [[nodiscard]] auto names() const -> std::vector<std::string>;
 };
 
-/// Calls capability @p name for a run that holds @p grants (ADR-0030 §2). Without a grant for @p name the call fails
+/// Calls capability @p name for a run that holds @p grants. Without a grant for @p name the call fails
 /// with `capability_not_granted` and the capability is never invoked; with no capability registered under @p name it
 /// fails with `capability_unavailable`. Both are not retryable.
 /// @param capabilities The runtime's registry; outlives the call.
@@ -139,11 +139,11 @@ export using clock_source = std::function<store::timestamp()>;
 /// Where one attempt's calls come from, and what the run may use: everything `attempt_calls` needs but the stores.
 export struct attempt_scope {
   std::string                                          run_id_;        ///< The run.
-  std::string                                          root_run_id_;   ///< The root of the run's tree (ADR-0036).
-  caller_definition                                    caller_;        ///< The definition the run executes (ADR-0036).
-  caller_definition                                    granted_by_;    ///< The definition that fixed the run's grants (ADR-0036).
+  std::string                                          root_run_id_;   ///< The root of the run's tree.
+  caller_definition                                    caller_;        ///< The definition the run executes.
+  caller_definition                                    granted_by_;    ///< The definition that fixed the run's grants.
   std::string                                          activity_id_;   ///< The activity.
-  std::string                                          activity_type_; ///< The activity's registered type (ADR-0122).
+  std::string                                          activity_type_; ///< The activity's registered type.
   std::string                                          attempt_id_;    ///< The attempt.
   std::vector<store::capability_grant>                 grants_;        ///< The run's grants.
   std::stop_token                                      cancellation_;  ///< Set when the attempt should stop.
@@ -154,7 +154,7 @@ export struct attempt_scope {
   async::executor* store_executor_{};
 };
 
-/// How one call is retried, chosen by its caller (ADR-0031 §3).
+/// How one call is retried, chosen by its caller.
 export struct call_options {
   /// `once` (`once = true` in Lua) or `run_again` (`again = true`) in place of the capability's default.
   std::optional<call_default> rule_{};
@@ -166,7 +166,7 @@ export struct call_options {
 };
 
 /// Values of finished calls whose record isn't the value, held in memory so a retry in this process can still reuse
-/// them (ADR-0032 §4): under `metadata` capture, past the ceiling, or when the capability redacted its record. Shared
+/// them: under `metadata` capture, past the ceiling, or when the capability redacted its record. Shared
 /// by a runtime's attempts and thread-safe. Bounded: the oldest values go first, and a call whose value is gone runs
 /// again, or for a once call is unclear.
 export class value_memory {
@@ -192,7 +192,7 @@ public:
   [[nodiscard]] auto recall(std::int64_t call_id) const -> std::optional<std::string>;
 };
 
-/// One attempt's capability calls, each recorded in the effect log around the call (ADR-0032 §1). Calls are numbered
+/// One attempt's capability calls, each recorded in the effect log around the call. Calls are numbered
 /// from 0 in the order they are made. A call is written `started` before the capability is called and settled after;
 /// if the start can't be written, the capability isn't called. A call refused before it reaches a capability (no grant,
 /// nothing registered, a bad grant) is not recorded and takes no position. Not thread-safe: one attempt calls from one
@@ -219,7 +219,7 @@ public:
   attempt_calls(registry const& capabilities, store::effect_repository& effects, attempt_scope scope, clock_source clock,
                 value_memory* memory = nullptr);
 
-  /// Calls capability @p name for the attempt, and records the call, under ADR-0031's retry rules: a call an earlier
+  /// Calls capability @p name for the attempt, and records the call, under the retry rules: a call an earlier
   /// attempt of this activity finished at the same position with the same input returns that value, recorded as
   /// `memoized`, unless it is `fresh`; an unfinished one runs again, unless it is a once call, which is unclear.
   /// @param name The capability.
@@ -231,7 +231,7 @@ public:
   auto call(std::string name, json::value input, call_options options = {}) -> async::task<call_outcome>;
 
   /// Records that the caller's check found an unclear once call happened, with @p value as its result, without
-  /// calling the capability (ADR-0031 §3, rule 4). It takes the call's position, as `call` would have.
+  /// calling the capability. It takes the call's position, as `call` would have.
   /// @param name The capability.
   /// @param input The call's input.
   /// @param value What the check says the call returned.

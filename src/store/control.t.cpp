@@ -2,7 +2,7 @@
 // The suite drives legal and conflicting run-control transitions, activity stop policy, request replay, event emission,
 // and worker-visible generations in `centurion.store`.
 // Moved from Centurion tests/store (b98cb4aa): console lineage is a run owner of kind
-// "console" (ADR-0003) and requests use engine request identities (ADR-0002).
+// "console" and requests use engine request identities.
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
 
@@ -701,8 +701,7 @@ TEST_CASE("resuming a run paused with an activity outstanding waits on that acti
   CHECK(again->run_.status_ == run_status::waiting_activity);
 }
 
-TEST_CASE("a paused sleep waits, resumes to waiting on its timer, and a cancelled one never fires (ADR-0021)",
-          "[store][control][timer]") {
+TEST_CASE("a paused sleep waits, resumes to waiting on its timer, and a cancelled one never fires", "[store][control][timer]") {
   using enum centurion::engine::store::run_control_operation;
   using centurion::engine::store::run_status;
   namespace st = centurion::engine::store;
@@ -793,7 +792,7 @@ TEST_CASE("a paused sleep waits, resumes to waiting on its timer, and a cancelle
 
 namespace {
 
-// One owned run driven through signals (ADR-0022): sends, receives and settlement against a single database.
+// One owned run driven through signals: sends, receives and settlement against a single database.
 struct signal_fixture {
   centurion::engine::store::testing::memory_database workspace_{"signals"};
   centurion::engine::store::database                 database_{open_database(workspace_.database_path())};
@@ -881,8 +880,7 @@ struct signal_fixture {
 
 } // namespace
 
-TEST_CASE("signals queue outside history, receives consume the oldest, and a send wakes a waiting run (ADR-0022)",
-          "[store][signal]") {
+TEST_CASE("signals queue outside history, receives consume the oldest, and a send wakes a waiting run", "[store][signal]") {
   using centurion::engine::store::run_status;
   signal_fixture test;
   auto const     before = test.current().last_event_sequence_;
@@ -930,8 +928,7 @@ TEST_CASE("signals queue outside history, receives consume the oldest, and a sen
   CHECK((*inbox)[2].consumed_by_command_key_ == std::optional<std::string>{"third"});
 }
 
-TEST_CASE("a receive polls with a zero timeout, times out at its deadline, and bad sends are refused (ADR-0022)",
-          "[store][signal]") {
+TEST_CASE("a receive polls with a zero timeout, times out at its deadline, and bad sends are refused", "[store][signal]") {
   using centurion::engine::store::error_code;
   using centurion::engine::store::run_status;
   signal_fixture test;
@@ -982,7 +979,7 @@ select printf('019a0000-0000-7000-8000-%012x', 4096 + i), '{}', 100 + i, 'flood'
   CHECK(ended.error().code() == error_code::invalid_state);
 }
 
-TEST_CASE("a paused receive only fills the inbox, resume delivers what arrived, and cancel closes the wait (ADR-0022)",
+TEST_CASE("a paused receive only fills the inbox, resume delivers what arrived, and cancel closes the wait",
           "[store][control][signal]") {
   using enum centurion::engine::store::run_control_operation;
   using centurion::engine::store::run_status;

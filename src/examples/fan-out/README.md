@@ -2,12 +2,10 @@
 
 Shapes S6 (fan-out and fan-in) and S7 (start and forget) in
 [use cases](../../../docs/use-cases.md), with the host functions of
-[ADR-0015](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0015-child-workflows-and-fan-out.md): a `scan`
+`lua-5.5-v6`: a `scan`
 run ingests a source's galleries as owned child runs, a few at a time, waits
 until they have all settled, adds up what they found, and then starts a
-detached `warmup` run it doesn't wait for. This is media-vault's
-`SourceScan` → `GalleryIngestion` → `ThumbnailWarmup` chain, with no
-activities.
+detached `warmup` run it doesn't wait for. It has no activities.
 
 ```sh
 build/debug/bin/fan-out fan-out.db

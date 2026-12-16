@@ -158,7 +158,7 @@ TEST_CASE("shared-daemon starts and follows a bundle run over the socket, as the
       return std::move(*opened);
     };
 
-    // Scope `alice` is the principal `alice` (ADR-0027), so bundle.json authorizes her and refuses carol.
+    // Scope `alice` is the principal `alice`, so bundle.json authorizes her and refuses carol.
     auto carol   = open("carol");
     auto refused = carol.call("run.start_bundle", R"({"bundle":"render","input":{"image":"lighthouse"},"request_key":"k1"})");
     REQUIRE_FALSE(refused.has_value());

@@ -4,10 +4,9 @@ One long-lived process serves a consumer's activities. Callers in other
 processes start, inspect and cancel runs with the stock
 `centurion-workflow` binary, each as its own principal, and owners follow
 their runs over the daemon's socket
-([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md),
-[protocol](../../../docs/protocol.md)). This is topology H3 in
-[docs/use-cases.md](../../../docs/use-cases.md), and the way media-vault and
-Centurion would run one engine for several clients.
+([protocol](../../../docs/protocol.md)). This is topology H3 in
+[docs/use-cases.md](../../../docs/use-cases.md), and the way a program made
+of several processes runs one engine for all of them.
 
 ```sh
 make build
@@ -50,8 +49,7 @@ A caller can also go through the daemon's socket with the C++ client
 (`centurion.engine.client`): start a bundle run (`run.start_bundle`), then
 follow it, getting every event so far and then each new one as it commits,
 until the run settles. A start over the socket is picked up at once. The
-caller's scope is its principal
-([ADR-0027](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0027-own-uid-callers-are-principals-by-scope.md)),
+caller's scope is its principal,
 so scope `alice` is the same owner as `--principal alice`, and
 `bundle.json` authorizes her by that name.
 

@@ -1,7 +1,7 @@
 -- Run startup steps one gap apart, then publish at a fixed time after the
 -- start. Input: {"steps": [...], "gap_ms": N, "publish_after_ms": N}.
 --
--- Each wait is a durable timer (ADR-0021, lua-5.5-v8): the run sleeps as
+-- Each wait is a durable timer (lua-5.5-v8): the run sleeps as
 -- `waiting_timer` with no worker or lease, survives a restart, and each sleep
 -- returns the time it fired, which replay reproduces exactly.
 local job = json.decode(workflow.input())

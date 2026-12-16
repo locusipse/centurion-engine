@@ -3,7 +3,7 @@
 ///
 /// Moved from Centurion's `centurion.store` (b98cb4aa): workflow and activity (P2b), run control, interactions
 /// and bundles (P2c), with Centurion's request ledger and console lineage replaced by engine requests and run
-/// owners (ADR-0002, ADR-0003).
+/// owners.
 module;
 
 #include <sqlite3.h>
@@ -48,9 +48,9 @@ export enum class run_status {
   failed,           /**< Failed terminal state. */
   cancelled,        /**< Cancelled terminal state. */
   nondeterministic, /**< Replay disagreed with committed history. */
-  waiting_children, /**< Waiting for a group of owned child runs, or for them to end before closing (ADR-0015). */
-  waiting_timer,    /**< Waiting for a durable timer from `workflow.sleep` (ADR-0021). */
-  waiting_signal,   /**< Waiting for a signal from `workflow.receive`, or its timeout (ADR-0022). */
+  waiting_children, /**< Waiting for a group of owned child runs, or for them to end before closing. */
+  waiting_timer,    /**< Waiting for a durable timer from `workflow.sleep`. */
+  waiting_signal,   /**< Waiting for a signal from `workflow.receive`, or its timeout. */
 };
 
 /** @brief Durable operator intent held independently from run execution status. */
@@ -59,7 +59,7 @@ export enum class run_control_intent {
   cancel, /**< Fence owned work and converge the owned tree to cancellation. */
 };
 
-/** @brief One Lua module frozen into a workflow definition's module map (ADR-0029). */
+/** @brief One Lua module frozen into a workflow definition's module map. */
 export struct definition_module {
   std::string name_;          /**< Dotted module name: `a-z`, `0-9`, `_` and `.`, 1 to 128 characters. */
   std::string source_sha256_; /**< Lowercase hexadecimal SHA-256 of `source_`. */
@@ -80,7 +80,7 @@ export struct workflow_definition {
   workflow_origin                origin_;                /**< Definition provenance. */
   std::optional<std::string>     created_by_session_id_; /**< Optional authoring session identifier. */
   timestamp                      created_at_;            /**< Definition creation time. */
-  std::vector<definition_module> modules_{}; /**< Frozen module map, sorted by name; empty before `lua-5.5-v10` (ADR-0029). */
+  std::vector<definition_module> modules_{};             /**< Frozen module map, sorted by name; empty before `lua-5.5-v10`. */
 };
 
 /** @brief Bounded workflow-definition metadata safe for discovery pages. */
@@ -102,7 +102,7 @@ export struct new_bundle_admission {
 };
 
 /**
- * @brief Idempotency key for one engine operation (ADR-0002).
+ * @brief Idempotency key for one engine operation.
  *
  * A retried operation with the same scope and key replays the recorded outcome; reusing the key for another
  * operation or another request digest is a conflict. A consumer maps its own request identity onto this, for
@@ -130,7 +130,7 @@ export enum class builtin_reconciliation {
 export using started_payload_factory = std::function<std::expected<std::string, error>(const workflow_definition& definition)>;
 
 /**
- * @brief The right to call one capability, with the limits the capability enforces (ADR-0030).
+ * @brief The right to call one capability, with the limits the capability enforces.
  *
  * The engine checks only the name; `limits_json_` is opaque to it and passed to the capability, which enforces it.
  */
@@ -143,9 +143,9 @@ export struct capability_grant {
 };
 
 // ---------------------------------------------------------------------------
-// The effect log (ADR-0032) and the run settings Lua activities read (ADR-0031)
+// The effect log and the run settings Lua activities read
 
-/** @brief How a capability call behaves on a retry of its activity (ADR-0031 §3), as resolved for the call. */
+/** @brief How a capability call behaves on a retry of its activity, as resolved for the call. */
 export enum class call_rule : std::uint8_t {
   run_again, /**< Memoized once finished; run again when an earlier attempt left it unfinished. */
   fresh,     /**< Run again on every retry, finished or not. */
@@ -160,7 +160,7 @@ export enum class call_state : std::uint8_t {
   memoized, /**< Answered from an earlier attempt's finished call, without calling the capability. */
 };
 
-/** @brief What a run records of each call's payloads (ADR-0032 §3). */
+/** @brief What a run records of each call's payloads. */
 export enum class effect_capture : std::uint8_t {
   full,     /**< Inputs and outputs, in the capability's record form. */
   metadata, /**< Everything but the inputs and outputs. */
@@ -170,11 +170,11 @@ export enum class effect_capture : std::uint8_t {
 export enum class payload_capture : std::uint8_t {
   full,     /**< Its input, and its output once finished, are recorded. */
   metadata, /**< The run captures metadata only. */
-  ceiling,  /**< Recording them would have passed the run's effect log ceiling (ADR-0032 §5). */
-  pruned,   /**< Retention dropped them (ADR-0032 §4). */
+  ceiling,  /**< Recording them would have passed the run's effect log ceiling. */
+  pruned,   /**< Retention dropped them. */
 };
 
-/** @brief What an unclear once call does without a check (ADR-0031 §3, rule 4). */
+/** @brief What an unclear once call does without a check. */
 export enum class unclear_call : std::uint8_t {
   park, /**< The activity waits in `reconciliation_required` for the run's owner. */
   fail, /**< The activity fails with `effect_outcome_unknown`, not retryable. */
@@ -228,12 +228,12 @@ export struct new_workflow_run {
   std::string                started_payload_json_;  /**< Versioned initial event payload as JSON. */
   timestamp                  created_at_;            /**< Shared run and initial-event creation time. */
   /**
-   * The run's capability grants (ADR-0030), frozen with it. Empty for a root run means none. For a child or a
+   * The run's capability grants, frozen with it. Empty for a root run means none. For a child or a
    * continuation, empty means its lineage's grants; a value must be a subset of them, each with the same limits.
    */
   std::optional<std::vector<capability_grant>> grants_{};
   /**
-   * The run's effect settings (ADR-0032, ADR-0031), fixed with it. Empty for a root run means the defaults; a child
+   * The run's effect settings, fixed with it. Empty for a root run means the defaults; a child
    * or a continuation always holds its lineage's, and a value given for one must equal them.
    */
   std::optional<effect_settings> effects_{};
@@ -268,7 +268,7 @@ export struct workflow_run {
   std::optional<timestamp>          completed_at_;                  /**< Terminal transition time. */
   timestamp                         created_at_;                    /**< Run creation time. */
   timestamp                         updated_at_;                    /**< Latest projection update time. */
-  std::optional<std::string>        evaluation_owner_{};            /**< Worker evaluating a `running` run (ADR-0018). */
+  std::optional<std::string>        evaluation_owner_{};            /**< Worker evaluating a `running` run. */
   std::optional<timestamp>          evaluation_lease_expires_at_{}; /**< When that worker's evaluation lease ends. */
 };
 
@@ -287,7 +287,7 @@ export struct workflow_event {
   timestamp                  created_at_;         /**< Event commit time. */
 };
 
-/** @brief An evaluation lease: who evaluates a `running` run, and until when (ADR-0018). */
+/** @brief An evaluation lease: who evaluates a `running` run, and until when. */
 export struct evaluation_lease {
   std::string owner_;      /**< The evaluating worker's identifier. */
   timestamp   expires_at_; /**< When the lease ends unless renewed. */
@@ -310,17 +310,17 @@ export struct run_transition {
   std::string                payload_json_;       /**< Versioned event payload as JSON. */
   bool                       record_replay_{};    /**< Increment the completed evaluation counter. */
   timestamp                  created_at_;         /**< Projection and event update time. */
-  /** The lease a transition to `running` takes (ADR-0018); ignored for any other target. Leaving `running` clears it. */
+  /** The lease a transition to `running` takes; ignored for any other target. Leaving `running` clears it. */
   std::optional<evaluation_lease> evaluation_lease_{};
 };
 
-/** @brief When a group of owned child runs resolves (ADR-0015). */
+/** @brief When a group of owned child runs resolves. */
 export enum class child_failure_mode {
   collect_all, /**< When every item has settled. */
   fail_fast,   /**< At the first item that doesn't complete, or when every item has settled. */
 };
 
-/** @brief Where one item of a child group is (ADR-0015). */
+/** @brief Where one item of a child group is. */
 export enum class child_item_status {
   waiting, /**< Not started yet. */
   started, /**< Its child run exists and hasn't ended. */
@@ -328,7 +328,7 @@ export enum class child_item_status {
   skipped, /**< Never started: its group or its parent ended first. */
 };
 
-/** @brief One item of a child group as the evaluation issued it (ADR-0015). */
+/** @brief One item of a child group as the evaluation issued it. */
 export struct child_item_request {
   std::string                item_key_;      /**< Unique within the group; also its place in the outcome. */
   std::string                workflow_ref_;  /**< The workflow as the script named it (`name` or `name@version`). */
@@ -336,11 +336,11 @@ export struct child_item_request {
   std::string                input_json_;    /**< The child's input. */
   std::optional<std::string> refusal_json_;  /**< Why it can't start, when resolution refused it. */
   /** The capabilities the child may hold, by name, sorted and without repeats; none to hold all of its parent's
-   *  grants (ADR-0030 §2, `lua-5.5-v11`). Resolved against the parent's grants when the child starts. */
+   *  grants (`lua-5.5-v11`). Resolved against the parent's grants when the child starts. */
   std::optional<std::vector<std::string>> grant_names_{};
 };
 
-/** @brief Request to make a running run wait on a group of owned children (ADR-0015). */
+/** @brief Request to make a running run wait on a group of owned children. */
 export struct request_children_request {
   std::string                     run_id_;            /**< The parent, `running`. */
   std::uint64_t                   expected_sequence_; /**< The parent's latest sequence, as its evaluation read it. */
@@ -353,9 +353,9 @@ export struct request_children_request {
   timestamp                       created_at_;        /**< Commit time. */
 };
 
-/** @brief Values for sending a signal to a run's inbox (ADR-0022). */
+/** @brief Values for sending a signal to a run's inbox. */
 export struct signal_request {
-  std::optional<std::string>   lineage_ref_;    /**< Lineage the caller acts through, or empty (ADR-0003). */
+  std::optional<std::string>   lineage_ref_;    /**< Lineage the caller acts through, or empty. */
   std::string                  run_id_;         /**< The run; the caller must own it. */
   std::string                  name_;           /**< 1 to 128 bytes of letters, digits, `.`, `:`, `_` and `-`. */
   std::string                  payload_json_;   /**< Valid JSON, at most 64 KiB. */
@@ -363,9 +363,9 @@ export struct signal_request {
   std::string                  event_id_;       /**< The `signal.received` event's identifier, if it is delivered at once. */
   std::string                  correlation_id_; /**< Cross-run correlation identifier. */
   timestamp                    sent_at_;        /**< Commit time. */
-  request_identity             request_;        /**< Idempotency identity; its scope is the acting principal (ADR-0002). */
+  request_identity             request_;        /**< Idempotency identity; its scope is the acting principal. */
   std::optional<std::uint64_t> expected_run_sequence_{}; /**< Send only if the run's last event sequence is still this
-                                                              (ADR-0097); a run that moved is `conflict`. */
+; a run that moved is `conflict`. */
 };
 
 /** @brief What a send did: queued in the inbox, or delivered to a run waiting on its name. */
@@ -376,7 +376,7 @@ export struct signal_send_result {
   bool          replayed_{};  /**< Whether the request ledger supplied the outcome. */
 };
 
-/** @brief One signal in a run's inbox (ADR-0022). */
+/** @brief One signal in a run's inbox. */
 export struct workflow_signal {
   std::string                id_;                      /**< The signal. */
   std::string                run_id_;                  /**< Its run. */
@@ -389,7 +389,7 @@ export struct workflow_signal {
   std::optional<timestamp>   consumed_at_;             /**< When it was consumed. */
 };
 
-/** @brief Values for recording a run's `workflow.receive` (ADR-0022). */
+/** @brief Values for recording a run's `workflow.receive`. */
 export struct request_signal_request {
   std::string                 run_id_;             /**< The run, `running`. */
   std::uint64_t               expected_sequence_;  /**< The run's latest sequence, as its evaluation read it. */
@@ -402,13 +402,13 @@ export struct request_signal_request {
   timestamp                   created_at_;         /**< Commit time. */
 };
 
-/** @brief How a durable timer's time was asked for (ADR-0021). */
+/** @brief How a durable timer's time was asked for. */
 export enum class timer_kind {
   sleep, /**< A duration from when the timer is recorded. */
   until, /**< An absolute time, in epoch milliseconds. */
 };
 
-/** @brief Values for recording a run's durable timer and moving it to `waiting_timer` (ADR-0021). */
+/** @brief Values for recording a run's durable timer and moving it to `waiting_timer`. */
 export struct request_timer_request {
   std::string   run_id_;            /**< The run, `running`. */
   std::uint64_t expected_sequence_; /**< The run's latest sequence, as its evaluation read it. */
@@ -422,7 +422,7 @@ export struct request_timer_request {
   timestamp     created_at_;        /**< Commit time. */
 };
 
-/** @brief A group of owned children, as stored (ADR-0015). */
+/** @brief A group of owned children, as stored. */
 export struct child_group {
   std::string                  parent_run_id_;   /**< The parent run. */
   std::string                  command_key_;     /**< The group's command key. */
@@ -437,7 +437,7 @@ export struct child_group {
   std::optional<timestamp>     resolved_at_;     /**< When it resolved. */
 };
 
-/** @brief One item of a child group, as stored (ADR-0015). */
+/** @brief One item of a child group, as stored. */
 export struct child_item {
   std::string                  parent_run_id_;   /**< The parent run. */
   std::string                  command_key_;     /**< Its group's command key. */
@@ -454,14 +454,14 @@ export struct child_item {
   std::optional<std::string>   refusal_json_;    /**< Why it was refused. */
 };
 
-/** @brief What resolving a group did (ADR-0015). */
+/** @brief What resolving a group did. */
 export struct child_group_resolution {
   child_group              group_;              /**< The group, now resolved. */
   workflow_run             parent_;             /**< The parent after resolution: `runnable`, unless a pause holds it. */
   std::vector<std::string> unsettled_children_; /**< Started children a `fail_fast` resolution leaves live, to cancel. */
 };
 
-/** @brief An item a group's outcome includes, with what its child returned (ADR-0015). */
+/** @brief An item a group's outcome includes, with what its child returned. */
 export struct settled_child {
   std::string                item_key_;         /**< The item's key. */
   std::uint32_t              ordinal_{};        /**< Its position in the group. */
@@ -471,7 +471,7 @@ export struct settled_child {
   std::optional<std::string> body_json_;        /**< The result when completed, else the error or the refusal. */
 };
 
-/** @brief Request to start a detached run for a parent's command, and wake the parent (ADR-0015). */
+/** @brief Request to start a detached run for a parent's command, and wake the parent. */
 export struct start_detached_request {
   std::string                run_id_;              /**< The parent, `running`. */
   std::uint64_t              expected_sequence_{}; /**< The parent's sequence its evaluation read. */
@@ -484,12 +484,12 @@ export struct start_detached_request {
   std::string                child_event_id_;      /**< The new run's `workflow.started` event identifier. */
   std::string                event_id_;            /**< The parent's `child.started` event identifier. */
   timestamp                  created_at_{};        /**< The start time. */
-  /** The capabilities the new run may hold, by name; none to hold all of the parent's grants (ADR-0030 §2,
-   *  `lua-5.5-v11`). A name the parent doesn't hold refuses the start with `capability_not_granted`. */
+  /** The capabilities the new run may hold, by name; none to hold all of the parent's grants
+   *  (`lua-5.5-v11`). A name the parent doesn't hold refuses the start with `capability_not_granted`. */
   std::optional<std::vector<std::string>> grant_names_{};
 };
 
-/** @brief An owned child the engine must cancel: left live by a `fail_fast` group or a closing parent (ADR-0015). */
+/** @brief An owned child the engine must cancel: left live by a `fail_fast` group or a closing parent. */
 export struct child_to_cancel {
   std::string                run_id_;                /**< The child run. */
   std::uint64_t              last_event_sequence_{}; /**< Its sequence, for the control's fence. */
@@ -497,7 +497,7 @@ export struct child_to_cancel {
   std::optional<std::string> lineage_ref_;           /**< That owner's lineage reference. */
 };
 
-/** @brief Request to hold a finished run until its owned children end (ADR-0015). */
+/** @brief Request to hold a finished run until its owned children end. */
 export struct close_run_request {
   std::string                run_id_;              /**< The run, `running`. */
   std::uint64_t              expected_sequence_{}; /**< Its sequence the evaluation read. */
@@ -509,7 +509,7 @@ export struct close_run_request {
 };
 
 /**
- * @brief The group digest of an ordered item list (ADR-0015).
+ * @brief The group digest of an ordered item list.
  * @param items The items, in order.
  * @return Lowercase hexadecimal SHA-256 over each item's key, workflow reference and input digest.
  */
@@ -520,8 +520,8 @@ export [[nodiscard]] auto child_group_digest(std::span<const child_item_request>
  *
  * Every other append in this repository rides a status transition, because until now every durable
  * decision *was* a status change. A journaled liveness-hold decision is not: the run keeps running,
- * and what it records is a fact about who retains the host, not about where the run has got to
- * (ADR-0054). `transition_run` cannot express it -- `transition_allowed` refuses `from == to` by
+ * and what it records is a fact about who retains the host, not about where the run has got to.
+ * `transition_run` cannot express it -- `transition_allowed` refuses `from == to` by
  * construction, and weakening that rule to admit a self-transition would open every state machine
  * in the store to a no-op edge for the sake of one caller.
  *
@@ -609,10 +609,10 @@ public:
   /**
    * @brief Atomically create a pending run and its `workflow.started` event.
    *
-   * Runs in a `writer_transaction`, so inside a caller's transaction it joins it (ADR-0004).
+   * Runs in a `writer_transaction`, so inside a caller's transaction it joins it.
    *
    * @param request Frozen run input and initial event metadata.
-   * @param idempotency Optional request identity (ADR-0002) whose replay decision and outcome
+   * @param idempotency Optional request identity whose replay decision and outcome
    *                    share this transaction; the operation is `run.start`, or `bundle.start`
    *                    with a bundle admission.
    * @param payload_factory Optional non-suspending payload builder invoked after
@@ -620,7 +620,7 @@ public:
    * @param deterministic_failure Optional refusal to record under @p idempotency
    *                              instead of creating domain rows.
    * @param bundle_admission Optional bundle admission committed in the same transaction as
-   *                         the run, its request row and its owner row (ADR-0003); it
+   *                         the run, its request row and its owner row; it
    *                         requires a request identity whose scope is the principal.
    * @return Created (or replayed) projection, or a classified store error. A recorded or
    *         replayed refusal is `invalid_state` with the message `"<code>\n<message>"`.
@@ -631,7 +631,7 @@ public:
                   std::optional<new_bundle_admission> bundle_admission      = std::nullopt) -> std::expected<workflow_run, error>;
 
   /**
-   * @brief Store a consumer's built-in definition, or confirm it is already stored unchanged (ADR-0006).
+   * @brief Store a consumer's built-in definition, or confirm it is already stored unchanged.
    *
    * Insert when absent; accept when the stored definition is identical in everything frozen
    * (name, version, source and digest, Lua and engine versions, capabilities, default policy,
@@ -663,13 +663,13 @@ public:
    */
   [[nodiscard]] auto run(std::string_view id) const -> std::expected<std::optional<workflow_run>, error>;
   /**
-   * @brief Read the capability grants a run holds (ADR-0030).
+   * @brief Read the capability grants a run holds.
    * @param run_id Run identifier.
    * @return Its grants sorted by capability, empty when it holds none or doesn't exist, or a store error.
    */
   [[nodiscard]] auto grants(std::string_view run_id) const -> std::expected<std::vector<capability_grant>, error>;
   /**
-   * @brief Read which run started a detached run with `workflow.start` (ADR-0015).
+   * @brief Read which run started a detached run with `workflow.start`.
    * @param run_id Run identifier.
    * @return The starting run's id, empty when the run was not started that way or doesn't exist, or a store error.
    */
@@ -691,7 +691,7 @@ public:
       -> std::expected<std::vector<workflow_run>, error>;
 
   /**
-   * @brief Read a bounded stable page of the runs one principal owns, newest first (ADR-0003, ADR-0014).
+   * @brief Read a bounded stable page of the runs one principal owns, newest first.
    *
    * A run is the principal's when `run_owners` names it as an owner, through any lineage. Runs it doesn't own are
    * absent, as if they didn't exist.
@@ -712,7 +712,7 @@ public:
   [[nodiscard]] auto runnable_runs() const -> std::expected<std::vector<workflow_run>, error>;
 
   /**
-   * @brief Make a running run wait on a group of owned children (ADR-0015).
+   * @brief Make a running run wait on a group of owned children.
    *
    * In one transaction: the group and its items, items refused at resolution settled at once, the run moved to
    * `waiting_children`, and a `children.requested` event. Fenced on the run being `running` at the expected
@@ -723,7 +723,7 @@ public:
   auto request_children(const request_children_request& request) -> std::expected<workflow_run, error>;
 
   /**
-   * @brief Record a durable timer for a run and move it from `running` to `waiting_timer` (ADR-0021).
+   * @brief Record a durable timer for a run and move it from `running` to `waiting_timer`.
    *
    * One transaction: the `workflow_sleep` timer, the `timer.scheduled` event and the transition, fenced on the run's
    * sequence and on it having no control intent.
@@ -733,7 +733,7 @@ public:
   auto request_timer(const request_timer_request& request) -> std::expected<workflow_run, error>;
 
   /**
-   * @brief Fire every due `workflow_sleep` timer whose run waits on it and has no control intent (ADR-0021).
+   * @brief Fire every due `workflow_sleep` timer whose run waits on it and has no control intent.
    *
    * Each fires in its own transaction: the timer is marked fired, `timer.fired` records `{command_key, fired_at}`,
    * and the run becomes runnable.
@@ -744,7 +744,7 @@ public:
   auto fire_due_sleeps(timestamp now, const std::function<std::string()>& new_event_id) -> std::expected<std::size_t, error>;
 
   /**
-   * @brief Send a signal to a run's inbox (ADR-0022).
+   * @brief Send a signal to a run's inbox.
    *
    * Authorized by the run's owners and idempotent by its request key. The signal never touches the run's history;
    * when the run waits on its name with no control intent, the same transaction consumes the oldest signal of that
@@ -756,7 +756,7 @@ public:
   auto send_signal(const signal_request& request) -> std::expected<signal_send_result, error>;
 
   /**
-   * @brief Record a run's `workflow.receive` and settle it if it can (ADR-0022).
+   * @brief Record a run's `workflow.receive` and settle it if it can.
    *
    * One transaction, fenced on the run's sequence: the wait and `signal.requested`; then, with a matching signal in
    * the inbox, `signal.received` and `runnable`; with a zero timeout and none, `signal.timed_out` and `runnable`;
@@ -767,7 +767,7 @@ public:
   auto request_signal(const request_signal_request& request) -> std::expected<workflow_run, error>;
 
   /**
-   * @brief Settle open receives: deliver a waiting signal, or time out a due wait (ADR-0022).
+   * @brief Settle open receives: deliver a waiting signal, or time out a due wait.
    *
    * Only waits whose run is `waiting_signal` with no control intent. A matching signal wins over a due timeout.
    * Each settles in its own transaction and makes its run runnable.
@@ -778,7 +778,7 @@ public:
   auto settle_signal_waits(timestamp now, const std::function<std::string()>& new_event_id) -> std::expected<std::size_t, error>;
 
   /**
-   * @brief Read a run's inbox, consumed signals included, in delivery order (ADR-0022).
+   * @brief Read a run's inbox, consumed signals included, in delivery order.
    * @param run_id The run.
    * @return Its signals.
    */
@@ -809,7 +809,7 @@ public:
   [[nodiscard]] auto open_child_groups() const -> std::expected<std::vector<store::child_group>, error>;
 
   /**
-   * @brief Start a group's next waiting item, if its concurrency has room (ADR-0015).
+   * @brief Start a group's next waiting item, if its concurrency has room.
    *
    * In one transaction: the child run (its parent, root and command key set, sharing its root's policy and
    * budget), its owners copied from its root, the item `started`, and the root's started-children count. An item
@@ -826,7 +826,7 @@ public:
                         std::string_view event_id, timestamp now) -> std::expected<std::optional<child_item>, error>;
 
   /**
-   * @brief Resolve a group whose condition holds (ADR-0015).
+   * @brief Resolve a group whose condition holds.
    *
    * In one transaction: the group resolved through its latest settlement, a `fail_fast` group's waiting items
    * skipped, the parent made `runnable` (a pause keeps it waiting), and a `children.resolved` event.
@@ -840,7 +840,7 @@ public:
       -> std::expected<std::optional<child_group_resolution>, error>;
 
   /**
-   * @brief The items a resolved group's outcome includes: those settled through its `settled_through` (ADR-0015).
+   * @brief The items a resolved group's outcome includes: those settled through its `settled_through`.
    *
    * Children that settle after the group resolved are left out, so every replay sees the same outcome.
    * @param parent_run_id The parent run.
@@ -851,7 +851,7 @@ public:
       -> std::expected<std::vector<settled_child>, error>;
 
   /**
-   * @brief Start a detached run for a parent's command and make the parent runnable again (ADR-0015).
+   * @brief Start a detached run for a parent's command and make the parent runnable again.
    *
    * In one transaction: the new root run (unless the start is refused), with the parent's root's owners and
    * admission snapshots and its `started_by` columns set, the parent `runnable`, and a `child.started` event on
@@ -863,7 +863,7 @@ public:
   auto start_detached(const start_detached_request& request) -> std::expected<workflow_run, error>;
 
   /**
-   * @brief How many of a run's owned children are not terminal (ADR-0015).
+   * @brief How many of a run's owned children are not terminal.
    * @param run_id The parent run.
    * @return The count, or a store error.
    */
@@ -887,13 +887,13 @@ public:
   auto close_run(const close_run_request& request) -> std::expected<workflow_run, error>;
 
   /**
-   * @brief The runs held by `workflow.closing`, still `waiting_children` (ADR-0015).
+   * @brief The runs held by `workflow.closing`, still `waiting_children`.
    * @return Their identifiers, oldest first.
    */
   auto closing_runs() const -> std::expected<std::vector<std::string>, error>;
 
   /**
-   * @brief Write a closing run's recorded outcome once none of its owned children is live (ADR-0015).
+   * @brief Write a closing run's recorded outcome once none of its owned children is live.
    * @param run_id The closing run.
    * @param event_id The terminal event identifier.
    * @param now The completion time.
@@ -903,7 +903,7 @@ public:
       -> std::expected<std::optional<workflow_run>, error>;
 
   /**
-   * @brief The owned children the engine must cancel (ADR-0015).
+   * @brief The owned children the engine must cancel.
    *
    * Started children of a resolved `fail_fast` group, and every child of a closing run, that are neither terminal
    * nor already being cancelled. Each is listed with an owner to act as, so the caller cancels it through run control.
@@ -912,7 +912,7 @@ public:
   auto children_to_cancel() const -> std::expected<std::vector<child_to_cancel>, error>;
 
   /**
-   * @brief Extend a live evaluation lease, fenced on its owner (ADR-0018).
+   * @brief Extend a live evaluation lease, fenced on its owner.
    * @param run_id The run being evaluated.
    * @param owner The worker holding the lease.
    * @param now The renewal time; an already expired lease is not renewed.
@@ -923,7 +923,7 @@ public:
       -> std::expected<bool, error>;
 
   /**
-   * @brief List `running` runs whose evaluation lease has expired (ADR-0018).
+   * @brief List `running` runs whose evaluation lease has expired.
    *
    * A `running` run with no lease wasn't claimed by a worker (it predates the lease columns, or a caller moved it
    * itself), so it isn't listed: it is left to a startup recovery, as before leases.
@@ -933,7 +933,7 @@ public:
   [[nodiscard]] auto expired_evaluations(timestamp now) const -> std::expected<std::vector<workflow_run>, error>;
 
   /**
-   * @brief The earliest end of a live evaluation lease, for a scheduler's next deadline (ADR-0018).
+   * @brief The earliest end of a live evaluation lease, for a scheduler's next deadline.
    * @param now Only leases ending after this count; one already over is recovered, not waited for.
    * @return That time, none when no uncontrolled `running` run has a live lease, or a store error.
    */
@@ -1129,7 +1129,7 @@ export struct schedule_activity_request {
  */
 export [[nodiscard]] auto activity_effect_name(activity_effect effect) noexcept -> std::string_view;
 
-/// A call's retry policy and timeouts, as `lua-5.5-v7` freezes them in `activities.retry_policy_json` (ADR-0020).
+/// A call's retry policy and timeouts, as `lua-5.5-v7` freezes them in `activities.retry_policy_json`.
 export struct call_policy {
   std::uint32_t                            max_attempts_;    ///< Attempts in all, 1 to 100.
   std::chrono::milliseconds                initial_;         ///< The first retry's delay.
@@ -1141,7 +1141,7 @@ export struct call_policy {
   std::optional<std::chrono::milliseconds> timeout_;         ///< The whole activity's limit, if any.
 };
 
-/// Reads a `schema_version: 2` retry policy document (ADR-0020).
+/// Reads a `schema_version: 2` retry policy document.
 /// @param retry_policy_json An activity's `retry_policy_json`.
 /// @return The policy, or nothing for any other document: the legacy `{"max_attempts":1}`, under which the
 ///         handler alone decides whether to retry, or a document this engine doesn't know.
@@ -1152,7 +1152,7 @@ export struct served_activity {
   std::string     activity_type_; /**< Registered activity type. */
   activity_effect effect_;        /**< The effect class the registration declares. */
   /**
-   * Most attempts of this type the claiming worker may hold `running` at once (ADR-0017). A claim skips the
+   * Most attempts of this type the claiming worker may hold `running` at once. A claim skips the
    * type while the worker's running attempts of it reach this; empty is unlimited.
    */
   std::optional<std::size_t> max_running_{};
@@ -1168,7 +1168,7 @@ export struct served_activity {
 /**
  * @brief Pending work of one type, effect and contract, and whether the asking process serves it.
  *
- * Read by `activity_repository::pending_activities` (ADR-0010). Waiting-for-retry activities count as
+ * Read by `activity_repository::pending_activities`. Waiting-for-retry activities count as
  * pending here, because they need a serving worker once their timer fires.
  */
 export struct pending_activity_group {
@@ -1189,7 +1189,7 @@ export struct claim_activity_request {
   timestamp                  lease_expires_at_;             /**< Exclusive lease deadline. */
   std::optional<std::size_t> result_bytes_reservation_{};   /**< Bounded canonical result capacity for this attempt. */
   std::optional<std::size_t> evidence_bytes_reservation_{}; /**< Bounded canonical evidence capacity for this attempt. */
-  /** What this worker can run (ADR-0010). Only activities of these types and effect classes are claimed; empty claims nothing. */
+  /** What this worker can run. Only activities of these types and effect classes are claimed; empty claims nothing. */
   std::vector<served_activity> served_{};
   /** Contract rows this worker can resolve. A pinned activity is claimed only when its contract is listed. */
   std::vector<std::string> resolvable_contracts_{};
@@ -1220,10 +1220,10 @@ export struct activity_attempt_resource_reservation {
   std::size_t result_bytes_reserved_{};   /**< Canonical result bytes charged while pending. */
   std::size_t evidence_bytes_reserved_{}; /**< Canonical evidence bytes charged while pending. */
   std::string status_;                    /**< `reserved`, `settled`, or `uncertain`. */
-  bool        overran_{}; /**< Settled above its reservation: a proven or reconciled outcome charged in full (ADR-0024). */
+  bool        overran_{};                 /**< Settled above its reservation: a proven or reconciled outcome charged in full. */
 };
 
-/** @brief Why a claimed attempt may not run: its root run's budget can no longer admit it (ADR-0012). */
+/** @brief Why a claimed attempt may not run: its root run's budget can no longer admit it. */
 export struct budget_refusal {
   std::string code_; /**< `resource_exhausted`, or `run_deadline_exceeded` once the run's deadline has passed. */
   std::string
@@ -1311,7 +1311,7 @@ export struct fail_activity_request {
    * outcome is not. The classified failure stays durably inspectable either way; only the terminal
    * assertion and any automatic retry are withheld.
    *
-   * The store honours this only where repeating the effect is unsafe (ADR-0046). A `pure` or
+   * The store honours this only where repeating the effect is unsafe. A `pure` or
    * `idempotent` activity keeps its frozen contract that repetition is safe and is routed by the
    * ordinary retry rules, exactly as `recover_expired` returns one to `pending` on the same durable
    * shape; parking it here would make identical evidence resolve differently depending on whether
@@ -1320,7 +1320,7 @@ export struct fail_activity_request {
   bool unresolved_{};
   /**
    * Park the activity in `reconciliation_required` whatever its effect class: the handler knows an effect's outcome
-   * is unclear and must not be repeated blindly. A Lua activity sets it for a once call it can't settle (ADR-0031).
+   * is unclear and must not be repeated blindly. A Lua activity sets it for a once call it can't settle.
    */
   bool park_{};
   /** With `park_`, when an unreconciled park fails with `effect_outcome_unknown` (`expire_parks`); none waits. */
@@ -1363,7 +1363,7 @@ export struct activity_recovery {
 };
 
 /**
- * @brief Classification of one published durable effect record (ADR-0045).
+ * @brief Classification of one published durable effect record.
  *
  * An `intent` commits before its effect starts, which is what makes the absence of one a proof
  * that the effect never started. A `checkpoint` records live progress or process identity for an
@@ -1462,7 +1462,7 @@ export struct published_effect_record {
 };
 
 /**
- * @brief Request to accept an outcome that committed evidence already proves (ADR-0045).
+ * @brief Request to accept an outcome that committed evidence already proves.
  *
  * This is the terminal half of reconciliation, and it is fenced on the activity being parked in
  * `reconciliation_required` rather than on holding a lease: the attempt that produced the proof no
@@ -1540,7 +1540,7 @@ public:
   /**
    * @brief Group pending and waiting-for-retry activities, marking whether a process serving @p served could claim them.
    *
-   * A pure read (ADR-0010). An activity is served when its type and effect class are in @p served and, if it
+   * A pure read. An activity is served when its type and effect class are in @p served and, if it
    * is pinned to a contract, the contract is in @p resolvable_contract_ids: exactly `claim_next`'s rule.
    *
    * @param served The asking process's registrations.
@@ -1561,7 +1561,7 @@ public:
   auto claim_next(const claim_activity_request& request) -> std::expected<std::optional<activity_claim>, error>;
 
   /**
-   * @brief Name the capabilities an activity's contract requires that its run holds no grant for (ADR-0030 §5).
+   * @brief Name the capabilities an activity's contract requires that its run holds no grant for.
    * @param activity_id Activity identifier.
    * @return The missing names, sorted; empty when it pinned no contract or its run holds every grant.
    */
@@ -1621,7 +1621,7 @@ public:
   auto fire_due_timers(timestamp now) -> std::expected<std::size_t, error>;
 
   /**
-   * @brief Fail every pending or retrying activity whose `timeout_at` has passed (ADR-0020).
+   * @brief Fail every pending or retrying activity whose `timeout_at` has passed.
    *
    * Each fails with `activity_timed_out`, which isn't retryable; its retry timer is cancelled, `activity.failed` is
    * recorded, and its run becomes runnable. A run with a control intent is left for its control to settle. A running
@@ -1633,7 +1633,7 @@ public:
   auto expire_timed_out(timestamp now, const std::function<std::string()>& new_event_id) -> std::expected<std::size_t, error>;
 
   /**
-   * @brief Fail every parked activity whose park deadline has passed (ADR-0031).
+   * @brief Fail every parked activity whose park deadline has passed.
    *
    * A Lua activity parks when a once call's outcome is unclear; its run's park timeout sets the deadline. Each fails
    * with `effect_outcome_unknown`, which isn't retryable, as `expire_timed_out` fails a timed-out one. A run with a
@@ -1656,17 +1656,17 @@ public:
    *
    * The earliest pending retry timer that `fire_due_timers` would fire (its run has no control intent
    * and the activity's cancellation generation is current), and the earliest running lease. A scheduler
-   * sleeps until this moment instead of scanning on an interval (ADR-0009).
+   * sleeps until this moment instead of scanning on an interval.
    * @return The moment, which may already have passed, or empty when neither has any.
    */
   [[nodiscard]] auto next_deadline() const -> std::expected<std::optional<timestamp>, error>;
 
   /**
-   * @brief Count the armed durable timers: the pending timers a scheduler pass would fire when due (ADR-0026).
+   * @brief Count the armed durable timers: the pending timers a scheduler pass would fire when due.
    *
    * Retry timers that `fire_due_timers` would fire (their run has no control intent and the activity's cancellation
-   * generation is current), and `workflow.sleep` timers whose run waits on them and has no control intent
-   * (ADR-0021). A timer of a paused or cancelled run is not armed: the run waits on its owner first. An idle daemon
+   * generation is current), and `workflow.sleep` timers whose run waits on them and has no control intent.
+   * A timer of a paused or cancelled run is not armed: the run waits on its owner first. An idle daemon
    * that has one stays up, however far off it is due.
    * @return The count.
    */
@@ -1691,7 +1691,7 @@ public:
    * neither resurrect the run nor overwrite a terminal outcome. A repeat of the same acceptance
    * observes the committed result instead of charging capacity twice. A proof larger than the
    * attempt's reservation is still accepted: the run is charged what the effect produced and the
-   * reservation is marked `overran` (ADR-0024).
+   * reservation is marked `overran`.
    *
    * @param request Proven result, backing evidence, and acceptance event.
    * @return The accepted activity, or a classified conflict.
@@ -1702,7 +1702,7 @@ public:
    * @brief Settle one uncertain reservation exactly once from authoritative usage evidence.
    *
    * Result and evidence usage above the reservation is charged in full and marked `overran`, because
-   * the effect already happened (ADR-0024). Input usage above the reservation is refused.
+   * the effect already happened. Input usage above the reservation is refused.
    * @param request Reservation identity and the evidence of what was actually used.
    * @return Success, or a classified conflict or store error.
    */
@@ -1721,7 +1721,7 @@ public:
    * `evidence` as `documentary`, which documents a prior effect without creating eligibility. This
    * call never completes, fails, or cancels an activity; terminal acceptance stays separately fenced.
    *
-   * A terminal activity status refuses an `intent` or `checkpoint` on the same grounds (ADR-0046).
+   * A terminal activity status refuses an `intent` or `checkpoint` on the same grounds.
    * `cancel` moves neither generation, so without this a handler that outlived a direct cancel
    * would be told a brand-new effect is authorized on an activity nobody will accept a result for.
    * Evidence is still recorded, because a cancelled effect that really ran must stay visible.
@@ -1761,7 +1761,7 @@ public:
    * Reclamation is reference-aware rather than age-based: staging named by any record is retained,
    * because evidence proving a completed effect must stay readable long after its attempt ended.
    * This is a pure read that deletes nothing; the caller owns the filesystem removal, exactly as
-   * ADR-0032 keeps the atomic rename outside the store transaction.
+   * the effect log keeps the atomic rename outside the store transaction.
    *
    * @param candidates Staged object keys the caller is considering reclaiming.
    * @return The unreferenced subset in ascending key order, or a classified error.
@@ -1807,7 +1807,7 @@ public:
   [[nodiscard]] auto timers(std::string_view activity_id) const -> std::expected<std::vector<durable_timer>, error>;
 
   /**
-   * @brief Record a running activity's result checkpoint inside a consumer's transaction (ADR-0004).
+   * @brief Record a running activity's result checkpoint inside a consumer's transaction.
    *
    * Sets `result_json` only while the activity is `running` and its checkpoint is unset or
    * already equal, so a replayed checkpoint is idempotent and a changed one is refused. Runs in a
@@ -1857,7 +1857,7 @@ export using run_control_event_factory = std::function<std::expected<run_control
 /** @brief Authenticated request for one durable root run-control mutation. */
 export struct run_control_request {
   run_control_operation      operation_;               /**< Pause, resume, or cancel. */
-  std::optional<std::string> lineage_ref_;             /**< Lineage the caller acts through, or empty (ADR-0003). */
+  std::optional<std::string> lineage_ref_;             /**< Lineage the caller acts through, or empty. */
   std::string                run_id_;                  /**< Directly controlled run. */
   std::uint64_t              expected_event_sequence_; /**< Optimistic root event cursor. */
   std::string                correlation_id_;          /**< Correlation identifier shared by emitted events. */
@@ -1914,7 +1914,7 @@ export struct interaction {
   std::string                  run_id_;                   /**< Owning workflow run. */
   std::string                  command_key_;              /**< Stable command identity within the run. */
   std::optional<std::string>   activity_id_;              /**< Optional requesting activity. */
-  std::optional<std::string>   requester_ref_;            /**< Optional opaque reference to what requested it (ADR-0003). */
+  std::optional<std::string>   requester_ref_;            /**< Optional opaque reference to what requested it. */
   std::uint64_t                interaction_version_;      /**< Frozen specification version. */
   interaction_type             type_;                     /**< Question, approval, or choice. */
   interaction_status           status_;                   /**< Current terminal or pending state. */
@@ -1969,7 +1969,7 @@ export struct interaction_admission_result {
   bool        replayed_; /**< Whether an existing command row supplied the result. */
 };
 
-/** @brief Authorized stable-page query for interactions of the runs one owner may see (ADR-0003). */
+/** @brief Authorized stable-page query for interactions of the runs one owner may see. */
 export struct interaction_page_request {
   std::string                       principal_;   /**< Authenticated principal. */
   std::optional<std::string>        lineage_ref_; /**< Lineage the caller acts through, or empty. */
@@ -1980,7 +1980,7 @@ export struct interaction_page_request {
 
 /** @brief Atomic authenticated answer and run-release request. */
 export struct interaction_answer_request {
-  std::optional<std::string>   lineage_ref_;           /**< Lineage the caller acts through, or empty (ADR-0003). */
+  std::optional<std::string>   lineage_ref_;           /**< Lineage the caller acts through, or empty. */
   std::string                  interaction_id_;        /**< Target interaction. */
   std::string                  response_json_;         /**< Canonical JSON string answer. */
   std::string                  response_sha256_;       /**< Lowercase answer digest. */
@@ -2004,7 +2004,7 @@ export struct interaction_answer_result {
 export using interaction_event_factory =
     std::function<std::expected<std::string, error>(const interaction& value, std::string_view event_type)>;
 
-/** @brief One owner of a run (ADR-0003). */
+/** @brief One owner of a run. */
 export struct new_run_owner {
   std::string                run_id_;       /**< The owned run. */
   std::string                principal_;    /**< The owning principal. */
@@ -2051,7 +2051,7 @@ public:
   [[nodiscard]] auto controlled_runs() const -> std::expected<std::vector<controlled_run>, error>;
 
   /**
-   * @brief Add one owner to a run, inside the caller's transaction when there is one (ADR-0003, ADR-0004).
+   * @brief Add one owner to a run, inside the caller's transaction when there is one.
    *
    * Owners decide who may control a run and answer its interactions. A consumer adds the owners its
    * own lineage implies, for example a console session linked to the run; the engine adds bundle
@@ -2096,7 +2096,7 @@ public:
   [[nodiscard]] auto get(std::string_view id) const -> std::expected<std::optional<interaction>, error>;
 
   /**
-   * @brief Read a bounded safe page of the interactions of runs the caller owns (ADR-0003).
+   * @brief Read a bounded safe page of the interactions of runs the caller owns.
    * @param request Principal, optional lineage reference, exact status, boundary, and bound.
    * @return Ordered redacted summaries, an authorized empty page, or a classified error.
    */
@@ -2142,7 +2142,7 @@ export struct bundle_run_admission {
   std::string  run_id_;            /**< Admitted workflow run. */
   std::string  bundle_id_;         /**< Frozen bundle that admitted the run. */
   std::string  principal_;         /**< Authenticated admitting principal. */
-  std::int64_t engine_request_id_; /**< The engine request row it is fenced to (ADR-0002). */
+  std::int64_t engine_request_id_; /**< The engine request row it is fenced to. */
   timestamp    admitted_at_;       /**< Admission commit time. */
 };
 
@@ -2160,7 +2160,7 @@ export struct workflow_bundle_identity {
   std::string                   input_contract_json_;   /**< Canonical bounded declared input contract as a JSON object. */
   std::string                   input_contract_sha256_; /**< Lowercase hexadecimal digest of `input_contract_json_`. */
   std::vector<std::string>      authorized_principals_; /**< Exactly the principals allowed to start this bundle. */
-  std::vector<capability_grant> grants_{};              /**< The grants every run started through it requests (ADR-0030). */
+  std::vector<capability_grant> grants_{};              /**< The grants every run started through it requests. */
 
   /** @brief Compare two frozen identities field by field. @param other Identity to compare against. @return True when every
    * frozen field is equal. */
@@ -2218,7 +2218,7 @@ export struct bundle_catalog_entry {
  * is a refused redefinition rather than a second ambiguous row.
  *
  * The lifecycle operations — `publish`, `retire`, and `uninstall` — are host-process
- * capabilities for the same reason (ADR-0048). They write the mutable
+ * capabilities for the same reason. They write the mutable
  * `workflow_bundle_lifecycle` state that decides what still admits new runs and
  * which version a name selects; they never rewrite an installed row, an
  * admission, or a run.
@@ -2389,7 +2389,7 @@ export struct capability_call_start {
   timestamp     started_at_;                 /**< When the call starts. */
 };
 
-/** @brief A Lua activity's code: what its attempts run (ADR-0031). */
+/** @brief A Lua activity's code: what its attempts run. */
 export struct lua_activity_code {
   std::string                    surface_; /**< The activity surface it was written for, such as `lua-5.5-activity-v1`. */
   std::string                    source_;  /**< The activity's source. */
@@ -2420,7 +2420,7 @@ export struct capability_call {
 };
 
 /**
- * @brief The effect log: every capability call, written around the call by the engine (ADR-0032).
+ * @brief The effect log: every capability call, written around the call by the engine.
  *
  * Calls may come from any thread an activity runs on. Replay never reads the log.
  */
@@ -2444,8 +2444,8 @@ public:
    * @param output_json The capability's record form of the value. Kept when the row kept its input and it fits under
    * the ceiling; otherwise both payloads go and the row says `ceiling`.
    * @param finished_at When it returned.
-   * @param output_is_value Whether @p output_json is the value itself, with nothing redacted, so a retry may reuse it
-   * (ADR-0031). Recorded only when the output is kept.
+   * @param output_is_value Whether @p output_json is the value itself, with nothing redacted, so a retry may reuse it.
+   * Recorded only when the output is kept.
    * @return The settled row, or a store error (`invalid_state` when the row isn't `started`).
    */
   auto finish(std::int64_t id, std::string_view output_json, timestamp finished_at, bool output_is_value = false)
@@ -2485,7 +2485,7 @@ public:
       -> std::expected<std::vector<capability_call>, error>;
 
   /**
-   * @brief Read an activity's calls from attempts other than one, for memoization (ADR-0031 §3).
+   * @brief Read an activity's calls from attempts other than one, for memoization.
    * @param activity_id The activity.
    * @param except_attempt_id The attempt asking.
    * @return The calls, oldest first, or a store error.
@@ -2501,7 +2501,7 @@ public:
   [[nodiscard]] auto settings(std::string_view run_id) const -> std::expected<effect_settings, error>;
 
   /**
-   * @brief Drop the payloads retention allows (ADR-0032 §4): those of settled calls whose run keeps them for a period
+   * @brief Drop the payloads retention allows: those of settled calls whose run keeps them for a period
    * that has passed since the call settled, and whose activity can no longer be retried.
    * @param now The time to measure retention against.
    * @return How many calls lost their payloads, or a store error.
@@ -2509,7 +2509,7 @@ public:
   auto prune(timestamp now) -> std::expected<std::uint64_t, error>;
 
   /**
-   * @brief Pin a Lua activity's code at its first attempt, or read the code already pinned (ADR-0031 §3).
+   * @brief Pin a Lua activity's code at its first attempt, or read the code already pinned.
    *
    * Memoization matches calls by position, so every attempt of an activity runs the same code. The first call stores
    * @p offered; every later one returns what was stored, whatever it offers.

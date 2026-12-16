@@ -215,7 +215,7 @@ TEST_CASE("two migration series share one database through their own version tab
   auto const          consumer_source = workspace.path() / "consumer";
   write_fixtures(engine_source);
   std::filesystem::create_directories(consumer_source);
-  // The consumer's tables may reference the engine's (ADR-0005).
+  // The consumer's tables may reference the engine's.
   write_file(consumer_source / "0001_consumer_notes.up.sql",
              "create table consumer_notes (id integer primary key, alpha_id integer references alpha(id));\n");
   write_file(consumer_source / "0001_consumer_notes.down.sql", "drop table consumer_notes;\n");

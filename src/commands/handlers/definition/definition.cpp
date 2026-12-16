@@ -11,7 +11,7 @@ import centurion.engine.store;
 
 namespace centurion::engine::commands::handlers {
 
-// `definition modules <id>` (ADR-0029): the module map a definition froze, or one module's stored source.
+// `definition modules <id>`: the module map a definition froze, or one module's stored source.
 auto definition_modules(context& invocation, definition_modules_arguments const& arguments) -> exit_code {
   auto host = open_runtime(invocation);
   if (!host) {

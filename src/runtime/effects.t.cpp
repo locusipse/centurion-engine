@@ -1,4 +1,4 @@
-// Verifies the effect log through a whole runtime (ADR-0032): a native activity's capability calls are each recorded
+// Verifies the effect log through a whole runtime: a native activity's capability calls are each recorded
 // around the call, in order, in the capability's record form; a run may capture metadata only, has a byte ceiling, and
 // may let its payloads be pruned once its activities are settled; a child run holds its parent's settings; and rows
 // settle once and are never deleted.
@@ -194,8 +194,7 @@ struct harness {
 
 } // namespace
 
-TEST_CASE("every capability call is recorded around the call, in order, in its record form (ADR-0032 §1, §3)",
-          "[runtime][effects]") {
+TEST_CASE("every capability call is recorded around the call, in order, in its record form", "[runtime][effects]") {
   harness test;
   auto    run = test.run();
   CHECK(run.result_json_.value_or("") == R"({"seen":["secret-a","key_not_allowed"],"clock":true})");
@@ -237,7 +236,7 @@ TEST_CASE("every capability call is recorded around the call, in order, in its r
   CHECK_FALSE(as_json.contains("secret-a"));
 }
 
-TEST_CASE("a run that captures metadata records no payloads (ADR-0032 §3)", "[runtime][effects]") {
+TEST_CASE("a run that captures metadata records no payloads", "[runtime][effects]") {
   harness test;
   auto    run   = test.run(rt::run_effects{.capture_ = st::effect_capture::metadata});
   auto    calls = test.host_->effects().calls(run.id_).value();
@@ -252,7 +251,7 @@ TEST_CASE("a run that captures metadata records no payloads (ADR-0032 §3)", "[r
   CHECK(test.host_->effects().settings(run.id_).value().capture_ == st::effect_capture::metadata);
 }
 
-TEST_CASE("a call whose payloads would pass the run's ceiling is recorded without them (ADR-0032 §5)", "[runtime][effects]") {
+TEST_CASE("a call whose payloads would pass the run's ceiling is recorded without them", "[runtime][effects]") {
   harness test;
   // The first input (11 bytes) fits; its output (22) doesn't, so that call loses both.
   auto run   = test.run({}, rt::run_budget{.effect_log_bytes_ = 25});
@@ -267,7 +266,7 @@ TEST_CASE("a call whose payloads would pass the run's ceiling is recorded withou
   CHECK(test.host_->effects().settings(run.id_).value().byte_ceiling_ == 25U);
 }
 
-TEST_CASE("retention prunes settled payloads and keeps the rows (ADR-0032 §4)", "[runtime][effects]") {
+TEST_CASE("retention prunes settled payloads and keeps the rows", "[runtime][effects]") {
   harness test;
   auto    kept   = test.run();
   auto    pruned = test.run(rt::run_effects{.retention_ = std::chrono::milliseconds{1}});
@@ -286,7 +285,7 @@ TEST_CASE("retention prunes settled payloads and keeps the rows (ADR-0032 §4)",
   CHECK(test.host_->effects().prune(later).value() == 0U);
 }
 
-TEST_CASE("recorded calls settle once and are never deleted; run settings are fixed (ADR-0032 §1)", "[runtime][effects]") {
+TEST_CASE("recorded calls settle once and are never deleted; run settings are fixed", "[runtime][effects]") {
   harness test;
   auto    run = test.run();
   CHECK(test.refused("UPDATE capability_calls SET capability = 'other'"));
@@ -324,7 +323,7 @@ TEST_CASE("recorded calls settle once and are never deleted; run settings are fi
   CHECK(duplicate.error().code() == st::error_code::conflict);
 }
 
-TEST_CASE("effect settings come from the start, and a request key covers them (ADR-0032 §3–4)", "[runtime][effects]") {
+TEST_CASE("effect settings come from the start, and a request key covers them", "[runtime][effects]") {
   harness test;
   auto    start = [&](rt::run_effects effects) {
     return rt::start_script_run(*test.host_, rt::script_start{.source_      = "workflow.complete('{}')",
@@ -351,7 +350,7 @@ TEST_CASE("effect settings come from the start, and a request key covers them (A
   CHECK_FALSE(rt::parse_effects_json("[]").has_value());
 }
 
-TEST_CASE("a child run holds its parent's effect settings (ADR-0032)", "[runtime][effects][children]") {
+TEST_CASE("a child run holds its parent's effect settings", "[runtime][effects][children]") {
   harness    test;
   auto const parents_settings = rt::run_effects{.capture_ = st::effect_capture::metadata, .unclear_ = st::unclear_call::fail};
   auto       parent           = rt::start_script_run(

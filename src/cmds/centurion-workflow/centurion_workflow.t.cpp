@@ -164,7 +164,7 @@ TEST_CASE("a script waiting on an answer exits as waiting and can be cancelled",
 }
 
 TEST_CASE("a run waiting on an activity this binary does not serve exits blocked at once", "[cli][e2e][served]") {
-  // The binary registers no activities, so it leaves the activity pending (ADR-0010) and --wait returns
+  // The binary registers no activities, so it leaves the activity pending and --wait returns
   // blocked, naming the type, instead of claiming and failing it or waiting out the timeout.
   workspace space;
   space.write("act.lua", R"lua(local result = workflow.activity("a", "unserved.type", [[{"v":1}]])
@@ -225,7 +225,7 @@ TEST_CASE("run control with a caller's key doesn't retry a conflict", "[cli][e2e
   CHECK(refused.err_.find("sequence changed") != std::string::npos);
 }
 
-TEST_CASE("run signal delivers to a run waiting on a receive, and refuses bad names (ADR-0022)", "[cli][e2e][signal]") {
+TEST_CASE("run signal delivers to a run waiting on a receive, and refuses bad names", "[cli][e2e][signal]") {
   workspace space;
   space.write("wait.lua", R"lua(return workflow.complete(workflow.receive("go", "proceed")))lua");
   CHECK(invoke(space, {"script", "check", space.path("wait.lua"), "--engine-version", "lua-5.5-v9"})
@@ -281,7 +281,7 @@ TEST_CASE("interaction list and answer release a run waiting on an approval (S9)
   CHECK(invoke(space, {"interaction", "list", "--status", "done"}).code_ == static_cast<int>(cmdlib::exit_code::usage));
 }
 
-TEST_CASE("run list shows only the runs the principal owns (ADR-0014)", "[cli][e2e][principal]") {
+TEST_CASE("run list shows only the runs the principal owns", "[cli][e2e][principal]") {
   workspace space;
   space.write("done.lua", "return workflow.complete(workflow.input())\n");
   space.write(
@@ -316,7 +316,7 @@ TEST_CASE("run list shows only the runs the principal owns (ADR-0014)", "[cli][e
   CHECK(runs("carol", true) == 0);
 }
 
-TEST_CASE("serve refuses a database another daemon holds (ADR-0014)", "[cli][serve]") {
+TEST_CASE("serve refuses a database another daemon holds", "[cli][serve]") {
   workspace space;
   auto      held = centurion::engine::transport::daemon_lock::acquire(space.path("engine.db"));
   REQUIRE(held.has_value());
@@ -325,8 +325,7 @@ TEST_CASE("serve refuses a database another daemon holds (ADR-0014)", "[cli][ser
   CHECK(refused.err_ == std::format("error: conflict: database is served by pid {}\n", ::getpid()));
 }
 
-TEST_CASE("serve --idle-exit retires an idle daemon, removing its socket and releasing its lock (ADR-0026)",
-          "[cli][serve][idle]") {
+TEST_CASE("serve --idle-exit retires an idle daemon, removing its socket and releasing its lock", "[cli][serve][idle]") {
   workspace  space;
   auto const begun   = std::chrono::steady_clock::now();
   auto const retired = invoke(space, {"serve", "--idle-exit", "300ms"});
@@ -337,7 +336,7 @@ TEST_CASE("serve --idle-exit retires an idle daemon, removing its socket and rel
   CHECK_FALSE(std::filesystem::exists(space.path("engine.db.sock")));
   CHECK_FALSE(centurion::engine::transport::served_by(space.path("engine.db")).has_value());
 
-  // A value of the wrong kind is a parse error from the tree (ADR-0037): no handler runs, and the code is the usage code.
+  // A value of the wrong kind is a parse error from the tree: no handler runs, and the code is the usage code.
   for (auto const* bad : {"soon", "-1s", "1.5s", "10d", ""}) {
     auto const refused = invoke(space, {"serve", "--idle-exit", bad});
     INFO(bad);
@@ -346,7 +345,7 @@ TEST_CASE("serve --idle-exit retires an idle daemon, removing its socket and rel
   }
 }
 
-TEST_CASE("serve stops when a client sends daemon.stop, releasing its lock (ADR-0026)", "[cli][serve][idle]") {
+TEST_CASE("serve stops when a client sends daemon.stop, releasing its lock", "[cli][serve][idle]") {
   workspace  space;
   auto       served = std::async(std::launch::async, [&space] { return invoke(space, {"serve"}); });
   auto const socket = centurion::engine::transport::socket_path(space.path("engine.db"));
@@ -372,7 +371,7 @@ TEST_CASE("serve stops when a client sends daemon.stop, releasing its lock (ADR-
   CHECK_FALSE(centurion::engine::transport::served_by(space.path("engine.db")).has_value());
 }
 
-TEST_CASE("while a daemon serves the database, starts go through it, and --local is refused (ADR-0014)", "[cli][client]") {
+TEST_CASE("while a daemon serves the database, starts go through it, and --local is refused", "[cli][client]") {
   namespace rt        = centurion::engine::runtime;
   namespace transport = centurion::engine::transport;
   workspace space;
@@ -399,7 +398,7 @@ TEST_CASE("while a daemon serves the database, starts go through it, and --local
   CHECK(waited.out_.find("completed") != std::string::npos);
   CHECK(waited.out_.find(R"(result: {"n":1})") != std::string::npos);
 
-  // The daemon's principal is the CLI's (ADR-0027): reading the file as alice lists the run.
+  // The daemon's principal is the CLI's: reading the file as alice lists the run.
   auto const listed = invoke(space, {"--principal", "alice", "run", "list", "--all"});
   CHECK(listed.out_.find(waited.out_.substr(0, waited.out_.find(' '))) != std::string::npos);
 
@@ -413,7 +412,7 @@ TEST_CASE("while a daemon serves the database, starts go through it, and --local
   auto unnamed = invoke(space, {"--principal", "Alice Smith", "script", "run", space.path("echo.lua")});
   CHECK(unnamed.code_ == static_cast<int>(cmdlib::exit_code::usage));
 
-  // On the default engine version an activity nothing serves stays pending (ADR-0010), and --wait says so at once.
+  // On the default engine version an activity nothing serves stays pending, and --wait says so at once.
   auto const began = std::chrono::steady_clock::now();
   auto blocked     = invoke(space, {"--principal", "alice", "script", "run", space.path("act.lua"), "--wait", "--timeout", "60"});
   INFO(blocked.out_ << blocked.err_);
@@ -426,7 +425,7 @@ TEST_CASE("while a daemon serves the database, starts go through it, and --local
   REQUIRE(host->stop().has_value());
 }
 
-TEST_CASE("script run --modules freezes a modules directory, and definition modules lists it (ADR-0029)", "[cli][e2e][modules]") {
+TEST_CASE("script run --modules freezes a modules directory, and definition modules lists it", "[cli][e2e][modules]") {
   workspace space;
   space.write("sum/main.lua", R"lua(workflow.complete(json.encode({ total = require("lib.batch").total(2, 3) })))lua");
   space.write("sum/lib/batch.lua", "return { total = function(a, b) return a + b end }");
@@ -463,7 +462,7 @@ TEST_CASE("script run --modules freezes a modules directory, and definition modu
   CHECK(older.err_.find("modules need lua-5.5-v10 or later") != std::string::npos);
 }
 
-TEST_CASE("script run --modules goes through a daemon with its modules (ADR-0029)", "[cli][client][modules]") {
+TEST_CASE("script run --modules goes through a daemon with its modules", "[cli][client][modules]") {
   namespace rt        = centurion::engine::runtime;
   namespace transport = centurion::engine::transport;
   workspace space;
@@ -488,7 +487,7 @@ TEST_CASE("script run --modules goes through a daemon with its modules (ADR-0029
   REQUIRE(host->stop().has_value());
 }
 
-TEST_CASE("script run --grants starts a run holding them, locally and through a daemon (ADR-0030)", "[cli][e2e][grant]") {
+TEST_CASE("script run --grants starts a run holding them, locally and through a daemon", "[cli][e2e][grant]") {
   namespace rt        = centurion::engine::runtime;
   namespace transport = centurion::engine::transport;
   workspace space;
@@ -524,7 +523,7 @@ TEST_CASE("script run --grants starts a run holding them, locally and through a 
         std::vector<centurion::engine::store::capability_grant>{{.capability_ = "clock", .limits_json_ = "{}"}});
 }
 
-TEST_CASE("run effects lists a run's capability calls, and --effects sets what it records (ADR-0032)", "[cli][e2e][effects]") {
+TEST_CASE("run effects lists a run's capability calls, and --effects sets what it records", "[cli][e2e][effects]") {
   workspace space;
   space.write("done.lua", "workflow.complete('{}')");
   auto ran = invoke(space, {"script", "run", space.path("done.lua"), "--effects",
@@ -547,7 +546,7 @@ TEST_CASE("run effects lists a run's capability calls, and --effects sets what i
   CHECK(bad.err_.starts_with("error: --effects: "));
 }
 
-TEST_CASE("the daemon mode and wait options refuse what they don't take (ADR-0026)", "[cli][daemon-mode]") {
+TEST_CASE("the daemon mode and wait options refuse what they don't take", "[cli][daemon-mode]") {
   workspace space;
   auto      mode = invoke(space, {"--daemon", "sometimes", "run", "list"});
   CHECK(mode.code_ == static_cast<int>(cmdlib::exit_code::usage));
@@ -623,8 +622,7 @@ auto waiting_runs(workspace const& space) -> std::pair<std::string, std::string>
 
 } // namespace
 
-TEST_CASE("under join, answers, signals and run control go through the daemon serving the database (ADR-0026)",
-          "[cli][daemon-mode]") {
+TEST_CASE("under join, answers, signals and run control go through the daemon serving the database", "[cli][daemon-mode]") {
   workspace space;
   auto const [interaction_id, signal_run] = waiting_runs(space);
   auto daemon                             = test_daemon::start(space, {});
@@ -659,7 +657,7 @@ TEST_CASE("under join, answers, signals and run control go through the daemon se
   CHECK(other.err_.starts_with("error: not_found: "));
 }
 
-TEST_CASE("a daemon that withholds direct actions refuses them to join, and --daemon never still acts in-process (ADR-0099)",
+TEST_CASE("a daemon that withholds direct actions refuses them to join, and --daemon never still acts in-process",
           "[cli][daemon-mode]") {
   workspace space;
   auto const [interaction_id, signal_run] = waiting_runs(space);
@@ -689,7 +687,7 @@ TEST_CASE("a daemon that withholds direct actions refuses them to join, and --da
   CHECK(never_start.code_ == static_cast<int>(cmdlib::exit_code::failure));
   CHECK(never_start.err_.find("--daemon never is refused while a daemon serves it") != std::string::npos);
 
-  // The known gap of R75: under --daemon never an answer and a signal from the daemon's own uid are made in-process,
+  // A known gap: under --daemon never an answer and a signal from the daemon's own uid are made in-process,
   // past the daemon's route rule. Only a separate uid would close it.
   auto bypass = invoke(space, {"--daemon", "never", "interaction", "answer", interaction_id, "approve"});
   INFO(bypass.err_);
@@ -700,7 +698,7 @@ TEST_CASE("a daemon that withholds direct actions refuses them to join, and --da
   CHECK(bypass_signal.code_ == 0);
 }
 
-TEST_CASE("serve status and serve stop report and stop the daemon serving the database (ADR-0026)", "[cli][serve][daemon-mode]") {
+TEST_CASE("serve status and serve stop report and stop the daemon serving the database", "[cli][serve][daemon-mode]") {
   workspace space;
   CHECK(invoke(space, {"serve", "status"}).out_ == std::format("no daemon serves {}\n", space.path("engine.db")));
   CHECK(invoke(space, {"--json", "serve", "status"}).out_ == "{\"served\":false}\n");
@@ -732,7 +730,7 @@ TEST_CASE("serve status and serve stop report and stop the daemon serving the da
 namespace {
 
 // The command surface the tree declares, one line for each command path, positional and option, in the format of
-// command-surface.txt: the list the CLI11 wrapper registered before ADR-0037, kept as test data.
+// command-surface.txt: the list the CLI11 wrapper registered before the move to etcli-cpp, kept as test data.
 auto surface_of_tree() -> std::vector<std::string> {
   constexpr auto& tree    = cw::tree;
   auto            lines   = std::vector<std::string>{};
@@ -786,7 +784,7 @@ auto surface_of_file(std::string const& path) -> std::vector<std::string> {
 
 } // namespace
 
-TEST_CASE("the tree declares the command surface the CLI11 wrapper registered, and no other (ADR-0037)", "[cli][surface]") {
+TEST_CASE("the tree declares the command surface the CLI11 wrapper registered, and no other", "[cli][surface]") {
   auto const before = surface_of_file(CENTURION_WORKFLOW_SURFACE);
   auto const after  = surface_of_tree();
   REQUIRE_FALSE(before.empty());
@@ -806,7 +804,7 @@ TEST_CASE("the tree declares the command surface the CLI11 wrapper registered, a
   CHECK(before == after);
 }
 
-TEST_CASE("a value of the wrong kind is a parse error with the usage code, and no handler runs (ADR-0037)", "[cli][kinds]") {
+TEST_CASE("a value of the wrong kind is a parse error with the usage code, and no handler runs", "[cli][kinds]") {
   workspace  space;
   auto const usage = static_cast<int>(cmdlib::exit_code::usage);
   struct bad_value {
@@ -838,15 +836,14 @@ TEST_CASE("a value of the wrong kind is a parse error with the usage code, and n
   CHECK_FALSE(std::filesystem::exists(space.path("engine.db")));
 }
 
-TEST_CASE("a duration without a unit is seconds, and an unsigned option takes no sign (ADR-0037)", "[cli][kinds]") {
+TEST_CASE("a duration without a unit is seconds, and an unsigned option takes no sign", "[cli][kinds]") {
   workspace space;
   CHECK(invoke(space, {"--daemon", "never", "--daemon-wait", "5", "run", "list"}).code_ == 0);
   CHECK(invoke(space, {"--daemon", "never", "--daemon-wait", "250ms", "run", "list"}).code_ == 0);
   CHECK(invoke(space, {"--daemon", "never", "--daemon-wait", "2m", "run", "list"}).code_ == 0);
 }
 
-TEST_CASE("a handler's failure keeps its exit code and its stderr text through the failure hook (ADR-0037)",
-          "[cli][exit-codes]") {
+TEST_CASE("a handler's failure keeps its exit code and its stderr text through the failure hook", "[cli][exit-codes]") {
   workspace space;
   space.write("bundles/greet/bundle.json", manifest);
   space.write("bundles/greet/main.lua", "return workflow.complete(workflow.input())\n");
@@ -874,7 +871,7 @@ TEST_CASE("a handler's failure keeps its exit code and its stderr text through t
   CHECK(missing.err_ == "error: workflow run no-such-run does not exist\n");
 }
 
-TEST_CASE("the help page quoted in docs/cli.md is the one the binary writes (ADR-0037)", "[cli][help]") {
+TEST_CASE("the help page quoted in docs/cli.md is the one the binary writes", "[cli][help]") {
   auto guide = std::ifstream{CENTURION_WORKFLOW_CLI_GUIDE};
   REQUIRE(guide.good());
   auto const text   = std::string{std::istreambuf_iterator<char>{guide}, std::istreambuf_iterator<char>{}};

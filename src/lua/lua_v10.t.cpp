@@ -1,4 +1,4 @@
-// The `lua-5.5-v10` surface (ADR-0029): `require(name)` loads one of the definition's frozen modules. A module runs
+// The `lua-5.5-v10` surface: `require(name)` loads one of the definition's frozen modules. A module runs
 // once per evaluation, in the workflow's sandbox and under its budget, and its return value is cached.
 #include <catch2/catch_test_macros.hpp>
 
@@ -47,7 +47,7 @@ auto evaluate(std::string source, std::vector<store::definition_module> modules,
   return std::move(*result);
 }
 
-// Requires @p name under `pcall` and completes with the error message, which ADR-0029 makes catchable.
+// Requires @p name under `pcall` and completes with the error message, which `require` makes catchable.
 auto caught(std::string_view name, std::vector<store::definition_module> modules) -> std::string {
   auto const result = evaluate(std::format(R"lua(
 local ok, err = pcall(require, "{}")
@@ -65,7 +65,7 @@ TEST_CASE("lua-5.5-v10 names its engine version", "[lua][v10]") {
   CHECK(lua::engine_version(lua::host_api::durable_v10) == "lua-5.5-v10");
 }
 
-TEST_CASE("require returns a module's value, and dotted names are flat keys (ADR-0029)", "[lua][v10][modules]") {
+TEST_CASE("require returns a module's value, and dotted names are flat keys", "[lua][v10][modules]") {
   auto const result = evaluate(R"lua(
 local batch = require("lib.batch")
 local util = require("util")
@@ -77,7 +77,7 @@ workflow.complete(json.encode({ size = batch.size(util.double(3)) }))
   CHECK(result.result_json_ == std::optional<std::string>{R"({"size":7})"});
 }
 
-TEST_CASE("a module runs once per evaluation, and one that returns nothing is true (ADR-0029)", "[lua][v10][modules]") {
+TEST_CASE("a module runs once per evaluation, and one that returns nothing is true", "[lua][v10][modules]") {
   auto const result = evaluate(R"lua(
 local counter = require("counter")
 counter.n = counter.n + 1
@@ -89,7 +89,7 @@ workflow.complete(json.encode({ n = again.n, same = counter == again, quiet = re
   CHECK(result.result_json_ == std::optional<std::string>{R"({"n":1,"quiet":true,"same":true})"});
 }
 
-TEST_CASE("a module may require another, and a cycle fails the evaluation (ADR-0029)", "[lua][v10][modules]") {
+TEST_CASE("a module may require another, and a cycle fails the evaluation", "[lua][v10][modules]") {
   auto const chained = evaluate(R"lua(workflow.complete(json.encode({ v = require("a").v })))lua",
                                 {module("a", "return { v = require('b') + 1 }"), module("b", "return 41")});
   REQUIRE(chained.status_ == workflow::evaluation_status::completed);
@@ -103,8 +103,7 @@ TEST_CASE("a module may require another, and a cycle fails the evaluation (ADR-0
   CHECK(uncaught.status_ == workflow::evaluation_status::failed);
 }
 
-TEST_CASE("require refuses a module the definition doesn't freeze, and reports one that doesn't load (ADR-0029)",
-          "[lua][v10][modules]") {
+TEST_CASE("require refuses a module the definition doesn't freeze, and reports one that doesn't load", "[lua][v10][modules]") {
   auto const unknown = caught("missing", {module("present", "return 1")});
   CHECK(unknown.find("module 'missing' is not in this workflow's definition") != std::string::npos);
 
@@ -115,7 +114,7 @@ TEST_CASE("require refuses a module the definition doesn't freeze, and reports o
   CHECK(raising.find("boom") != std::string::npos);
 }
 
-TEST_CASE("a module that failed isn't cached: requiring it again fails again, not as a cycle (ADR-0029)", "[lua][v10][modules]") {
+TEST_CASE("a module that failed isn't cached: requiring it again fails again, not as a cycle", "[lua][v10][modules]") {
   auto const result = evaluate(R"lua(
 local first_ok, first = pcall(require, "flaky")
 local second_ok, second = pcall(require, "flaky")
@@ -127,7 +126,7 @@ workflow.complete(json.encode({ first = first_ok, second = second_ok, first_err 
         std::optional<std::string>{R"({"first":false,"first_err":"not today","second":false,"second_err":"not today"})"});
 }
 
-TEST_CASE("a module can't load bytecode or escape the sandbox (ADR-0029)", "[lua][v10][modules]") {
+TEST_CASE("a module can't load bytecode or escape the sandbox", "[lua][v10][modules]") {
   auto const escaped = evaluate(R"lua(workflow.complete(json.encode({ io = require("probe") })))lua",
                                 {module("probe", "return io == nil and os == nil and load == nil and package == nil")});
   REQUIRE(escaped.status_ == workflow::evaluation_status::completed);
@@ -137,13 +136,13 @@ TEST_CASE("a module can't load bytecode or escape the sandbox (ADR-0029)", "[lua
   CHECK(binary.find("module 'bin' does not load") != std::string::npos);
 }
 
-TEST_CASE("module code counts against the evaluation's instruction budget (ADR-0029)", "[lua][v10][modules]") {
+TEST_CASE("module code counts against the evaluation's instruction budget", "[lua][v10][modules]") {
   auto const spun = evaluate(R"lua(require("spin") workflow.complete("{}"))lua", {module("spin", "while true do end")},
                              lua::host_api::durable_v10, lua::sandbox_limits{.instructions_ = 100'000});
   REQUIRE(spun.status_ == workflow::evaluation_status::failed);
 }
 
-TEST_CASE("lua-5.5-v9 has no require, even with modules frozen (ADR-0029)", "[lua][v10][modules]") {
+TEST_CASE("lua-5.5-v9 has no require, even with modules frozen", "[lua][v10][modules]") {
   auto const result = evaluate(R"lua(workflow.complete(json.encode({ absent = require == nil })))lua",
                                {module("util", "return 1")}, lua::host_api::durable_v9);
   REQUIRE(result.status_ == workflow::evaluation_status::completed);

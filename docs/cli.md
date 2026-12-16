@@ -3,8 +3,7 @@
 `centurion-workflow` runs the engine in-process against one SQLite file. A
 command that needs workflows to make progress (`--wait`) runs the engine's
 scheduler itself, and every other command reads or writes the store and exits.
-`serve` is the engine daemon
-([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md)): it owns the database and
+`serve` is the engine daemon: it owns the database and
 serves the [protocol](protocol.md) on a socket. While a daemon serves the
 database, starts, answers, signals and run control go through it ([client
 mode](#client-mode)); `--daemon auto` starts one on demand when none does.
@@ -14,8 +13,8 @@ time because the database is in WAL mode.
 The binary lives in `src/cmds/centurion-workflow/` ([layout](#layout)). Its
 command line is an [etcli-cpp](https://github.com/locusipse/etcli-cpp) tree
 ([help and errors](#help-and-errors)). It drives `centurion.engine.runtime`
-([architecture](https://github.com/locusipse/products/blob/main/centurion/architecture/engine-architecture.md#module-map)). This page is a specialized part
-of the engine's [spec](https://github.com/locusipse/products/blob/main/centurion/specs/engine-spec.md).
+([source layout](../README.md#source-layout)). This page is the reference for
+the CLI and for the Lua host surfaces the engine serves.
 
 ## Global options
 
@@ -48,13 +47,13 @@ paths, `--daemon` and `interaction list --status` choose among their words,
 | `script run <file> [--input JSON] [--engine-version V] [--modules DIR] [--grants JSON] [--effects JSON] [--wait] [--timeout S] [--local]` | install the script as a `generated` definition named `script:<stem>` and start a run of it, owned by the principal; through the daemon when one serves the database ([client mode](#client-mode)). `--modules` freezes every other `.lua` file under `DIR` as one of its [modules](#lua-modules), on `lua-5.5-v10` and later. `--grants` gives the run its [capability grants](#capabilities-and-grants) |
 | `definition modules <id> [--source NAME]` | the [modules](#lua-modules) a definition froze, each with its digest, or with `--source` one module's stored source |
 | `run start <name[@ver]> [--input JSON] [--key K] [--effects JSON] [--wait] [--timeout S] [--local]` | start a bundle run: the published version, or the version named; through the daemon when one serves the database. `--effects` sets what its [effect log](#the-effect-log) records |
-| `run list [--all]` | the runs the principal owns that aren't finished, or all the runs it owns, newest first; other principals' runs never appear ([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md#principals-and-isolation)). An operator who wants every run reads the file with `run export` or SQL |
+| `run list [--all]` | the runs the principal owns that aren't finished, or all the runs it owns, newest first; other principals' runs never appear. An operator who wants every run reads the file with `run export` or SQL |
 | `run show <id>` | one run: status, result, error, its [grants](#capabilities-and-grants), and its pending activities, marked by whether this binary serves them |
 | `run history <id>` | the run's event history |
 | `run effects <id> [--activity ID]` | the run's capability calls from its [effect log](#the-effect-log), oldest first: each with its activity and position, capability, version and implementation, state, rule and timing, and its recorded input, output or failure; `--json` gives them as the protocol's `run.effects` does |
 | `run prune-effects` | drop the payloads each run's retention allows, and say how many calls lost them |
 | `run pause` / `run resume` / `run cancel <id> [--lineage REF] [--key K]`; `run cancel` also `[--reason TEXT]` | durable run control, authorized against the run's owners; through the daemon when one serves the database. `--reason` is the reason recorded with the control, "cancel requested from the command line" when not given |
-| `run signal <id> <name> [--payload JSON] [--lineage REF] [--key K]` | send a signal to the run's inbox, authorized against the run's owners and idempotent by key; prints the signal, its ordinal, and whether it was `delivered` to a waiting receive or `queued` ([ADR-0022](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0022-signals.md)); through the daemon when one serves the database |
+| `run signal <id> <name> [--payload JSON] [--lineage REF] [--key K]` | send a signal to the run's inbox, authorized against the run's owners and idempotent by key; prints the signal, its ordinal, and whether it was `delivered` to a waiting receive or `queued`; through the daemon when one serves the database |
 | `interaction list [--status S] [--lineage REF]` | the interactions (`workflow.interact`) of runs the principal owns, oldest first: `pending` by default, or `answered`, `expired` or `cancelled`; each with its prompt and what it takes |
 | `interaction answer <id> <answer> [--lineage REF] [--key K]` | answer one: `approve` or `reject`, one of a choice's options, or any text for a question. An answer it doesn't take exits with the usage code. A run waiting on it becomes runnable, and continues at the next scheduler pass. Through the daemon when one serves the database |
 | `run replay <id> [--source FILE]` | re-evaluate the run against its frozen source, or against `FILE`, and report any divergence; read-only |
@@ -105,8 +104,7 @@ An unknown bundle, an unauthorized principal and a retired version all get
 the same `not_found` answer, so a start can't discover what is installed.
 Refusals are recorded under the request identity (principal and `--key`), so
 retrying a refused or accepted request returns the same answer. Reusing a key
-for a different start is a conflict. These rules come from Centurion's
-ADR-0047 and ADR-0055, and the bundle tables are described in the
+for a different start is a conflict. The bundle tables are described in the
 [data model](data-model.md).
 
 `run pause`, `run resume` and `run cancel` send the run's last event
@@ -122,9 +120,7 @@ retries under a new one.
 `lua-5.5-v0` to `lua-5.5-v2` are always served. `lua-5.5-v3` and `lua-5.5-v4`
 resolve extension activity contracts, so they are served only when a
 consumer supplies an `extension::registry`. `lua-5.5-v5` adds a
-standard-library subset, `json`
-([ADR-0007](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0007-lua-v5-standard-library-and-json.md)) and `regex`
-([ADR-0008](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0008-regular-expressions-over-re2.md)), and is always
+standard-library subset, `json` and `regex`, and is always
 served. Without extensions it resolves no contracts, so a v5 script can
 complete, interact and hold, but scheduling an activity fails it with
 `unknown_contract`. `script` commands default to `lua-5.5-v4` when the
@@ -132,8 +128,7 @@ runtime has extensions and to `lua-5.5-v2` otherwise; pass
 `--engine-version lua-5.5-v5` to use v5.
 
 `lua-5.5-v6` is v5 plus `workflow.child`, `workflow.children`,
-`workflow.child_result` and `workflow.start`
-([ADR-0015](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0015-child-workflows-and-fan-out.md)), and is always
+`workflow.child_result` and `workflow.start`, and is always
 served. A child names an installed bundle (`name` for the published
 version, `name@N` for one), and the run's owner must be authorized for it.
 Each scheduler pass starts children, resolves groups, cancels the children
@@ -143,21 +138,19 @@ that waits on its children as `waiting_children`.
 
 `lua-5.5-v7` is v6 plus an options table on `workflow.activity` (`retry`,
 `attempt_timeout_ms`, `timeout_ms`), `workflow.try_activity`, which returns
-a failed step as `nil, error`, and `workflow.fail(error_json)`
-([ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0020-call-options-and-failures-as-values.md)). It is always
+a failed step as `nil, error`, and `workflow.fail(error_json)`. It is always
 served. A call's options are frozen with its command; a call without them
 keeps v6's behaviour, where the handler alone decides whether to retry.
 
 `lua-5.5-v8` is v7 plus `workflow.sleep(key, ms)` and
-`workflow.sleep_until(key, epoch_ms)` ([ADR-0021](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0021-durable-timers.md)),
+`workflow.sleep_until(key, epoch_ms)`,
 and is always served. A sleep records a durable timer and the run waits as
 `waiting_timer`, holding no worker or lease; a scheduler pass fires it when
 due, and the call returns the recorded fire time in epoch milliseconds.
 `sleep` takes 0 to 30 days. `run list` shows a sleeping run as
 `waiting_timer`, and `--wait` keeps passing until its timer fires.
 
-`lua-5.5-v9` is v8 plus `workflow.receive(key, name [, {timeout_ms}])`
-([ADR-0022](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0022-signals.md)), and is always served. A receive takes the
+`lua-5.5-v9` is v8 plus `workflow.receive(key, name [, {timeout_ms}])`, and is always served. A receive takes the
 oldest signal of its name from the run's inbox and returns its payload JSON,
 or `nil` when its timeout ran out; `timeout_ms = 0` polls, and without a
 timeout it waits as long as it takes. A run with nothing to take waits as
@@ -168,12 +161,10 @@ a run waiting on that name takes it in the send's own transaction, and
 otherwise it stays in the inbox (at most 1,000 unread per run) for the next
 receive. A send to an ended run is refused.
 
-`lua-5.5-v10` is v9 plus `require(name)`
-([ADR-0029](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0029-lua-modules-frozen-with-the-run.md)), and is always
+`lua-5.5-v10` is v9 plus `require(name)`, and is always
 served; see [Lua modules](#lua-modules).
 
-`lua-5.5-v11` is v10 plus narrowed child grants
-([ADR-0030 §2](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0030-capabilities-and-grants-on-the-run.md)), and is always
+`lua-5.5-v11` is v10 plus narrowed child grants, and is always
 served: `workflow.children` takes `grants` on its spec and its items, and
 `workflow.child` and `workflow.start` take `{grants = {...}}` as a fourth
 argument; see [capabilities and grants](#capabilities-and-grants). The names
@@ -183,8 +174,7 @@ nondeterminism; a group that names none keeps the digest it had on v10.
 The engine's own binary registers no activities, so its runs can complete,
 interact, hold and release. A run that schedules an activity waits in
 `waiting_activity` until a process that serves that activity's type and
-effect class picks it up: a worker claims only what it serves
-([ADR-0010](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0010-claim-only-served-activities.md)). With `--wait`, such
+effect class picks it up: a worker claims only what it serves. With `--wait`, such
 a run returns at once as blocked (exit 4), with `blocked: it waits on
 activity type <type> (<effect>), which no handler in this process serves`.
 `run show` lists the run's pending activities and whether this binary serves
@@ -193,8 +183,7 @@ activities, and never takes the consumer's work.
 
 ### Lua modules
 
-On `lua-5.5-v10` and later a workflow can `require` Lua modules
-([ADR-0029](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0029-lua-modules-frozen-with-the-run.md)). They come from:
+On `lua-5.5-v10` and later a workflow can `require` Lua modules. They come from:
 
 - **The bundle:** every `.lua` file in the bundle directory, at any depth,
   other than the entry. A module is named by its path with `/` as `.` and
@@ -228,8 +217,7 @@ are not modules, and they have no `require`.
 ### Capabilities and grants
 
 A capability is the only code that touches the world, such as running a
-process or reading a file
-([ADR-0030](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0030-capabilities-and-grants-on-the-run.md)). A host
+process or reading a file. A host
 implements it in C++ and registers it in `runtime_options::capabilities_`,
 one per name. The engine ships the interface (`centurion.engine.capability`)
 and no capability.
@@ -256,8 +244,7 @@ capability enforces, as `[{"capability": "kv.lookup", "limits": {"keys":
   fails with `grant_refused` and the policy's reason. The engine has no
   policy of its own.
 
-A call reaches the capability with its **context**
-([ADR-0036](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0036-calling-run-provenance-in-capability-context.md)): the
+A call reaches the capability with its **context**: the
 run, activity, attempt and position, a cancellation token and deadline, and
 who is calling. `root_run_id_` is the root of the run's tree (a root run's own
 id; a child run and a continued run carry their root's; a run started with
@@ -276,8 +263,7 @@ script chose. The origin says how a definition entered the engine, not that
 anyone reviewed it, and neither field says who chose the run's input. A context
 a host builds without a run reads `generated`. `activity_type_` is the
 registered type of the activity making the call, such as `name@1`, the same
-for every call of an attempt and empty in a context nobody filled
-([ADR-0122](https://github.com/locusipse/products/blob/4e556de47a3598c402463b3e1310aff2380bf08c/centurion/adrs/0122-the-calling-activity-in-the-capability-context.md)),
+for every call of an attempt and empty in a context nobody filled,
 so a host can observe or admit a capability's calls by the activity that makes
 them. The fields are not recorded in the effect log and change no grant rule.
 
@@ -292,8 +278,7 @@ lists a run's grants.
 
 ### The effect log
 
-Every capability call a run makes is recorded in its **effect log**
-([ADR-0032](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0032-the-effect-log.md)), a stream beside the history that
+Every capability call a run makes is recorded in its **effect log**, a stream beside the history that
 replay never reads. A native handler gets an attempt's calls from
 `runtime::attempt_calls_for(claim, cancellation)`; each `call(name, input)`
 checks the run's grant, writes the call `started`, calls the capability, and
@@ -318,8 +303,7 @@ start's `effects`):
 - `retention_ms`: once a call's activity is settled and this long has
   passed since the call settled, `run prune-effects` drops its payloads and
   keeps the row. Without it, payloads are kept.
-- `unclear` and `park_timeout_ms`: what an unclear once call does
-  ([ADR-0031](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0031-lua-activities-over-capabilities.md)); `park` by
+- `unclear` and `park_timeout_ms`: what an unclear once call does; `park` by
   default.
 
 The budget's `effect_log_bytes` (default 64 MiB) caps the payload bytes a run
@@ -330,13 +314,12 @@ run's calls.
 ### Lua activities
 
 A Lua activity is an activity contract whose implementation is Lua code over
-the run's capabilities
-([ADR-0031](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0031-lua-activities-over-capabilities.md)). The host
+the run's capabilities. The host
 registers it with `registry::register_lua_activity(descriptor, source)`: the
 source, the modules it may `require`, the surface it was written for
 (`lua-5.5-activity-v1`) and, optionally, its own memory and instruction
 ceilings. Its effect class must be `idempotent`. A workflow calls it as it
-calls any activity, with `workflow.activity(...)` and ADR-0020's options;
+calls any activity, with `workflow.activity(...)` and its call options;
 nothing changes on the workflow side. The `lua-activity`
 [example](../src/examples/lua-activity/README.md) shows one.
 
@@ -394,20 +377,18 @@ so a call made after a drain returns waits for the next one.
 
 A command that starts a run (`run start`, `script run`) or acts on one
 (`interaction answer`, `run signal`, `run pause`, `run resume`, `run cancel`)
-reaches the daemon as `--daemon` says
-([ADR-0026](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0026-on-demand-daemon-and-idle-retirement.md)):
+reaches the daemon as `--daemon` says:
 
 | `--daemon` | When a daemon serves the database (its lock is held) | When none does |
 |---|---|---|
 | `never` | a start is refused; an answer, signal or control is made in-process | in-process |
-| `join` (the default) | through that daemon | in-process ([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md)) |
+| `join` (the default) | through that daemon | in-process |
 | `auto` | through that daemon, if it is this binary's | start one on demand, then go through it |
 
 Through a daemon:
 
 - The command connects to `<database>.sock` with `--principal` as the scope,
-  so the run's owner is the same principal as in-process
-  ([ADR-0027](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0027-own-uid-callers-are-principals-by-scope.md)). A
+  so the run's owner is the same principal as in-process. A
   `--principal` that can't be a scope (1 to 64 of `a-z`, `0-9`, `.`, `_`
   and `-`) is a usage error.
 - A start: the daemon starts the run and evaluates it, with the activities it
@@ -425,8 +406,7 @@ Through a daemon:
   lineage, so `--lineage` is a usage error through a daemon.
 - A refusal prints as `error: <code>: <message>`, with the protocol's code,
   and exits 1; `invalid` exits 2. A daemon may withhold `interaction.answer`
-  and `run.signal` from socket callers
-  ([ADR-0099](https://github.com/locusipse/products/blob/main/centurion/adrs/0099-a-daemon-may-withhold-direct-actions.md)):
+  and `run.signal` from socket callers:
   they are then `error: unsupported: this daemon does not serve <op>`.
 - A daemon that holds the lock but doesn't answer yet (starting, or retiring
   with its socket gone) is waited for, up to `--daemon-wait`. One that
@@ -442,11 +422,9 @@ Under `never`:
 - An answer, signal or control is made in-process, as before client mode
   covered them. The store is safe to write beside a daemon, so this is
   allowed; it is also the route that a daemon withholding direct actions
-  doesn't see. Within one uid that is a route rule, not an authority
-  ([ADR-0027](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0027-own-uid-callers-are-principals-by-scope.md)).
+  doesn't see. Within one uid that is a route rule, not an authority.
 
-Under `auto` ([starting on
-demand](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0026-on-demand-daemon-and-idle-retirement.md#starting-on-demand)):
+Under `auto` (starting on demand):
 
 - When no daemon serves the database, the command starts the binary's
   daemon command, detached, as `<program> --database <database> <words>
@@ -470,7 +448,7 @@ default socket.
 ## Telemetry
 
 `centurion-workflow`, including `serve`, exports OpenTelemetry when its
-environment asks for it (ADR-0104, proposed in change P-82; the module is in
+environment asks for it (the module is in
 [libraries](libs/README.md#centurionenginetelemetry)):
 
 | Variable | Meaning |
@@ -509,14 +487,12 @@ in flight and nothing it can dispatch, and no timer or expiry falls before
 needs a resume, is blocked. The run prints as usual, the reason follows on
 stderr, and the exit code is 4. Only a run that is still moving when
 `--timeout` passes is an error (`did not settle in time`, exit 1). This is
-the `command` scheduling policy
-([ADR-0009](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0009-runtime-scheduling-policies.md)).
+the `command` scheduling policy.
 
 A command's recovery leaves alone a run another process is evaluating: that
 process holds an evaluation lease on it, and the command waits for the lease
 to end or the run to move. If that process died, the command takes the run
-back once its lease expires, 30 seconds at most by default
-([ADR-0018](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0018-evaluation-leases.md)).
+back once its lease expires, 30 seconds at most by default.
 
 ## Help and errors
 
@@ -578,7 +554,7 @@ only the parser's own messages are etcli-cpp's.
 ## Layout
 
 ```text
-src/commands/                      centurion.engine.commands: the command families (ADR-0025, ADR-0037)
+src/commands/                      centurion.engine.commands: the command families
   commands.cppm                    exports every family, and engine_entries(session&)
   tree.cppm                        the capacity profile, declare, tree_defaults, global_options, field(), handlers_of()
   context.cppm                     exit codes, the per-invocation context, the session, the failure hook
@@ -594,13 +570,15 @@ src/commands/                      centurion.engine.commands: the command famili
 src/cmds/centurion-workflow/
   main.cpp                         telemetry, then runs the application
   application.cppm                 tree: centurion-workflow's global options plus every family; run()
-  command-surface.txt              the command paths and option names taken before ADR-0037, as test data
+  command-surface.txt              the command paths and option names from before the commands became etcli-cpp trees, as test data
   centurion_workflow.t.cpp         end-to-end tests, and the surface test, through run()
-src/examples/custom-cli/           a consumer's own command line: some families and a command of its own
+src/examples/custom-cli/           a consumer's own command line: some families, a command of its own and one in `run`'s group
 ```
 
 Each `handlers/<domain>/` directory owns one command family, in three
-parts. `<domain>_family()` returns its subtree, a compile-time value. `<domain>_entries(session&)`
+parts. `<domain>_family()` returns its subtree, a compile-time value, and takes a
+consumer's extra subcommands for its group
+([building another binary](#building-another-binary)). `<domain>_entries(session&)`
 returns its handlers, bound to a [session](#building-another-binary), as a
 tuple of `etcli::on<"path">(handler)` entries. The handlers behind them take
 `(context&, <command>_arguments const&)` and return an `exit_code`: the
@@ -608,8 +586,7 @@ entries read the command's typed values from the invocation
 (`field<"--input">(call)`) and the session opens a fresh `context` for each
 invocation from the global options.
 
-The families are public API ([ADR-0025](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0025-consumer-binaries-share-the-engine-commands.md),
-revised by [ADR-0037](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0037-commands-as-etcli-cpp-trees.md)):
+The families are public API:
 any binary built on [etcli-cpp](https://github.com/locusipse/etcli-cpp) may
 compose them, and this page documents them once for all of them. An
 incompatible change to a command, option, exit code or `--json` output raises
@@ -625,8 +602,8 @@ runtime composition that carries its extensions
 (`runtime_options::extensions_`, which turns on the contract-resolving host
 surfaces) goes to a `session`, and the session builds the options `etcli::run`
 takes. The [custom-cli example](../src/examples/custom-cli/README.md) is a
-complete binary that composes `db`, `bundle` and `run` with one command of its
-own; these are its pieces.
+complete binary that composes `db`, `bundle` and `run` with a command of its own
+and a command in `run`'s group; these are its pieces.
 
 The defaults that sit in the tree are a constant, because the tree is
 (`tree_defaults`). The ones that don't (the daemon `--daemon auto` starts, its
@@ -646,7 +623,7 @@ shared options and `global_options` are generic over it (`db_family<Caps>()`,
 `global_options<defaults, Caps>()`, `declare_for<Caps>`), and the default,
 `tree_capacities`, is the one `centurion-workflow` uses, so a call without
 `<Caps>` gives that profile. A binary chooses its own when its tree is larger
-or smaller than the default; this one needs fewer commands:
+or smaller than the default; this one needs fewer commands (24):
 
 ```cpp
 inline constexpr etcli::capacities capacities{.max_text_          = 80,
@@ -668,17 +645,19 @@ The tree places each family's subtree under the root, next to the global options
 every binary has) and any command of its own:
 
 ```cpp
-inline constexpr auto tree = declare::cmd(
-    {.name_        = "custom-cli",
-     .summary_     = "A command line built from some of the engine's commands",
-     .options_     = commands::global_options<defaults, capacities>(),
-     .subcommands_ = declare::subcommands(
-         commands::db_family<capacities>(), commands::bundle_family<capacities>(), commands::run_family<capacities>(),
-         declare::cmd({.name_    = "tally",
-                       .summary_ = "count the runs the principal owns",
-                       .options_ = declare::options(declare::opt({.long_name_   = "--live",
-                                                                  .description_ = "only runs that are not finished",
-                                                                  .value_       = etcli::value_kind::boolean}))}))});
+inline constexpr auto tree =
+    declare::cmd({.name_        = "custom-cli",
+                  .summary_     = "A command line built from some of the engine's commands",
+                  .options_     = commands::global_options<defaults, capacities>(),
+                  .subcommands_ = declare::subcommands(
+                      commands::db_family<capacities>(), commands::bundle_family<capacities>(),
+                      commands::run_family<capacities>(
+                          declare::cmd({.name_ = "latest", .summary_ = "show the newest run the principal owns"})),
+                      declare::cmd({.name_    = "tally",
+                                    .summary_ = "count the runs the principal owns",
+                                    .options_ = declare::options(declare::opt({.long_name_   = "--live",
+                                                                               .description_ = "only runs that are not finished",
+                                                                               .value_       = etcli::value_kind::boolean}))}))});
 ```
 
 A command of its own declares its options with kinds
@@ -716,6 +695,57 @@ auto tally(cmd::context& invocation, tally_arguments const& arguments) -> cmd::e
 }
 ```
 
+A family function takes, after its capacity profile, subcommands of the
+consumer's own and places them in the family's group, after the engine's
+commands.
+The tree above adds `run latest` to the engine's `run` group this way. Every
+family function takes them: `db_family`, `bundle_family`,
+`script_family`, `definition_family`, `run_family`, `interaction_family` and
+`serve_family`. Called with none, it returns the engine's own subtree, as
+`centurion-workflow` uses it. The signature is
+
+```cpp
+template <etcli::capacities Caps = tree_capacities, std::same_as<etcli::command_tree<Caps>>... Extra>
+[[nodiscard]] consteval auto run_family(Extra... extra) -> etcli::command_tree<Caps>;
+```
+
+so each extra command is a `declare_for<Caps>::cmd(...)` in the same profile,
+and one may itself have subcommands. The engine's help for the group lists the
+engine's commands, then the consumer's. A consumer cannot replace or remove one
+of the engine's commands: a name the group already has, an engine command's or
+another extra's, makes `etcli::valid` fail, which stops the build wherever the
+tree is used (`commands.t.cpp` checks it with `STATIC_CHECK_FALSE`).
+
+The extra commands' handlers are the consumer's, written as for a command of
+its own and composed in the same table with `handlers_of`, beside the
+family's entries (`run_entries` still binds `run` and the engine's `run`
+commands). `run latest` reads no values, so its handler is a plain function,
+bound with `handle`:
+
+```cpp
+// `run latest`: a command of this binary's in the engine's `run` group. It reads no values of its own, so the handler is
+// plain; it opens the same context as the engine's `run` commands.
+auto run_latest(cmd::context& invocation) -> cmd::exit_code {
+  auto host = runtime::runtime::open(invocation.options_);
+  if (!host) {
+    invocation.failure_ = std::format("error: {}", host.error().message());
+    return cmd::exit_code::failure;
+  }
+  auto runs = host->workflows().owned_runs_page(invocation.principal_,
+                                                store::run_filter{.live_only_ = false, .status_ = std::nullopt}, std::nullopt, 1);
+  if (!runs) {
+    invocation.failure_ = std::format("error: {}", runs.error().message());
+    return cmd::exit_code::failure;
+  }
+  if (runs->empty()) {
+    invocation.failure_ = "error: the principal owns no run";
+    return cmd::exit_code::failure;
+  }
+  invocation.out_ << runs->front().id_ << '\n' << std::flush;
+  return cmd::exit_code::ok;
+}
+```
+
 `run` builds the session, then one handler table from the entries of the
 families and of the command, and runs it. `handlers_of<tree>` is checked by
 etcli when it compiles: a path that names no command, a command named twice
@@ -724,12 +754,12 @@ whose subtree the tree lacks does too.
 
 ```cpp
 auto run(std::span<char const* const> argv, std::ostream& out, std::ostream& err) -> int {
-  auto       host = cmd::session{runtime::runtime_options{}, out, err};
-  auto const table =
-      cmd::handlers_of<tree>(etcli::on<"">(cmd::group(host)), cmd::db_entries(host), cmd::bundle_entries(host),
-                             cmd::run_entries(host), etcli::on<"tally">(cmd::handle(host, &tally, [](auto const& call) {
-                               return tally_arguments{cmd::field<"--live">(call)};
-                             })));
+  auto       host  = cmd::session{runtime::runtime_options{}, out, err};
+  auto const table = cmd::handlers_of<tree>(etcli::on<"">(cmd::group(host)), cmd::db_entries(host), cmd::bundle_entries(host),
+                                            cmd::run_entries(host), etcli::on<"run latest">(cmd::handle(host, &run_latest)),
+                                            etcli::on<"tally">(cmd::handle(host, &tally, [](auto const& call) {
+                                              return tally_arguments{cmd::field<"--live">(call)};
+                                            })));
   return etcli::run(tree, table, etcli::borrowed_arguments::from_process(static_cast<int>(argv.size()), argv.data()),
                     host.run_options());
 }
@@ -790,6 +820,6 @@ consumer with an activity and a bundle is the
 ## Not yet
 
 What the CLI doesn't do yet (`run history --follow`, bundles embedded in a
-consumer's binary, both from the [extraction plan](extraction-plan.md#4-the-engine-cli))
-is listed with the rest of the engine's unbuilt work in the spec's
-[Not built yet](https://github.com/locusipse/products/blob/main/centurion/specs/engine-spec.md#not-built-yet).
+consumer's binary, both planned in the [extraction plan](extraction-plan.md#4-the-engine-cli))
+is listed with the rest of the engine's unbuilt work in
+[use cases](use-cases.md#not-supported-yet).

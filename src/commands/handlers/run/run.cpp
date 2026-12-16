@@ -27,7 +27,7 @@ auto run_start(context& invocation, run_start_arguments const& arguments) -> exi
     return *refused;
   }
   if (through_daemon(invocation, arguments.local_)) {
-    // Client mode (ADR-0014, ADR-0026): the daemon starts the run, and evaluates it.
+    // Client mode: the daemon starts the run, and evaluates it.
     auto input = json::document::parse(arguments.input_);
     if (!input) {
       return refuse(invocation, exit_code::usage, "error: --input is not JSON");
@@ -109,7 +109,7 @@ auto run_show(context& invocation, run_id_arguments const& arguments) -> exit_co
   }
   print_run(invocation, **run);
   if (!invocation.json_) {
-    // What the run may use (ADR-0030).
+    // What the run may use.
     auto grants = host->workflows().grants((**run).id_);
     if (!grants) {
       return fail(invocation, grants.error().message());
@@ -118,7 +118,7 @@ auto run_show(context& invocation, run_id_arguments const& arguments) -> exit_co
       invocation.out_ << std::format("  grant: {}{}\n", grant.capability_,
                                      grant.limits_json_ == "{}" ? std::string{} : std::format(" {}", grant.limits_json_));
     }
-    // Pending activities, and whether this binary would run them (ADR-0010).
+    // Pending activities, and whether this binary would run them.
     auto pending = host->pending_activities((**run).id_);
     if (!pending) {
       return fail(invocation, pending.error());
@@ -154,7 +154,7 @@ auto run_history(context& invocation, run_id_arguments const& arguments) -> exit
   return exit_code::ok;
 }
 
-// ADR-0032: a run's capability calls, one line each, or as JSON.
+// A run's capability calls, one line each, or as JSON.
 auto run_effects(context& invocation, run_effects_arguments const& arguments) -> exit_code {
   auto host = open_runtime(invocation);
   if (!host) {
@@ -325,7 +325,7 @@ auto run_cancel(context& invocation, run_control_arguments const& arguments) -> 
 
 namespace {
 
-// ADR-0022: sends a signal to a run's inbox. A run waiting on its name takes it at once; otherwise it waits there.
+// Sends a signal to a run's inbox. A run waiting on its name takes it at once; otherwise it waits there.
 // Prints a send as `run signal` does, in-process or through a daemon.
 auto print_signal(context& invocation, std::string_view signal_id, std::uint64_t ordinal, bool delivered, bool replayed)
     -> exit_code {
@@ -349,7 +349,7 @@ auto print_signal(context& invocation, std::string_view signal_id, std::uint64_t
   return exit_code::ok;
 }
 
-// `run.signal` through the daemon (ADR-0097): none when it goes ahead in-process.
+// `run.signal` through the daemon: none when it goes ahead in-process.
 auto signal_through_daemon(run_signal_arguments const& arguments, context& invocation) -> std::optional<exit_code> {
   if (!through_daemon(invocation)) {
     return std::nullopt;

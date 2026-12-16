@@ -1,5 +1,5 @@
 // Verifies the scheduler's workflow steps: shutdown with an evaluation in flight, and waking on a
-// commit notification instead of a poll (ADR-0009). Both cases moved from the workflow supervisor's
+// commit notification instead of a poll. Both cases moved from the workflow supervisor's
 // tests.
 #include <catch2/catch_test_macros.hpp>
 
@@ -80,7 +80,7 @@ auto capture_scheduler(centurion::engine::scheduler::scheduler& scheduler, centu
 
 } // namespace
 
-// ADR-0016: the stop hands the run back (suspended, then resumed) instead of leaving it `running` until recovery.
+// The stop hands the run back (suspended, then resumed) instead of leaving it `running` until recovery.
 TEST_CASE("stopping the scheduler hands back an in-flight evaluation's run", "[scheduler][workflow][shutdown]") {
   workflow_workspace                              workspace;
   auto                                            database = open_database(workspace.database_path());
@@ -132,7 +132,7 @@ TEST_CASE("stopping the scheduler hands back an in-flight evaluation's run", "[s
 }
 
 // ---------------------------------------------------------------------------
-// Scenario 1494 — the loop wakes before its fallback interval when a notifier
+// The loop wakes before its fallback interval when a notifier
 // hint arrives.  Uses manual_executor so the test drives time deterministically.
 // ---------------------------------------------------------------------------
 TEST_CASE("the scheduler wakes early on a notifier hint before its fallback interval", "[scheduler][workflow][notify][wake]") {

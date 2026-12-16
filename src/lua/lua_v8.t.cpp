@@ -1,4 +1,4 @@
-// The `lua-5.5-v8` surface (ADR-0021): `workflow.sleep` and `workflow.sleep_until` are one durable command each. A new
+// The `lua-5.5-v8` surface: `workflow.sleep` and `workflow.sleep_until` are one durable command each. A new
 // one stops the evaluation; a recorded one that fired returns its fire time.
 #include <catch2/catch_test_macros.hpp>
 
@@ -46,7 +46,7 @@ TEST_CASE("lua-5.5-v8 names its engine version", "[lua][v8]") {
   CHECK(lua::engine_version(lua::host_api::durable_v8) == "lua-5.5-v8");
 }
 
-TEST_CASE("a new sleep stops the evaluation with its command (ADR-0021)", "[lua][v8][timer]") {
+TEST_CASE("a new sleep stops the evaluation with its command", "[lua][v8][timer]") {
   auto const sleep = evaluate(R"lua(workflow.sleep("settle", 1000) workflow.complete("{}"))lua");
   REQUIRE(sleep.status_ == workflow::evaluation_status::sleep);
   REQUIRE(sleep.timer_.has_value());
@@ -61,7 +61,7 @@ TEST_CASE("a new sleep stops the evaluation with its command (ADR-0021)", "[lua]
   CHECK(until.timer_->requested_ms_ == 1'760'000'000'000);
 }
 
-TEST_CASE("a fired sleep returns its recorded fire time and is replayed in order (ADR-0021)", "[lua][v8][timer]") {
+TEST_CASE("a fired sleep returns its recorded fire time and is replayed in order", "[lua][v8][timer]") {
   auto const result = evaluate(
       R"lua(
 local fired = workflow.sleep("settle", 1000)
@@ -77,7 +77,7 @@ workflow.complete(json.encode({ fired = fired }))
   CHECK(result.command_order_[0].kind_ == workflow::command_kind::timer);
 }
 
-TEST_CASE("a recorded timer that has not fired is invalid history (ADR-0021)", "[lua][v8][timer]") {
+TEST_CASE("a recorded timer that has not fired is invalid history", "[lua][v8][timer]") {
   auto const result = evaluate(
       R"lua(workflow.sleep("settle", 1000) workflow.complete("{}"))lua",
       {workflow::recorded_timer{
@@ -86,7 +86,7 @@ TEST_CASE("a recorded timer that has not fired is invalid history (ADR-0021)", "
   CHECK(result.error_json_.value_or("").contains("invalid_command_history"));
 }
 
-TEST_CASE("a sleep's key and time are bounded, and a bad one fails the run (ADR-0021)", "[lua][v8][timer]") {
+TEST_CASE("a sleep's key and time are bounded, and a bad one fails the run", "[lua][v8][timer]") {
   for (auto const* source : {
            R"lua(workflow.sleep("", 10))lua",
            R"lua(workflow.sleep("k", -1))lua",
@@ -106,7 +106,7 @@ TEST_CASE("a sleep's key and time are bounded, and a bad one fails the run (ADR-
   CHECK(evaluate(R"lua(workflow.sleep("k", 2592000000))lua").status_ == workflow::evaluation_status::sleep);
 }
 
-TEST_CASE("a sleep key that repeats another command's key is invalid history (ADR-0021)", "[lua][v8][timer]") {
+TEST_CASE("a sleep key that repeats another command's key is invalid history", "[lua][v8][timer]") {
   // The first call replays its record; a second with the same key is refused.
   auto const twice = evaluate(
       R"lua(
@@ -118,7 +118,7 @@ workflow.sleep("same", 1)
   CHECK(twice.error_json_.value_or("").contains("invalid_command_history"));
 }
 
-TEST_CASE("lua-5.5-v7 has no sleep (ADR-0021)", "[lua][v8][timer]") {
+TEST_CASE("lua-5.5-v7 has no sleep", "[lua][v8][timer]") {
   auto const result = evaluate(R"lua(workflow.sleep("k", 1))lua", {}, lua::host_api::durable_v7);
   REQUIRE(result.status_ == workflow::evaluation_status::failed);
   CHECK(result.error_json_.value_or("").contains("lua_runtime_error"));

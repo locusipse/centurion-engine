@@ -40,8 +40,7 @@ The last row relies on a promise the registration makes:
 `intent_before_effect_` says `send` publishes its intent before it sends, and
 sends nothing if it can't. The worker then leaves the attempt
 `not_dispatched` until the intent commits, so after a crash before the
-intent, recovery knows nothing was sent and retries it
-([ADR-0019](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0019-intent-gates-dispatch.md)). Without the
+intent, recovery knows nothing was sent and retries it. Without the
 declaration, the worker records `dispatched` before calling the handler, and
 that crash parks the send like an ambiguous one.
 

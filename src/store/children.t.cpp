@@ -1,4 +1,4 @@
-// Owned child workflow groups in the store (ADR-0015): requesting a group, starting its children within its
+// Owned child workflow groups in the store: requesting a group, starting its children within its
 // concurrency, settling each item in its child's terminal transaction, and resolving the group.
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
@@ -194,7 +194,7 @@ struct fixture {
 
 } // namespace
 
-TEST_CASE("a running run waits on a child group, recorded with its items and one event (ADR-0015)", "[store][children]") {
+TEST_CASE("a running run waits on a child group, recorded with its items and one event", "[store][children]") {
   fixture at;
   auto    items           = at.items(3);
   items[1].definition_id_ = std::nullopt;
@@ -244,8 +244,7 @@ TEST_CASE("a running run waits on a child group, recorded with its items and one
   CHECK(again.error().code() == st::error_code::conflict);
 }
 
-TEST_CASE("children start in order within the group's concurrency, as owned runs in the parent's tree (ADR-0015)",
-          "[store][children]") {
+TEST_CASE("children start in order within the group's concurrency, as owned runs in the parent's tree", "[store][children]") {
   fixture at;
   REQUIRE(at.request(at.items(3), st::child_failure_mode::collect_all, 2).has_value());
 
@@ -271,8 +270,7 @@ TEST_CASE("children start in order within the group's concurrency, as owned runs
   CHECK(third->item_key_ == "g-03");
 }
 
-TEST_CASE("a child's terminal transition settles its item, and the group resolves once every item settled (ADR-0015)",
-          "[store][children]") {
+TEST_CASE("a child's terminal transition settles its item, and the group resolves once every item settled", "[store][children]") {
   fixture at;
   REQUIRE(at.request(at.items(2), st::child_failure_mode::collect_all, 2).has_value());
   auto first  = at.start();
@@ -303,7 +301,7 @@ TEST_CASE("a child's terminal transition settles its item, and the group resolve
   CHECK_FALSE(at.resolve().has_value()); // once
 }
 
-TEST_CASE("a fail_fast group resolves at its first failure, skips what hasn't started, and names what to cancel (ADR-0015)",
+TEST_CASE("a fail_fast group resolves at its first failure, skips what hasn't started, and names what to cancel",
           "[store][children]") {
   fixture at;
   REQUIRE(at.request(at.items(4), st::child_failure_mode::fail_fast, 2).has_value());
@@ -333,7 +331,7 @@ TEST_CASE("a fail_fast group resolves at its first failure, skips what hasn't st
   CHECK((*items)[1].settle_ordinal_ == std::optional<std::uint64_t>{2});
 }
 
-TEST_CASE("a new root's bounded budget carries the default child ceiling of 64 (ADR-0015)", "[store][children]") {
+TEST_CASE("a new root's bounded budget carries the default child ceiling of 64", "[store][children]") {
   fixture    at;
   auto const budget = [&](std::string_view column) {
     return scalar(at.connection_, std::format("select {} from run_resource_budgets where run_id = '{}'", column, at.root_id_));
@@ -343,8 +341,7 @@ TEST_CASE("a new root's bounded budget carries the default child ceiling of 64 (
   CHECK(budget("children_started") == "0");
 }
 
-TEST_CASE("past the root's child ceiling, or 8 levels deep, an item is refused instead of started (ADR-0015)",
-          "[store][children]") {
+TEST_CASE("past the root's child ceiling, or 8 levels deep, an item is refused instead of started", "[store][children]") {
   SECTION("child ceiling") {
     fixture at;
     sql(at.connection_,
@@ -391,7 +388,7 @@ TEST_CASE("past the root's child ceiling, or 8 levels deep, an item is refused i
   }
 }
 
-TEST_CASE("a parent that ends skips its group's items that haven't started (ADR-0015)", "[store][children]") {
+TEST_CASE("a parent that ends skips its group's items that haven't started", "[store][children]") {
   fixture at;
   REQUIRE(at.request(at.items(3), st::child_failure_mode::collect_all, 1).has_value());
   REQUIRE(at.start().has_value());

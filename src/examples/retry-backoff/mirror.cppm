@@ -1,5 +1,5 @@
 /// @file
-/// @brief The `retry-backoff` example's activities, for `sync.lua` (ADR-0020).
+/// @brief The `retry-backoff` example's activities, for `sync.lua`.
 module;
 
 export module centurion.engine.example.retry_backoff.mirror;

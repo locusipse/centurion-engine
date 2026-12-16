@@ -41,7 +41,7 @@ constexpr auto since(host_api api, host_api first) noexcept -> bool {
   return std::to_underlying(api) >= std::to_underlying(first);
 }
 
-// ---- `require` (ADR-0029) ---------------------------------------------------------------------------------------
+// ---- `require` --------------------------------------------------------------------------------------------------
 
 // Marks a module whose source is still running, so a cycle is named rather than recursing.
 constinit char module_loading_sentinel{};
@@ -134,7 +134,7 @@ struct evaluation_state {
   std::optional<std::string>                   result_json_;
   std::optional<std::string>                   error_json_;
   const contract_resolver*                     contract_resolver_{};
-  // ADR-0015: recorded groups and detached starts, consumed in order like activities.
+  // Recorded groups and detached starts, consumed in order like activities.
   std::span<const workflow::recorded_child_group>    child_groups_{};
   std::span<const workflow::recorded_detached_start> detached_starts_{};
   std::vector<workflow::child_group_command>         replayed_children_{};
@@ -145,14 +145,14 @@ struct evaluation_state {
   std::size_t                                        start_ordinal_{};
   // Item key to position in a recorded group's settled items, built on a group's first `child_result`.
   std::map<std::size_t, std::unordered_map<std::string_view, std::size_t>> settled_index_{};
-  // ADR-0020: `lua-5.5-v7` reads an options table as `workflow.activity`'s fourth argument.
+  // `lua-5.5-v7` reads an options table as `workflow.activity`'s fourth argument.
   bool call_options_{};
-  // ADR-0021: recorded timers, consumed in order like activities.
+  // Recorded timers, consumed in order like activities.
   std::span<const workflow::recorded_timer> timers_{};
   std::vector<workflow::timer_command>      replayed_timers_{};
   std::optional<workflow::timer_command>    timer_{};
   std::size_t                               timer_ordinal_{};
-  // ADR-0022: recorded receives, consumed in order like timers.
+  // Recorded receives, consumed in order like timers.
   std::span<const workflow::recorded_signal> signals_{};
   std::vector<workflow::signal_command>      replayed_signals_{};
   std::optional<workflow::signal_command>    signal_{};
@@ -366,7 +366,7 @@ auto stop_evaluation(lua_State* state, int& sentinel) -> int {
   return sandbox::raise_boundary(state, std::addressof(sentinel));
 }
 
-// ADR-0020: the bounds of a call's options.
+// The bounds of a call's options.
 constexpr std::int64_t max_call_attempts = 100;
 constexpr std::int64_t max_call_ms       = 86'400'000;
 constexpr std::int64_t min_timeout_ms    = 1'000;
@@ -413,7 +413,7 @@ auto integer_option(lua_State* state, int table, const char* name, std::int64_t 
 }
 
 // Turns `workflow.activity`'s options table at @p index into the canonical `schema_version: 2` retry policy
-// document (ADR-0020), with every field filled in and its keys in sorted order, so replay compares it exactly.
+// document, with every field filled in and its keys in sorted order, so replay compares it exactly.
 auto call_policy(lua_State* state, int index, std::string& policy, std::string& message) -> bool {
   if (!lua_istable(state, index)) {
     message = "the options must be a table";
@@ -537,8 +537,8 @@ auto call_policy(lua_State* state, int index, std::string& policy, std::string& 
   return true;
 }
 
-// Whether a recorded activity error is one of the engine's limits (ADR-0012's budget refusals name their
-// `ceiling`), which `workflow.try_activity` never returns as a value (ADR-0020).
+// Whether a recorded activity error is one of the engine's limits (budget refusals name their
+// `ceiling`), which `workflow.try_activity` never returns as a value.
 auto engine_limit(std::string_view error_json) -> bool {
   auto parsed = centurion::engine::json::document::parse(error_json);
   return parsed && parsed->root().at_key("ceiling").has_value();
@@ -634,7 +634,7 @@ auto schedule_activity(lua_State* state, bool as_value) -> int {
     lua_pushlstring(state, recorded.result_json_->data(), recorded.result_json_->size());
     return 1;
   }
-  // ADR-0020: `try_activity` returns a failed step as `nil, error`, unless the failure is one of the engine's limits.
+  // `try_activity` returns a failed step as `nil, error`, unless the failure is one of the engine's limits.
   if (as_value && recorded.status_ == store::activity_status::failed && recorded.error_json_ &&
       !engine_limit(*recorded.error_json_)) {
     lua_pushnil(state);
@@ -660,7 +660,7 @@ auto try_activity(lua_State* state) -> int {
   return schedule_activity(state, true);
 }
 
-// `workflow.fail(error_json)` (ADR-0020): ends the run `failed` with a structured error, at once. A boundary, so
+// `workflow.fail(error_json)`: ends the run `failed` with a structured error, at once. A boundary, so
 // `pcall` can't catch it and nothing after it runs.
 auto fail_workflow(lua_State* state) -> int {
   sandbox::refuse_while_unwinding(state, "workflow.fail");
@@ -688,7 +688,7 @@ auto fail_workflow(lua_State* state) -> int {
 }
 
 /**
- * @brief Shared body of `workflow.hold` and `workflow.release` (ADR-0054, task 6739).
+ * @brief Shared body of `workflow.hold` and `workflow.release`.
  *
  * Neither function touches a live registry, and that is the design rather than an omission. The
  * evaluator destroys its `lua_State` at every suspension and re-executes the whole script on each
@@ -750,7 +750,7 @@ auto release_liveness(lua_State* state) -> int {
   return record_liveness_decision(state, false);
 }
 
-// ---- ADR-0015: child workflows --------------------------------------------------------------------------------
+// ---- child workflows ------------------------------------------------------------------------------------------
 
 constexpr std::size_t   maximum_child_items       = 10'000;
 constexpr std::size_t   maximum_reported_failures = 100;
@@ -841,10 +841,10 @@ auto field_string(lua_State* state, int table, const char* name) -> std::optiona
   return value;
 }
 
-// The most capability names a child may list (ADR-0030 §2).
+// The most capability names a child may list.
 constexpr std::size_t maximum_grant_names = 256U;
 
-// `grants` at @p index, on `lua-5.5-v11` (ADR-0030 §2): nil, or an array of capability names, returned sorted and
+// `grants` at @p index, on `lua-5.5-v11`: nil, or an array of capability names, returned sorted and
 // without repeats.
 auto grant_names(lua_State* state, int index, const char* function) -> std::optional<std::vector<std::string>> {
   if (lua_isnil(state, index))
@@ -1107,7 +1107,7 @@ auto child_result(lua_State* state) -> int {
   return 2;
 }
 
-// The longest `workflow.sleep`: 30 days (ADR-0021).
+// The longest `workflow.sleep`: 30 days.
 constexpr std::int64_t maximum_sleep_ms = 2'592'000'000;
 
 // workflow.sleep(key, ms) and workflow.sleep_until(key, epoch_ms) -> the recorded fire time, in epoch milliseconds
@@ -1168,7 +1168,7 @@ auto sleep_until(lua_State* state) -> int {
   return run_timer(state, store::timer_kind::until, "workflow.sleep_until");
 }
 
-// A signal name: 1 to 128 bytes of letters, digits, `.`, `:`, `_` and `-` (ADR-0022).
+// A signal name: 1 to 128 bytes of letters, digits, `.`, `:`, `_` and `-`.
 auto valid_signal_name(std::string_view name) -> bool {
   return !name.empty() && name.size() <= 128U && std::ranges::all_of(name, [](char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == ':' || c == '_' ||
@@ -1371,7 +1371,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
   sandbox::attach(state, control);
   lua_sethook(state, sandbox::instruction_hook, LUA_MASKCOUNT, static_cast<int>(hook_granularity));
 
-  // `lua-5.5-v5` opens its standard-library subset and `json` (ADR-0007) before the `workflow` table is set, so
+  // `lua-5.5-v5` opens its standard-library subset and `json` before the `workflow` table is set, so
   // nothing the libraries do can touch it. Opening allocates, so it runs protected against the memory limit.
   if (since(api, host_api::durable_v5)) {
     lua_pushcfunction(state, sandbox::open_v5);
@@ -1415,7 +1415,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
       lua_pushcclosure(state, release_liveness, 1);
       lua_setfield(state, -2, "release");
     }
-    // ADR-0015: registered only for `durable_v6`, so an older definition keeps the surface it was admitted with.
+    // Registered only for `durable_v6`, so an older definition keeps the surface it was admitted with.
     if (since(api, host_api::durable_v6)) {
       for (auto const& [name, function] : std::initializer_list<std::pair<const char*, lua_CFunction>>{
                {"children", run_children}, {"child", run_child}, {"child_result", child_result}, {"start", start_detached_run}}) {
@@ -1424,7 +1424,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
         lua_setfield(state, -2, name);
       }
     }
-    // ADR-0020: registered from `durable_v7`.
+    // Registered from `durable_v7`.
     if (since(api, host_api::durable_v7)) {
       execution.call_options_ = true;
       for (auto const& [name, function] : std::initializer_list<std::pair<const char*, lua_CFunction>>{
@@ -1434,7 +1434,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
         lua_setfield(state, -2, name);
       }
     }
-    // ADR-0021: registered from `durable_v8`.
+    // Registered from `durable_v8`.
     if (since(api, host_api::durable_v8)) {
       for (auto const& [name, function] :
            std::initializer_list<std::pair<const char*, lua_CFunction>>{{"sleep", sleep_for}, {"sleep_until", sleep_until}}) {
@@ -1443,7 +1443,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
         lua_setfield(state, -2, name);
       }
     }
-    // ADR-0022: registered from `durable_v9`.
+    // Registered from `durable_v9`.
     if (since(api, host_api::durable_v9)) {
       lua_pushlightuserdata(state, std::addressof(execution));
       lua_pushcclosure(state, receive_signal, 1);
@@ -1452,7 +1452,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
   }
   lua_setglobal(state, "workflow");
 
-  // ADR-0029: from `durable_v10`, `require` loads the definition's frozen modules, and nothing else.
+  // From `durable_v10`, `require` loads the definition's frozen modules, and nothing else.
   if (since(api, host_api::durable_v10)) {
     install_require(state, context.definition_.modules_);
   }
@@ -1738,7 +1738,7 @@ auto make_contract_resolver(const extension::registry& source, std::unordered_ma
   };
 }
 
-// ---- Lua activities (ADR-0031) -----------------------------------------------------------------------------------
+// ---- Lua activities ----------------------------------------------------------------------------------------------
 
 namespace {
 
@@ -1786,7 +1786,7 @@ auto push_value(lua_State* state, const capability::capability_result& result) -
   sandbox::push_json_text(state, *text, "capability.call");
 }
 
-// `capability.call(name, input, options)` (ADR-0031 §2, §3).
+// `capability.call(name, input, options)`.
 auto call_capability(lua_State* state) -> int {
   sandbox::refuse_while_unwinding(state, "capability.call");
   auto&       activity = activity_of(state);
@@ -1853,7 +1853,7 @@ auto call_capability(lua_State* state) -> int {
       activity.unclear_ = std::move(outcome.error());
       return sandbox::raise_boundary(state, std::addressof(unclear_call_sentinel));
     }
-    // The check decides (ADR-0031 §3, rule 4): it is told the call's input, and says whether the call happened.
+    // The check decides: it is told the call's input, and says whether the call happened.
     lua_getfield(state, 3, "check");
     sandbox::push_json_text(state, input_json, "capability.call");
     lua_call(state, 1, 1);

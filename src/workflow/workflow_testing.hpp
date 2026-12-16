@@ -3,7 +3,7 @@
 //
 // A database in a temporary directory, runs seeded pending or runnable, identifier sources, and fake
 // evaluators. Moved out of workflow_worker.t.cpp when the workflow supervisor's tests moved to the
-// scheduler (ADR-0009).
+// scheduler.
 #pragma once
 
 #include <catch2/catch_test_macros.hpp>
@@ -66,7 +66,7 @@ inline auto execute_sql(const std::filesystem::path& path, std::string_view sql)
 }
 
 inline auto link_control_console(const std::filesystem::path& path, std::string_view run_id) -> void {
-  // Console lineage is a run owner of kind "console" in the engine (ADR-0003).
+  // Console lineage is a run owner of kind "console" in the engine.
   execute_sql(path, std::format(R"sql(
 insert into run_owners (run_id, principal, lineage_kind, lineage_ref, created_at)
 values ('{}', 'principal:test', 'console', '019d0000-0000-7000-8000-000000000080', 1);

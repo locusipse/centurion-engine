@@ -1,4 +1,4 @@
-// The command families as a consumer binary uses them (ADR-0025, ADR-0037): its own global defaults, only the
+// The command families as a consumer binary uses them: its own global defaults, only the
 // families it chooses, its own commands beside them, and the exit codes and failure text the failure hook gives.
 #include <catch2/catch_test_macros.hpp>
 
@@ -109,6 +109,102 @@ TEST_CASE("a consumer's own command can't take a family's path", "[commands]") {
                                        .summary_     = "a consumer binary",
                                        .subcommands_ = declare::subcommands(commands::run_family(), commands::run_family())});
   STATIC_CHECK_FALSE(etcli::valid(clash));
+}
+
+TEST_CASE("a consumer adds commands to a family's group, and the family's own commands still work", "[commands]") {
+  constexpr auto tree = declare::cmd(
+      {.name_        = "consumer",
+       .summary_     = "a consumer binary",
+       .options_     = commands::global_options<variable_defaults>(),
+       .subcommands_ = declare::subcommands(
+           commands::db_family(declare::cmd({.name_ = "vacuum", .summary_ = "the consumer's own db command"})),
+           commands::run_family(
+               declare::cmd({.name_        = "watch",
+                             .summary_     = "follow a run",
+                             .options_     = declare::options(declare::opt({.long_name_     = "--every",
+                                                                            .description_   = "seconds between looks",
+                                                                            .value_         = etcli::value_kind::unsigned_integer,
+                                                                            .default_value_ = "2"})),
+                             .positionals_ = declare::positionals(
+                                 declare::pos({.name_ = "run", .description_ = "workflow run identifier"}))}),
+               declare::cmd({.name_ = "metrics", .summary_ = "print run counts"})))});
+  static_assert(etcli::valid(tree));
+  auto const space    = scratch{};
+  auto const database = (space.path_ / "extra.db").string();
+  auto const db_own   = [](auto& host) {
+    return etcli::on<"db vacuum">([&host](auto const& call) -> etcli::handler_result {
+      auto invocation = host.open(commands::globals_of(call));
+      invocation.out_ << "vacuumed\n";
+      return {};
+    });
+  };
+  auto const run_own = [](auto& host) {
+    return std::tuple{etcli::on<"run watch">([&host](auto const& call) -> etcli::handler_result {
+                        auto invocation = host.open(commands::globals_of(call));
+                        invocation.out_ << "watching " << commands::field<"run">(call) << " every "
+                                        << commands::field<"--every">(call) << "s\n";
+                        return {};
+                      }),
+                      etcli::on<"run metrics">([&host](auto const& call) -> etcli::handler_result {
+                        auto invocation = host.open(commands::globals_of(call));
+                        invocation.out_ << "metrics for " << invocation.principal_ << '\n';
+                        return {};
+                      })};
+  };
+  auto const db_entries  = [](auto& host) { return commands::db_entries(host); };
+  auto const run_entries = [](auto& host) { return commands::run_entries(host); };
+  auto const words       = [&](std::vector<std::string> command) {
+    command.insert(command.begin(), {"--database", database});
+    return run_words<tree>(std::move(command), db_entries, db_own, run_entries, run_own);
+  };
+
+  // The family's own commands run as before.
+  CHECK(words({"db", "migrate"}).code_ == 0);
+  auto const listed = words({"run", "list"});
+  INFO(listed.out_ << listed.err_);
+  CHECK(listed.code_ == 0);
+  CHECK(words({"db", "status"}).code_ == 0);
+
+  // The consumer's commands run with the family's global options and their own values.
+  auto const watched = words({"run", "watch", "--every", "5", "r-1"});
+  CHECK(watched.code_ == 0);
+  CHECK(watched.out_ == "watching r-1 every 5s\n");
+  CHECK(words({"run", "watch", "r-2"}).out_ == "watching r-2 every 2s\n");
+  auto const measured = words({"--principal", "ada", "run", "metrics"});
+  CHECK(measured.code_ == 0);
+  CHECK(measured.out_ == "metrics for ada\n");
+  auto const vacuumed = words({"db", "vacuum"});
+  CHECK(vacuumed.code_ == 0);
+  CHECK(vacuumed.out_ == "vacuumed\n");
+
+  // The group's help lists the engine's commands, then the consumer's.
+  auto const help = words({"run", "--help"});
+  CHECK(help.code_ == 0);
+  auto const last_engine = help.out_.find("export");
+  auto const first_own   = help.out_.find("watch");
+  REQUIRE(last_engine != std::string::npos);
+  REQUIRE(first_own != std::string::npos);
+  CHECK(last_engine < first_own);
+  CHECK(first_own < help.out_.find("metrics"));
+}
+
+TEST_CASE("a consumer can't add a command whose name the family's group has", "[commands]") {
+  constexpr auto duplicate = declare::cmd(
+      {.name_        = "consumer",
+       .summary_     = "a consumer binary",
+       .subcommands_ = declare::subcommands(commands::run_family(declare::cmd({.name_ = "list", .summary_ = "a second list"})))});
+  STATIC_CHECK_FALSE(etcli::valid(duplicate));
+  constexpr auto twice = declare::cmd(
+      {.name_        = "consumer",
+       .summary_     = "a consumer binary",
+       .subcommands_ = declare::subcommands(commands::db_family(declare::cmd({.name_ = "watch", .summary_ = "one"}),
+                                                                declare::cmd({.name_ = "watch", .summary_ = "two"})))});
+  STATIC_CHECK_FALSE(etcli::valid(twice));
+  constexpr auto distinct = declare::cmd(
+      {.name_        = "consumer",
+       .summary_     = "a consumer binary",
+       .subcommands_ = declare::subcommands(commands::run_family(declare::cmd({.name_ = "watch", .summary_ = "follow a run"})))});
+  STATIC_CHECK(etcli::valid(distinct));
 }
 
 TEST_CASE("the exit codes keep their names, and a failure writes the text its handler left", "[commands]") {

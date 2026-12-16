@@ -35,8 +35,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/CPM.cmake")
 # and their dependencies) is generated at configure time by upstream's
 # configure.py into the build tree, then compiled as a static library.
 # Generation is per target architecture (hardware SHA-2 on arm64 and x86_64),
-# needs python3, touches no network and never writes into vendor/
-# (Centurion ADR-0024).
+# needs python3, touches no network and never writes into vendor/.
 CPMAddPackage(
   NAME botan
   VERSION 3.12.0
@@ -125,7 +124,7 @@ endif()
 # Lua 5.5.0: the workflow language, embedded by centurion.engine.lua.
 # https://www.lua.org. The release has no CMake build; it is compiled here as a
 # static library. Only lua-5.5-v5 opens standard libraries, and only a subset
-# of base, string, table, utf8 and math (ADR-0007), so the I/O, OS, debug,
+# of base, string, table, utf8 and math, so the I/O, OS, debug,
 # package and coroutine libraries are compiled but never reachable from scripts.
 #
 # table.sort picks a random pivot for long arrays, seeded from the clock and a
@@ -192,8 +191,8 @@ if(NOT TARGET absl::strings)
   message(FATAL_ERROR "absl::strings was not provided by vendor/.")
 endif()
 
-# RE2 2025-11-05: the regular expressions behind lua-5.5-v5's regex table
-# (ADR-0008). https://github.com/google/re2. Linear-time matching, with its own
+# RE2 2025-11-05: the regular expressions behind lua-5.5-v5's regex table.
+# https://github.com/google/re2. Linear-time matching, with its own
 # Unicode tables. RE2's CMakeLists.txt calls find_package(absl), so it is never
 # run: the release is vendored DOWNLOAD_ONLY and its library sources (RE2's own
 # RE2_SOURCES list, without ICU) are compiled here against the vendored Abseil.
@@ -228,7 +227,7 @@ if(re2_ADDED)
     absl::synchronization)
 endif()
 
-# etcli-cpp: the command-line library behind the engine's commands and every binary built on them (ADR-0037). It is a
+# etcli-cpp: the command-line library behind the engine's commands and every binary built on them. It is a
 # first-party library that is a CMake project of its own: its modules `etcli` and `etcli.run` come as `etcli::etcli` and
 # `etcli::run`.
 CPMAddPackage(
@@ -244,8 +243,8 @@ if(NOT TARGET etcli::etcli OR NOT TARGET etcli::run)
   message(FATAL_ERROR "etcli::etcli and etcli::run were not provided by vendor/.")
 endif()
 
-# Glaze: JSON parsing behind centurion.engine.json (replaces etc.json's
-# simdjson). Header-only; used only in the module's implementation unit.
+# Glaze: JSON parsing behind centurion.engine.json (replaces the earlier
+# private JSON module's simdjson). Header-only; used only in the module's implementation unit.
 CPMAddPackage(
   NAME glaze
   VERSION 9.1.0
@@ -261,7 +260,7 @@ if(NOT TARGET glaze::glaze)
 endif()
 
 # Quill: the default stderr sink behind centurion.engine.log (replaces
-# etc.log's spdlog). Used only in the module's implementation unit.
+# the earlier private logging module's spdlog). Used only in the module's implementation unit.
 CPMAddPackage(
   NAME quill
   VERSION 13.1.0

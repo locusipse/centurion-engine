@@ -1,5 +1,5 @@
-// The effect log (ADR-0032): every capability call, recorded beside the history, and the run settings it and Lua
-// activities (ADR-0031) read.
+// The effect log: every capability call, recorded beside the history, and the run settings it and Lua
+// activities read.
 module;
 
 #include <sqlite3.h>

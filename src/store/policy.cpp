@@ -1,5 +1,5 @@
 /// @file
-/// @brief Reads the per-call retry policy documents `lua-5.5-v7` freezes (ADR-0020).
+/// @brief Reads the per-call retry policy documents `lua-5.5-v7` freezes.
 module centurion.engine.store;
 
 import std;

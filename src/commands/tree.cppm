@@ -1,6 +1,6 @@
 /// @file
 /// @brief What a command family declares and binds with: the tree's capacity profile, the global options, and the
-/// handler shims that read an invocation's typed values (ADR-0037).
+/// handler shims that read an invocation's typed values.
 ///
 /// A family is a compile-time subtree built with `declare`, and a function that returns its handler entries bound to a
 /// `session`. A consumer composes subtrees under its own root with `declare::subcommands`, gives the root the global
@@ -43,14 +43,14 @@ export using declare = declare_for<tree_capacities>;
 /// @tparam Caps The profile.
 export template <etcli::capacities Caps = tree_capacities> using subtree = etcli::command_tree<Caps>;
 
-/// A consumer's defaults for the options that sit in its tree (ADR-0025, ADR-0037): the database's environment variable
+/// A consumer's defaults for the options that sit in its tree: the database's environment variable
 /// and file, the default principal, and `--daemon`'s default. A constant, because the tree is, and a structural value, so
 /// its texts are fixed-size. The defaults that are not in the tree are `daemon_defaults`.
 export struct tree_defaults {
-  etcli::fixed_string<64> database_variable_{};            ///< The variable that names the database, or empty for none.
-  etcli::fixed_string<64> database_file_{};                ///< The database file when that variable is unset or empty.
-  etcli::fixed_string<64> principal_{"local"};             ///< The acting principal when `--principal` is not given.
-  daemon_mode             daemon_mode_{daemon_mode::join}; ///< `--daemon` when not given: `join` keeps ADR-0014's behaviour.
+  etcli::fixed_string<64> database_variable_{}; ///< The variable that names the database, or empty for none.
+  etcli::fixed_string<64> database_file_{};     ///< The database file when that variable is unset or empty.
+  etcli::fixed_string<64> principal_{"local"};  ///< The acting principal when `--principal` is not given.
+  daemon_mode daemon_mode_{daemon_mode::join};  ///< `--daemon` when not given: `join` keeps the original client behaviour.
 };
 
 /// `centurion-workflow`'s defaults: `$CENTURION_WORKFLOW_DATABASE`, else `centurion-workflow.db`, as `local`.
@@ -116,7 +116,7 @@ export template <etcli::capacities Caps = tree_capacities>
                        .validator_     = non_empty});
 }
 
-/// `--effects JSON` of a start (ADR-0032): what the run records of its capability calls, in the protocol's shape
+/// `--effects JSON` of a start: what the run records of its capability calls, in the protocol's shape
 /// (docs/cli.md, "Commands").
 /// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
 /// @return The option.

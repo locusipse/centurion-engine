@@ -65,7 +65,7 @@ auto recover_workflows(store::workflow_repository& workflows, const std::functio
       ++summary.deferred_;
       continue;
     }
-    // ADR-0018: a live evaluation lease means another process is evaluating this run. Leave it to that process; if
+    // A live evaluation lease means another process is evaluating this run. Leave it to that process; if
     // it has died, a scheduler pass takes the run back once the lease expires.
     if (run.status_ == store::run_status::running && run.evaluation_lease_expires_at_ &&
         *run.evaluation_lease_expires_at_ > started) {
@@ -124,11 +124,11 @@ struct run_reading {
 
 /// @cond internal
 struct runtime::state {
-  // Lua activities (ADR-0031): an attempt starts on `lua_home`, where its capability calls run, and its Lua runs on
+  // Lua activities: an attempt starts on `lua_home`, where its capability calls run, and its Lua runs on
   // `lua_threads`, which it blocks. Declared first, so they are destroyed after everything that posts to them.
   std::unique_ptr<async::thread_executor>   lua_home_;
   std::unique_ptr<async::blocking_executor> lua_threads_;
-  // Values of finished capability calls whose record isn't the value, for retries in this process (ADR-0032 §4).
+  // Values of finished capability calls whose record isn't the value, for retries in this process.
   capability::value_memory                       values_;
   runtime_options                                options_;
   crypto::uuid_v7_source                         uuids_;
@@ -160,7 +160,7 @@ struct runtime::state {
   std::mutex                        jobs_mutex_;
   std::deque<std::function<void()>> jobs_;
   bool                              jobs_accepted_{};
-  // The idle check's state (ADR-0026), under `jobs_mutex`: a post makes it busy at once.
+  // The idle check's state, under `jobs_mutex_`: a post makes it busy at once.
   idle_state idleness_;
   // What `run_until_settled` watches: the latest pass, and whether the loop has ended.
   std::mutex                            watch_mutex_;
@@ -168,7 +168,7 @@ struct runtime::state {
   std::optional<scheduler::pass_report> latest_pass_;
   bool                                  loop_ended_{};
   // The runs waits are watching, with their waiter counts, and each one's reading from the latest pass.
-  // The pass callback takes the readings on the scheduler's thread, never the waiter's (ADR-0013).
+  // The pass callback takes the readings on the scheduler's thread, never the waiter's.
   std::map<std::string, std::size_t, std::less<>> watched_;
   std::map<std::string, run_reading, std::less<>> readings_;
   // The `immediate` policy's executor and scheduler, kept between drains; declared in this order so
@@ -210,7 +210,7 @@ auto settle_recovered_activities(store::activity_repository& activities, const s
 
 /// @cond internal
 struct internals {
-  // A run's frozen definition, as a capability sees it (ADR-0036).
+  // A run's frozen definition, as a capability sees it.
   static auto definition_of(runtime::state& s, std::string const& definition_id)
       -> std::expected<capability::caller_definition, error> {
     auto definition = s.workflows_->definition(definition_id);
@@ -224,7 +224,7 @@ struct internals {
                                          .origin_        = (*definition)->origin_};
   }
 
-  // An attempt's capability calls, over the run's grants (ADR-0030, ADR-0032). Reads the store: call it where the store
+  // An attempt's capability calls, over the run's grants. Reads the store: call it where the store
   // is used.
   static auto calls_for(runtime::state& s, store::activity_claim const& claim, std::stop_token cancellation,
                         async::executor* store_executor) -> std::expected<capability::attempt_calls, error> {
@@ -233,7 +233,7 @@ struct internals {
       return std::unexpected(
           error(error_code::store, std::format("the run's grants can't be read: {}", grants.error().message())));
     }
-    // Who calls: the run's root and its frozen definition (ADR-0036), read from what the run already holds.
+    // Who calls: the run's root and its frozen definition, read from what the run already holds.
     auto run = s.workflows_->run(claim.activity_.run_id_);
     if (!run || !*run) {
       return std::unexpected(error(error_code::store, "the run's projection can't be read"));
@@ -242,7 +242,7 @@ struct internals {
     if (!caller) {
       return std::unexpected(std::move(caller.error()));
     }
-    // Who fixed the grants (ADR-0036): the root of the lineage whose start chose them. A child and a continued run hold
+    // Who fixed the grants: the root of the lineage whose start chose them. A child and a continued run hold
     // their root's grants; a run started with `workflow.start` is a root of its own but holds a subset of its starter's,
     // so follow the starter's lineage until a run that nobody started.
     auto source = **run;
@@ -296,7 +296,7 @@ struct internals {
 
   // Runs a capability call on @p target and blocks the calling thread until it is done: a Lua activity's thread blocks
   // on each call while the call runs on the activity's executor. A capability that throws has an outcome nobody saw,
-  // so the call fails retryable and its record stays `started`: a retry applies the call's rule (ADR-0031 §3).
+  // so the call fails retryable and its record stays `started`: a retry applies the call's rule.
   static auto block_on(async::executor& target, async::task<capability::call_outcome> work) -> capability::call_outcome {
     std::optional<capability::call_outcome> out;
     auto                                    thrown = std::string{};
@@ -348,7 +348,7 @@ struct internals {
                                       .retry_after_   = std::nullopt};
   }
 
-  // One attempt of a Lua activity (ADR-0031): pin its code, then run it on a Lua thread over the attempt's calls.
+  // One attempt of a Lua activity: pin its code, then run it on a Lua thread over the attempt's calls.
   class lua_handler final : public extension::activity_handler {
     runtime::state*                _state;
     extension::lua_activity_source _source;
@@ -431,7 +431,7 @@ struct internals {
       case lua::activity_ending::unclear:
         break;
       }
-      // ADR-0031 §3, rule 4: an unclear once call without a check parks the activity for its run's owner, or fails it.
+      // An unclear once call without a check parks the activity for its run's owner, or fails it.
       if (outcome.unclear_ == store::unclear_call::fail) {
         co_return failed("effect_outcome_unknown", "a once call's outcome is unclear, and the run fails such calls", false);
       }
@@ -537,7 +537,7 @@ struct internals {
     s.watch_cv_.notify_all();
   }
 
-  // The idle check (ADR-0026), on the scheduler's thread after a pass and the posted work it ran. A pass that moved
+  // The idle check, on the scheduler's thread after a pass and the posted work it ran. A pass that moved
   // anything, or work run after it, makes the runtime busy until a later pass finds nothing to do.
   static auto record_idleness(runtime::state& s, scheduler::pass_report const& report, std::size_t jobs_ran) -> void {
     auto const quiet  = jobs_ran == 0U && report.idle() && report.timers_fired_ == 0U && report.admitted_ == 0U &&
@@ -601,7 +601,7 @@ struct internals {
     case store::run_status::waiting_signal:
       return "it waits for a signal (run signal) that hasn't been sent";
     case store::run_status::waiting_children: {
-      // ADR-0015: the run waits on its owned children, and each of those is blocked for a reason of its own.
+      // The run waits on its owned children, and each of those is blocked for a reason of its own.
       auto live = s.workflows_->live_children(run.id_);
       if (live && *live != 0U) {
         return std::format("it waits on {} owned child run(s), none of which this process can move (see run list)", *live);
@@ -651,7 +651,7 @@ runtime::runtime(runtime&& other) noexcept                    = default;
 auto runtime::operator=(runtime&& other) noexcept -> runtime& = default;
 
 auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
-  // Host modules (ADR-0029): valid names, each once, kept sorted so every definition records them in one order.
+  // Host modules: valid names, each once, kept sorted so every definition records them in one order.
   std::ranges::sort(options.lua_modules_, {}, &lua_module::name_);
   for (auto const& module : options.lua_modules_) {
     if (!valid_module_name(module.name_) || module.source_.empty()) {
@@ -672,7 +672,7 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   }
   auto  composed = std::make_unique<state>(std::move(options), std::move(*opened));
   auto& s        = *composed;
-  // ADR-0030: the capabilities this runtime serves, one per name.
+  // The capabilities this runtime serves, one per name.
   for (auto const& implementation : s.options_.capabilities_) {
     if (auto added = s.capabilities_.add(implementation); !added) {
       return std::unexpected(error(error_code::registration, std::move(added.error())));
@@ -707,7 +707,7 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
     }
   }
 
-  // Consumer extensions (Centurion ADR-0052): record each frozen contract before adapting it, adapt
+  // Consumer extensions: record each frozen contract before adapting it, adapt
   // the registry into the activity registry, register the contract-resolving host surfaces, and claim
   // only the contracts this process can resolve.
   std::optional<std::vector<std::string>>      resolvable_contracts;
@@ -745,23 +745,23 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
     }
   }
 
-  // `lua-5.5-v5` (ADR-0007) is served always. Without extensions its resolver registers nothing, so a v5 script
+  // `lua-5.5-v5` is served always. Without extensions its resolver registers nothing, so a v5 script
   // that schedules an activity is refused as v4's is. It isn't the default surface: a script picks it by name,
   // so a script written for the default keeps the surface it was written for.
   auto v5_resolver = s.options_.extensions_
                          ? lua::make_contract_resolver(*s.options_.extensions_, std::move(recorded_contract_ids))
                          : lua::contract_resolver{[](std::string_view) { return lua::contract_lookup{}; }};
-  // `lua-5.5-v6` (ADR-0015) is v5 plus child workflows, with the same resolver. Like v5, a script picks it by name.
+  // `lua-5.5-v6` is v5 plus child workflows, with the same resolver. Like v5, a script picks it by name.
   auto v6_resolver = v5_resolver;
-  // `lua-5.5-v7` (ADR-0020) is v6 plus per-call options and failures as values, with the same resolver.
+  // `lua-5.5-v7` is v6 plus per-call options and failures as values, with the same resolver.
   auto v7_resolver = v5_resolver;
-  // `lua-5.5-v8` (ADR-0021) is v7 plus durable timers, with the same resolver.
+  // `lua-5.5-v8` is v7 plus durable timers, with the same resolver.
   auto v8_resolver = v5_resolver;
-  // `lua-5.5-v9` (ADR-0022) is v8 plus signals, with the same resolver.
+  // `lua-5.5-v9` is v8 plus signals, with the same resolver.
   auto v9_resolver = v5_resolver;
-  // `lua-5.5-v10` (ADR-0029) is v9 plus `require` of the definition's frozen modules, with the same resolver.
+  // `lua-5.5-v10` is v9 plus `require` of the definition's frozen modules, with the same resolver.
   auto v10_resolver = v5_resolver;
-  // `lua-5.5-v11` (ADR-0030 §2) is v10 plus narrowed child grants, with the same resolver.
+  // `lua-5.5-v11` is v10 plus narrowed child grants, with the same resolver.
   auto v11_resolver = v5_resolver;
   if (auto registered =
           register_lua(lua::host_api::durable_v5, lua::make_evaluator(lua::host_api::durable_v5, std::move(v5_resolver)), false);
@@ -965,7 +965,7 @@ auto runtime::run_until_settled(std::string_view run_id, std::chrono::millisecon
     last = std::move(**initial);
   }
 
-  // From here on the scheduler's thread reads the run after each pass (ADR-0013).
+  // From here on the scheduler's thread reads the run after each pass.
   auto const id = std::string(run_id);
   {
     std::scoped_lock lock(s.watch_mutex_);
@@ -1102,7 +1102,7 @@ auto runtime::drain(std::function<store::timestamp()> clock) -> std::expected<sc
     if (s.immediate_->child_failed()) {
       return std::unexpected(error(error_code::execution, "an evaluation or activity child ended with an exception"));
     }
-    if (pass->idle() && ran == 0U) { // idle() counts child-workflow progress too (ADR-0015)
+    if (pass->idle() && ran == 0U) { // idle() counts child-workflow progress too
       break;
     }
   }

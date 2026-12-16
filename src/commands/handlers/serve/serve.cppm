@@ -41,9 +41,13 @@ auto serve_stop(context& invocation, serve_stop_arguments const& arguments) -> e
 /// The `serve` command, with `serve status` and `serve stop`, for a consumer's root. A consumer whose daemon is
 /// another program may leave it out, or declare it again under a name of its own.
 /// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
-/// @return The subtree.
-export template <etcli::capacities Caps = tree_capacities>
-[[nodiscard]] consteval auto serve_family() -> etcli::command_tree<Caps> {
+/// @tparam Extra The consumer's own subcommands of the group: each an `etcli::command_tree<Caps>`, such as
+///         `declare_for<Caps>::cmd(...)`.
+/// @param extra Placed in the group after the engine's own commands, in the order given. A name the group already
+///        has makes the tree invalid (`etcli::valid`), which stops the build.
+/// @return The subtree: with no extra commands, exactly the engine's own.
+export template <etcli::capacities Caps = tree_capacities, std::same_as<etcli::command_tree<Caps>>... Extra>
+[[nodiscard]] consteval auto serve_family(Extra... extra) -> etcli::command_tree<Caps> {
   using profile = etcli::declaration_profile<Caps>;
   return profile::cmd(
       {.name_    = "serve",
@@ -71,7 +75,8 @@ export template <etcli::capacities Caps = tree_capacities>
                          .options_ = profile::options(profile::opt({.long_name_     = "--timeout",
                                                                     .description_   = "seconds to wait for it to exit",
                                                                     .value_         = etcli::value_kind::unsigned_integer,
-                                                                    .default_value_ = "30"}))}))});
+                                                                    .default_value_ = "30"}))}),
+           extra...)});
 }
 
 /// The handlers of the `serve` commands, bound to @p host, for `handlers_of`. The consumer's tree must declare

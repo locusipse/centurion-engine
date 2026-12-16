@@ -3,7 +3,7 @@
 // the ledger-principal and bidirectional console-link fences on an admission, authorized enumeration, and a populated
 // migration up/down/up roundtrip together with the downgrade refusal.
 // Moved from Centurion tests/store (b98cb4aa), without the migration-history cases and the
-// console fences, which run owners replace (ADR-0003; see the run-owner cases).
+// console fences, which run owners replace (see the run-owner cases).
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
 
@@ -118,7 +118,7 @@ auto install_request(std::string id, centurion::engine::store::workflow_bundle_i
 
 } // namespace
 
-TEST_CASE("installing an unchanged bundle is idempotent and a changed one is refused", "[store][bundle][SCN-2662]") {
+TEST_CASE("installing an unchanged bundle is idempotent and a changed one is refused", "[store][bundle]") {
   centurion::engine::store::testing::memory_database workspace("install");
   auto                                               connection = open_database(workspace.database_path());
   auto                                               migrations = load_migrations();
@@ -161,7 +161,7 @@ TEST_CASE("installing an unchanged bundle is idempotent and a changed one is ref
   CHECK(scalar(workspace.database_path(), "select count(*) from workflow_bundles") == 1);
 }
 
-TEST_CASE("an installed bundle row cannot be rewritten or removed", "[store][bundle][SCN-2664]") {
+TEST_CASE("an installed bundle row cannot be rewritten or removed", "[store][bundle]") {
   centurion::engine::store::testing::memory_database workspace("immutable");
   auto                                               connection = open_database(workspace.database_path());
   auto                                               migrations = load_migrations();
@@ -176,7 +176,7 @@ TEST_CASE("an installed bundle row cannot be rewritten or removed", "[store][bun
   CHECK(raw_failure(workspace.database_path(), "delete from workflow_bundles") == "workflow bundles are immutable");
 }
 
-TEST_CASE("authorized enumeration excludes a bundle the principal cannot start", "[store][bundle][SCN-2663]") {
+TEST_CASE("authorized enumeration excludes a bundle the principal cannot start", "[store][bundle]") {
   centurion::engine::store::testing::memory_database workspace("enumerate");
   auto                                               connection = open_database(workspace.database_path());
   auto                                               migrations = load_migrations();
@@ -253,15 +253,14 @@ auto admission_insert(std::string_view run_id, std::string_view bundle_id, std::
 
 } // namespace
 
-// Task 6470 review FINDING-3, migration 0027. Migration 0026 made the admission's
+// Migration 0027. Migration 0026 made the admission's
 // *identity* structural but left its *authorization* to one call site in
 // run_service. The admission row is the read-authorization target for the run, so
 // a row recorded for a principal the frozen bundle never authorized would durably
 // grant read access to a run that principal could not have started. This asserts
 // the fence at the schema, where a second call site cannot route around it.
 
-TEST_CASE("a bundle admission is refused for a principal the bundle does not authorize",
-          "[store][bundle][fence][migration][SCN-2664]") {
+TEST_CASE("a bundle admission is refused for a principal the bundle does not authorize", "[store][bundle][fence][migration]") {
   centurion::engine::store::testing::memory_database workspace("admission-authorization");
   auto                                               connection = open_database(workspace.database_path());
   auto                                               migrations = load_migrations();
@@ -319,7 +318,7 @@ TEST_CASE("a bundle admission is refused for a principal the bundle does not aut
 }
 
 // ---------------------------------------------------------------------------
-// Mutable admission lifecycle (ADR-0048, migration 0028). The rows above are
+// Mutable admission lifecycle (migration 0028). The rows above are
 // immutable, so publication and retirement are state alongside them: these cases
 // assert that the state decides what admits new runs and that it never rewrites
 // what already ran.
@@ -365,8 +364,7 @@ auto lifecycle_state(const std::filesystem::path& path, std::string_view bundle_
 
 } // namespace
 
-TEST_CASE("publishing selects one version for new starts and rolling back rewrites no history",
-          "[store][bundle][lifecycle][SCN-2682]") {
+TEST_CASE("publishing selects one version for new starts and rolling back rewrites no history", "[store][bundle][lifecycle]") {
   centurion::engine::store::testing::memory_database workspace("publish");
   auto                                               connection = open_database(workspace.database_path());
   auto                                               migrations = load_migrations();
@@ -435,7 +433,7 @@ TEST_CASE("publishing selects one version for new starts and rolling back rewrit
         1);
 }
 
-TEST_CASE("an invalid publication leaves the previous selection intact", "[store][bundle][lifecycle][SCN-2684]") {
+TEST_CASE("an invalid publication leaves the previous selection intact", "[store][bundle][lifecycle]") {
   centurion::engine::store::testing::memory_database workspace("invalid-publication");
   auto                                               connection = open_database(workspace.database_path());
   auto                                               migrations = load_migrations();
@@ -481,8 +479,7 @@ TEST_CASE("an invalid publication leaves the previous selection intact", "[store
   CHECK((*promoted)->id_ == third.id_);
 }
 
-TEST_CASE("a retired version admits no new run and is retained for the runs it already admitted",
-          "[store][bundle][lifecycle][SCN-2684]") {
+TEST_CASE("a retired version admits no new run and is retained for the runs it already admitted", "[store][bundle][lifecycle]") {
   centurion::engine::store::testing::file_database workspace("retire");
   auto                                             connection = open_database(workspace.database_path());
   auto                                             migrations = load_migrations();
@@ -562,7 +559,7 @@ TEST_CASE("a retired version admits no new run and is retained for the runs it a
         "workflow bundle lifecycle rows are not deleted");
 }
 
-TEST_CASE("uninstall drains admission for every version while preserving durable state", "[store][bundle][lifecycle][SCN-2683]") {
+TEST_CASE("uninstall drains admission for every version while preserving durable state", "[store][bundle][lifecycle]") {
   centurion::engine::store::testing::memory_database workspace("uninstall");
   auto                                               connection = open_database(workspace.database_path());
   auto                                               migrations = load_migrations();
@@ -626,7 +623,7 @@ TEST_CASE("uninstall drains admission for every version while preserving durable
   CHECK(*unknown == 0);
 }
 
-TEST_CASE("a converged reinstall does not return a withdrawn bundle to service", "[store][bundle][lifecycle][SCN-2684]") {
+TEST_CASE("a converged reinstall does not return a withdrawn bundle to service", "[store][bundle][lifecycle]") {
   centurion::engine::store::testing::memory_database workspace("reinstall-after-retire");
   auto                                               connection = open_database(workspace.database_path());
   auto                                               migrations = load_migrations();

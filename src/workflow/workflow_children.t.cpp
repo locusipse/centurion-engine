@@ -1,4 +1,4 @@
-// The worker's child-workflow dispositions (ADR-0015): a `lua-5.5-v6` evaluation that issues a group records it and
+// The worker's child-workflow dispositions: a `lua-5.5-v6` evaluation that issues a group records it and
 // waits, the resolved group replays as the same command, and a detached start commits its run and wakes the parent.
 // Starting, settling and resolving children here stands in for the scheduler pass that does it in a runtime.
 #include <catch2/catch_test_macros.hpp>
@@ -147,8 +147,7 @@ return workflow.complete(json.encode({ succeeded = outcome.succeeded, failed = o
 
 } // namespace
 
-TEST_CASE("a fan-out is recorded, waited on, and replayed as one command once it resolves (ADR-0015)",
-          "[workflow][worker][children]") {
+TEST_CASE("a fan-out is recorded, waited on, and replayed as one command once it resolves", "[workflow][worker][children]") {
   harness at{std::string(fan_out)};
   at.pass();
   auto waiting = at.read(at.run_id_);
@@ -185,7 +184,7 @@ TEST_CASE("a fan-out is recorded, waited on, and replayed as one command once it
   CHECK(at.replay(edited).verdict_ == wf::replay_verdict::diverged);
 }
 
-TEST_CASE("a detached start commits a new root and evaluates the parent again (ADR-0015)", "[workflow][worker][detached]") {
+TEST_CASE("a detached start commits a new root and evaluates the parent again", "[workflow][worker][detached]") {
   harness at{R"lua(
 local id, refusal = workflow.start("warm", "child.wf", '{"g":1}')
 local _, gone = workflow.start("cold", "gone", '{"g":2}')
@@ -238,8 +237,7 @@ return workflow.complete(json.encode({ id = id, gone = gone })))lua"};
   CHECK(at.replay().verdict_ == wf::replay_verdict::consistent);
 }
 
-TEST_CASE("without a resolver, a child is refused and workflow.child fails its parent (ADR-0015)",
-          "[workflow][worker][children]") {
+TEST_CASE("without a resolver, a child is refused and workflow.child fails its parent", "[workflow][worker][children]") {
   harness at{R"lua(return workflow.complete(workflow.child("scan", "child.wf", '{"s":1}')))lua", false};
   at.pass();
   REQUIRE(at.read(at.run_id_).status_ == st::run_status::waiting_children);
@@ -253,7 +251,7 @@ TEST_CASE("without a resolver, a child is refused and workflow.child fails its p
   CHECK(failed.error_json_->contains("not_configured"));
 }
 
-TEST_CASE("a script that finishes while owned children are live closes, and ends once they do (ADR-0015)",
+TEST_CASE("a script that finishes while owned children are live closes, and ends once they do",
           "[workflow][worker][children][closing]") {
   harness at{R"lua(
 local outcome = workflow.children("pair", { workflow = "child.wf", concurrency = 2, on_failure = "fail_fast",

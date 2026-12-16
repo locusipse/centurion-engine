@@ -1,5 +1,5 @@
 /// @file
-/// @brief The daemon's remote-worker hub (ADR-0014, ADR-0028): proxy attempts waiting for a worker, the workers and
+/// @brief The daemon's remote-worker hub: proxy attempts waiting for a worker, the workers and
 /// their open claims, and the fences that tie a worker's calls to the attempt it holds.
 ///
 /// An internal partition: the transport's implementation units import it; consumers never see it.
@@ -314,7 +314,7 @@ public:
     return answer;
   }
 
-  // Claims waiting for work with nothing bound yet: a worker that waits is an idle connection (ADR-0026).
+  // Claims waiting for work with nothing bound yet: a worker that waits is an idle connection.
   [[nodiscard]] auto waiting_claims() const -> std::size_t {
     auto const lock = std::scoped_lock{_mutex};
     return static_cast<std::size_t>(std::ranges::count_if(_waits, [](claim_wait const& wait) { return wait.bound_.empty(); }));

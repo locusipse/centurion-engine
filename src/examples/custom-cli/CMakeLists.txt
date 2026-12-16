@@ -1,4 +1,4 @@
-# The custom-cli example (README.md): a binary built on the engine's command families with etcli (ADR-0037).
+# The custom-cli example (README.md): a binary built on the engine's command families with etcli.
 centurion_engine_add_example(custom-cli
   INTERFACES cli.cppm
   SOURCES cli.cpp

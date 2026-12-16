@@ -1,5 +1,5 @@
 /// @file
-/// @brief The evaluator's sandbox controls, and the `lua-5.5-v5` standard-library subset and `json` table (ADR-0007).
+/// @brief The evaluator's sandbox controls, and the `lua-5.5-v5` standard-library subset and `json` table.
 ///
 /// An internal partition: the Lua module's implementation units import it; consumers never see it. It holds what
 /// both the evaluator and the v5 library functions must agree on: the instruction budget, and which of the
@@ -22,10 +22,10 @@ enum class unwind : std::uint8_t {
   boundary, ///< A host call reached a durable boundary; `boundary_` names it.
   budget,   ///< The instruction budget ran out.
   memory,   ///< The memory limit was reached.
-  stopped,  ///< A Lua activity's attempt was cancelled or timed out (ADR-0031).
+  stopped,  ///< A Lua activity's attempt was cancelled or timed out.
 };
 
-/// The compiled `regex` patterns of one evaluation (ADR-0008). Defined where RE2 is included.
+/// The compiled `regex` patterns of one evaluation. Defined where RE2 is included.
 struct regex_cache;
 
 /// Destroys a `regex_cache`.
@@ -47,7 +47,7 @@ struct control {
 /// VM instructions between two instruction-hook calls.
 inline constexpr auto hook_granularity = std::uint64_t{1000};
 
-/// String bytes, read or written by a v5 library function, that cost one instruction (ADR-0007).
+/// String bytes, read or written by a v5 library function, that cost one instruction.
 inline constexpr auto bytes_per_instruction = std::size_t{16};
 
 /// Stores @p evaluation in @p state's extra space.
@@ -80,7 +80,7 @@ auto push_json_text(lua_State* state, std::string_view text, char const* context
 /// value.
 auto encode_json_value(lua_State* state, int index) -> std::string;
 
-/// Pushes the `regex` table of `lua-5.5-v5` (ADR-0008).
+/// Pushes the `regex` table of `lua-5.5-v5`.
 auto push_regex_table(lua_State* state) -> void;
 
 /// Opens the `lua-5.5-v5` global environment: the standard-library subset and `json`. A `lua_CFunction`, run

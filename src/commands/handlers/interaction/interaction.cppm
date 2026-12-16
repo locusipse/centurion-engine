@@ -37,9 +37,13 @@ auto interaction_answer(context& invocation, interaction_answer_arguments const&
 
 /// The `interaction` command and its subcommands, for a consumer's root.
 /// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
-/// @return The subtree.
-export template <etcli::capacities Caps = tree_capacities>
-[[nodiscard]] consteval auto interaction_family() -> etcli::command_tree<Caps> {
+/// @tparam Extra The consumer's own subcommands of the group: each an `etcli::command_tree<Caps>`, such as
+///         `declare_for<Caps>::cmd(...)`.
+/// @param extra Placed in the group after the engine's own commands, in the order given. A name the group already
+///        has makes the tree invalid (`etcli::valid`), which stops the build.
+/// @return The subtree: with no extra commands, exactly the engine's own.
+export template <etcli::capacities Caps = tree_capacities, std::same_as<etcli::command_tree<Caps>>... Extra>
+[[nodiscard]] consteval auto interaction_family(Extra... extra) -> etcli::command_tree<Caps> {
   using profile = etcli::declaration_profile<Caps>;
   return profile::cmd(
       {.name_        = "interaction",
@@ -60,7 +64,8 @@ export template <etcli::capacities Caps = tree_capacities>
                 .options_     = profile::options(lineage_option<Caps>(), key_option<Caps>()),
                 .positionals_ = profile::positionals(
                     profile::pos({.name_ = "interaction", .description_ = "interaction identifier"}),
-                    profile::pos({.name_ = "answer", .description_ = "approve or reject, one of the choices, or any text"}))}))});
+                    profile::pos({.name_ = "answer", .description_ = "approve or reject, one of the choices, or any text"}))}),
+           extra...)});
 }
 
 /// The handlers of the `interaction` commands, bound to @p host, for `handlers_of`. The consumer's tree must declare

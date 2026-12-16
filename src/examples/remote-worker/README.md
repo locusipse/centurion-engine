@@ -4,11 +4,10 @@ A worker process serves an activity contract that no engine binary has code
 for. The daemon is the stock `centurion-workflow serve`, told which contracts
 remote workers may serve. The worker links only the engine's client
 (`centurion.engine.client`), never its runtime or its database
-([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md),
-[ADR-0028](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0028-remote-workers-through-proxy-handlers.md),
-[protocol](../../../docs/protocol.md#remote-workers)). This is the shape of
-H5 in [docs/use-cases.md](../../../docs/use-cases.md): media-vault's Swift
-activity worker would do what this C++ one does, over the same protocol.
+([protocol](../../../docs/protocol.md#remote-workers)). This is the shape of
+H5 in [docs/use-cases.md](../../../docs/use-cases.md): a worker in another
+language, such as [swift-caller](../swift-caller/README.md)'s, does what this
+C++ one does, over the same protocol.
 
 ```sh
 make build

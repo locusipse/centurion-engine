@@ -1,4 +1,4 @@
-// The `lua-5.5-v5` surface (ADR-0007): the standard-library subset, the frozen global environment, `json`, and the
+// The `lua-5.5-v5` surface: the standard-library subset, the frozen global environment, `json`, and the
 // changed functions that keep the engine's boundaries, budget and memory limit out of a script's reach.
 #include <catch2/catch_test_macros.hpp>
 
@@ -72,7 +72,7 @@ TEST_CASE("lua-5.5-v5 is a distinct frozen engine version that requires a contra
 }
 
 TEST_CASE("the lua-5.5-v5 global environment is exactly the frozen list", "[lua][v5][surface]") {
-  // Adding or removing a name is a new engine version, not an edit to this list (ADR-0007).
+  // Adding or removing a name is a new engine version, not an edit to this list.
   auto expected = std::vector<std::string>{"_VERSION",
                                            "assert",
                                            "error",
@@ -348,7 +348,7 @@ workflow.complete('{"caught":true}'))lua",
   CHECK(failed_with(result, "lua_memory_limit"));
 }
 
-// ---- Sorted iteration (ADR-0011) -----------------------------------------------------------------------------
+// ---- Sorted iteration ----------------------------------------------------------------------------------------
 
 TEST_CASE("lua-5.5-v5 pairs and next visit numbers, then strings by bytes, then booleans", "[lua][v5][iteration]") {
   auto       result = evaluate_v5(R"lua(
@@ -380,7 +380,7 @@ local ok_pairs, message = pcall(pairs, t)
 local ok_next = pcall(next, {[json.null] = 1})
 local ok_after = pcall(next, {a = 1}, type)
 workflow.complete(json.encode({ok_pairs, message:sub(-10), ok_next, ok_after, t[key]})))lua");
-  CHECK(completed_with(checked) == R"json([false,"(ADR-0011)",false,false,2])json");
+  CHECK(completed_with(checked) == R"json([false,"evaluation",false,false,2])json");
 }
 
 TEST_CASE("lua-5.5-v5 pairs skips keys cleared during the loop and honours __pairs", "[lua][v5][iteration]") {
@@ -415,7 +415,7 @@ workflow.complete("{}"))lua",
   CHECK(completed_with(paired) == "{}");
 }
 
-// ---- regex (ADR-0008) ----------------------------------------------------------------------------------------
+// ---- regex ---------------------------------------------------------------------------------------------------
 
 TEST_CASE("regex.find returns 1-based byte positions and captures, false for one that didn't take part", "[lua][v5][regex]") {
   auto result = evaluate_v5(R"lua(

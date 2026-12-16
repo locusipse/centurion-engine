@@ -1,7 +1,7 @@
 -- Sync a source: fetch it, retrying a flaky service with backoff, then mirror
 -- it within a deadline. Input: {"source": "...", "flaky": N, "slow": false}.
 --
--- Each call's options are frozen with its command (ADR-0020, lua-5.5-v7):
+-- Each call's options are frozen with its command (lua-5.5-v7):
 -- the handler says whether a failure is transient, and the call says how
 -- often and how fast to try again, and how long the whole step may take.
 local job = json.decode(workflow.input())

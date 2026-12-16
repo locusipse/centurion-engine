@@ -1,5 +1,5 @@
 # The extension registry: consumer-supplied activities with contracts, effect
-# classes and durable evidence (Centurion ADR-0041, ADR-0045, ADR-0046, ADR-0052).
+# classes and durable evidence.
 centurion_engine_add_module(extension
   LAYER domain
   DOMAIN extension

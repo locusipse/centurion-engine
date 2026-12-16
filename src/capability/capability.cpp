@@ -254,7 +254,7 @@ auto attempt_calls::call(std::string name, json::value input, call_options optio
       .started_at_         = _clock(),
   };
 
-  // ADR-0031 §3: what earlier attempts did at this position, with this input.
+  // What earlier attempts did at this position, with this input.
   auto const same_call = [&](store::capability_call const& row) {
     return row.position_ == position && row.capability_ == name && row.input_digest_ == digest;
   };
@@ -304,7 +304,7 @@ auto attempt_calls::call(std::string name, json::value input, call_options optio
       ++_next_position;
       co_return value_outcome(*value);
     }
-    // Its value is gone (ADR-0032 §4): a run-again call runs again; a once call is never repeated blindly.
+    // Its value is gone: a run-again call runs again; a once call is never repeated blindly.
     if (once && !options.checked_) {
       co_return std::unexpected(unclear());
     }
@@ -336,7 +336,7 @@ auto attempt_calls::call(std::string name, json::value input, call_options optio
     auto const is_value = value && *value == recorded;
     auto const id       = opened->id_;
     auto const at       = _clock();
-    // If the end can't be written, the call still happened; a retry sees it as unfinished (ADR-0031 §3).
+    // If the end can't be written, the call still happened; a retry sees it as unfinished.
     auto settled = co_await on_store(
         _scope.store_executor_, [this, id, &recorded, at, is_value] { return _effects->finish(id, recorded, at, is_value); });
     auto const kept = settled && settled->output_is_value_ && settled->output_json_.has_value();

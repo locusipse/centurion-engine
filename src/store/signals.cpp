@@ -1,5 +1,5 @@
 /// @file
-/// @brief Implements signals (ADR-0022): a run's inbox, `workflow.receive` waits, and settling them.
+/// @brief Implements signals: a run's inbox, `workflow.receive` waits, and settling them.
 module;
 
 #include <sqlite3.h>

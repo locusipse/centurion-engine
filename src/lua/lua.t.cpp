@@ -1,5 +1,5 @@
 // Moved from Centurion tests/lua (b98cb4aa), without the case that runs Centurion's built-in
-// interactive chat workflow, which stays in Centurion (ADR-0006).
+// interactive chat workflow, which stays in Centurion.
 // Verifies sandboxed Lua workflow evaluation and durable host calls.
 // The suite covers language/API versions, command decoding, replay, instruction and memory ceilings, forbidden libraries,
 // malformed workflows, deterministic results, and store-backed host behavior.
@@ -321,7 +321,7 @@ TEST_CASE("sandboxed Lua rejects invalid result JSON", "[lua][sandbox][result]")
 }
 
 // ------------------------------------------------------------------------------------------------
-// The journaled liveness-hold pair on `lua-5.5-v4` (task 6739, ADR-0054).
+// The journaled liveness-hold pair on `lua-5.5-v4`.
 //
 // These cases are about the *evaluator's* half of the mechanism: what the hold pair records, what it
 // refuses, what it reconstructs, and what an older frozen surface must still not see. The durable
@@ -362,7 +362,7 @@ auto evaluate_v4(std::string source, std::vector<centurion::engine::workflow::li
 
 } // namespace
 
-TEST_CASE("lua-5.5-v4 is a distinct frozen engine version that requires a contract resolver", "[lua][host][liveness][SCN-2924]") {
+TEST_CASE("lua-5.5-v4 is a distinct frozen engine version that requires a contract resolver", "[lua][host][liveness]") {
   CHECK(centurion::engine::lua::engine_version(centurion::engine::lua::host_api::durable_v4) == "lua-5.5-v4");
   CHECK(centurion::engine::lua::engine_version(centurion::engine::lua::host_api::durable_v3) == "lua-5.5-v3");
 
@@ -382,8 +382,8 @@ TEST_CASE("lua-5.5-v4 is a distinct frozen engine version that requires a contra
   CHECK(composed.has_value());
 }
 
-TEST_CASE("an older frozen Lua surface does not gain the liveness hold pair", "[lua][host][liveness][SCN-2924]") {
-  // Scenario 2924. A definition committed against `lua-5.5-v3` or earlier must see exactly the
+TEST_CASE("an older frozen Lua surface does not gain the liveness hold pair", "[lua][host][liveness]") {
+  // A definition committed against `lua-5.5-v3` or earlier must see exactly the
   // surface it was admitted with: the hold pair absent, and calling it an error rather than a
   // silently available capability. Checked on all three older surfaces, and on both halves of the
   // pair, because a version gate that was applied to `hold` alone would pass a test that only looked
@@ -419,7 +419,7 @@ return workflow.complete("{}"))lua");
   CHECK(held.status_ == centurion::engine::workflow::evaluation_status::completed);
 }
 
-TEST_CASE("a new Lua liveness hold is recorded as a decision rather than resolved", "[lua][host][liveness][SCN-2920]") {
+TEST_CASE("a new Lua liveness hold is recorded as a decision rather than resolved", "[lua][host][liveness]") {
   auto result = evaluate_v4(R"lua(workflow.hold("worker")
 return workflow.complete("{}"))lua");
   REQUIRE(result.status_ == centurion::engine::workflow::evaluation_status::completed);
@@ -434,8 +434,7 @@ return workflow.complete("{}"))lua");
                                             {.label_ = "worker", .acquire_ = true}, {.label_ = "worker", .acquire_ = false}});
 }
 
-TEST_CASE("a replayed Lua liveness hold is reconstructed and emits no new decision",
-          "[lua][host][liveness][SCN-2920][SCN-2921]") {
+TEST_CASE("a replayed Lua liveness hold is reconstructed and emits no new decision", "[lua][host][liveness]") {
   // The property the whole design exists for, at the layer where it is decided. The evaluator
   // re-executes the *whole* script on every evaluation, so `workflow.hold` is reached every time; what
   // must not happen is that it decides again.
@@ -467,7 +466,7 @@ return workflow.complete("{}"))lua";
 }
 
 TEST_CASE("a Lua liveness decision diverging from history is reported as reconstructed, not reconciled",
-          "[lua][host][liveness][SCN-2921]") {
+          "[lua][host][liveness]") {
   // The evaluator does not silently reconcile a divergence: it reports what the script said, and the
   // worker compares that against the committed journal and fails the run as nondeterministic. The
   // durable half of this is asserted in tests/runtime/liveness_journal_tests.cpp; here it is enough
@@ -488,9 +487,8 @@ return workflow.complete("{}"))lua",
         std::vector<centurion::engine::workflow::liveness_decision>{{.label_ = "worker", .acquire_ = false}});
 }
 
-TEST_CASE("a hostile Lua liveness label is refused at acquisition with a specific diagnostic",
-          "[lua][host][liveness][SCN-2925]") {
-  // Scenario 2925. Every one of these is refused at acquisition, not truncated, not escaped later.
+TEST_CASE("a hostile Lua liveness label is refused at acquisition with a specific diagnostic", "[lua][host][liveness]") {
+  // Every one of these is refused at acquisition, not truncated, not escaped later.
   // The label reaches the registry name, the durable journal, the status report and any log line, so
   // bounding it here is what lets all four treat it as already safe.
   struct hostile {
@@ -545,8 +543,7 @@ return workflow.complete("{}"))lua");
   CHECK(permitted.liveness_decisions_.front().label_ == "acme.worker:1_a-B9");
 }
 
-TEST_CASE("the Lua liveness label charset is exactly what the journal and the registry key accept",
-          "[lua][host][liveness][SCN-2925]") {
+TEST_CASE("the Lua liveness label charset is exactly what the journal and the registry key accept", "[lua][host][liveness]") {
   // `centurion.engine.workflow` and `centurion.daemon` each spell this charset, and `engine.cpp`
   // static_asserts that the two agree. This checks the third party to that agreement -- the Lua
   // binding -- against the predicate it must match, over all 256 byte values rather than over a

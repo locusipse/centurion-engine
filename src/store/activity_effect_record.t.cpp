@@ -1,5 +1,5 @@
 // Verifies fenced durable extension effect records and reference-aware staging reclamation.
-// The suite exercises the crash windows ADR-0045 exists for rather than mirroring the
+// The suite exercises the crash windows the records exist for rather than mirroring the
 // implementation: an intent that must commit before its effect, an exact repeat that returns the
 // committed row, changed content refused under an existing operation key, an obsolete generation
 // that can document a prior effect but can neither admit a new one nor take terminal success, a
@@ -195,7 +195,7 @@ auto publication(std::uint64_t record_id, const centurion::engine::store::activi
 
 } // namespace
 
-TEST_CASE("an intent commits durably and an exact repeat returns the committed record", "[store][evidence][SCN-2674]") {
+TEST_CASE("an intent commits durably and an exact repeat returns the committed record", "[store][evidence]") {
   centurion::engine::store::testing::file_database workspace("intent");
   std::string                                      record_id;
   centurion::engine::store::timestamp              committed_at{};
@@ -243,7 +243,7 @@ TEST_CASE("an intent commits durably and an exact repeat returns the committed r
   CHECK(records->front().content_sha256_ == centurion::engine::crypto::sha256_hex(R"json({"argv":["build"]})json"));
 }
 
-TEST_CASE("changed content under an existing operation key is refused", "[store][evidence][SCN-2675]") {
+TEST_CASE("changed content under an existing operation key is refused", "[store][evidence]") {
   centurion::engine::store::testing::memory_database workspace("conflict");
   auto                                               connection = open_database(workspace.database_path());
   migrate(connection);
@@ -276,7 +276,7 @@ TEST_CASE("changed content under an existing operation key is refused", "[store]
 }
 
 TEST_CASE("an obsolete generation cannot admit a new effect or terminal success, but late evidence still documents one",
-          "[store][evidence][SCN-2675]") {
+          "[store][evidence]") {
   centurion::engine::store::testing::memory_database workspace("fence");
   auto                                               connection = open_database(workspace.database_path());
   migrate(connection);
@@ -345,8 +345,7 @@ TEST_CASE("an obsolete generation cannot admit a new effect or terminal success,
   CHECK((**observed).lease_generation_ == second.attempt_.lease_generation_);
 }
 
-TEST_CASE("a crash between spawning a process and recording its identity leaves ambiguity, not absence",
-          "[store][evidence][SCN-2676]") {
+TEST_CASE("a crash between spawning a process and recording its identity leaves ambiguity, not absence", "[store][evidence]") {
   centurion::engine::store::testing::file_database workspace("ambiguous");
   {
     auto connection = open_database(workspace.database_path());
@@ -390,7 +389,7 @@ TEST_CASE("a crash between spawning a process and recording its identity leaves 
   CHECK(untouched->empty());
 }
 
-TEST_CASE("a record cannot document an effect that was never admitted", "[store][evidence][SCN-2676]") {
+TEST_CASE("a record cannot document an effect that was never admitted", "[store][evidence]") {
   centurion::engine::store::testing::memory_database workspace("no-intent");
   auto                                               connection = open_database(workspace.database_path());
   migrate(connection);
@@ -414,7 +413,7 @@ TEST_CASE("a record cannot document an effect that was never admitted", "[store]
 }
 
 TEST_CASE("process identity is refused unless every component that separates it from a reused pid is present",
-          "[store][evidence][SCN-2676]") {
+          "[store][evidence]") {
   centurion::engine::store::testing::memory_database workspace("identity");
   auto                                               connection = open_database(workspace.database_path());
   migrate(connection);
@@ -463,7 +462,7 @@ TEST_CASE("process identity is refused unless every component that separates it 
   CHECK_FALSE(activities.publish_effect_record(terminal_checkpoint).has_value());
 }
 
-TEST_CASE("unreferenced staging is reclaimable while staging referenced by evidence is retained", "[store][evidence][SCN-2676]") {
+TEST_CASE("unreferenced staging is reclaimable while staging referenced by evidence is retained", "[store][evidence]") {
   centurion::engine::store::testing::memory_database workspace("staging");
   auto                                               connection = open_database(workspace.database_path());
   migrate(connection);
@@ -520,8 +519,7 @@ auto fail_with_unadmitted_outcome(centurion::engine::store::activity_repository&
   });
 }
 
-TEST_CASE("an idempotent activity whose admitted effect failed retryably is retried, not parked forever",
-          "[store][evidence][SCN-2660]") {
+TEST_CASE("an idempotent activity whose admitted effect failed retryably is retried, not parked forever", "[store][evidence]") {
   centurion::engine::store::testing::memory_database workspace("unresolved-idempotent");
   auto                                               connection = open_database(workspace.database_path());
   migrate(connection);
@@ -559,7 +557,7 @@ TEST_CASE("an idempotent activity whose admitted effect failed retryably is retr
   CHECK(events->back().event_type_ == "activity.retry_scheduled");
 }
 
-TEST_CASE("an at-most-once activity whose admitted effect failed is parked for reconciliation", "[store][evidence][SCN-2660]") {
+TEST_CASE("an at-most-once activity whose admitted effect failed is parked for reconciliation", "[store][evidence]") {
   centurion::engine::store::testing::memory_database workspace("unresolved-at-most-once");
   auto                                               connection = open_database(workspace.database_path());
   migrate(connection);
@@ -579,7 +577,7 @@ TEST_CASE("an at-most-once activity whose admitted effect failed is parked for r
   INFO((failed.has_value() ? std::string_view{} : failed.error().message()));
   REQUIRE(failed.has_value());
 
-  // Repeating an at-most-once effect whose outcome nobody observed is exactly what ADR-0045 forbids,
+  // Repeating an at-most-once effect whose outcome nobody observed is exactly what the engine forbids,
   // so this one parks and arms no timer, whatever the caller asked for.
   CHECK(failed->status_ == centurion::engine::store::activity_status::reconciliation_required);
   auto timers = activities.timers(claimed.activity_.id_);
@@ -611,8 +609,7 @@ auto cancel_claimed(centurion::engine::store::activity_repository& activities, c
 
 } // namespace
 
-TEST_CASE("a cancelled activity admits no first effect even though cancellation moves no generation",
-          "[store][evidence][SCN-2661]") {
+TEST_CASE("a cancelled activity admits no first effect even though cancellation moves no generation", "[store][evidence]") {
   centurion::engine::store::testing::memory_database workspace("cancel-fence-intent");
   auto                                               connection = open_database(workspace.database_path());
   migrate(connection);
@@ -638,8 +635,7 @@ TEST_CASE("a cancelled activity admits no first effect even though cancellation 
   CHECK(records->empty());
 }
 
-TEST_CASE("a cancelled activity takes no checkpoint but still records the evidence of what already ran",
-          "[store][evidence][SCN-2661]") {
+TEST_CASE("a cancelled activity takes no checkpoint but still records the evidence of what already ran", "[store][evidence]") {
   centurion::engine::store::testing::memory_database workspace("cancel-fence-checkpoint");
   auto                                               connection = open_database(workspace.database_path());
   migrate(connection);
@@ -676,8 +672,7 @@ TEST_CASE("a cancelled activity takes no checkpoint but still records the eviden
   CHECK((**still_cancelled).status_ == centurion::engine::store::activity_status::cancelled);
 }
 
-TEST_CASE("an attempt admits at most one operation, so a second operation cannot hide behind the first",
-          "[store][evidence][SCN-2675]") {
+TEST_CASE("an attempt admits at most one operation, so a second operation cannot hide behind the first", "[store][evidence]") {
   centurion::engine::store::testing::memory_database workspace("one-operation");
   auto                                               connection = open_database(workspace.database_path());
   migrate(connection);
@@ -711,8 +706,7 @@ TEST_CASE("an attempt admits at most one operation, so a second operation cannot
   CHECK(records->size() == 1);
 }
 
-TEST_CASE("an admitted intent records the dispatch of an attempt the worker left undispatched (ADR-0019)",
-          "[store][evidence][dispatch]") {
+TEST_CASE("an admitted intent records the dispatch of an attempt the worker left undispatched", "[store][evidence][dispatch]") {
   namespace st = centurion::engine::store;
   st::testing::memory_database workspace("intent-records-dispatch");
   auto                         connection = open_database(workspace.database_path());
@@ -740,7 +734,7 @@ TEST_CASE("an admitted intent records the dispatch of an attempt the worker left
   CHECK(dispatch() == st::dispatch_state::dispatched);
 }
 
-TEST_CASE("an expired at-most-once attempt left undispatched with no intent is retried; with an intent it parks (ADR-0019)",
+TEST_CASE("an expired at-most-once attempt left undispatched with no intent is retried; with an intent it parks",
           "[store][evidence][dispatch]") {
   namespace st = centurion::engine::store;
   st::testing::memory_database workspace("undispatched-recovery");
@@ -774,7 +768,7 @@ TEST_CASE("an expired at-most-once attempt left undispatched with no intent is r
   CHECK(status(after) == st::activity_status::reconciliation_required);
 }
 
-TEST_CASE("an at-most-once attempt that fails before its intent arms its retry (ADR-0019)", "[store][evidence][dispatch]") {
+TEST_CASE("an at-most-once attempt that fails before its intent arms its retry", "[store][evidence][dispatch]") {
   namespace st = centurion::engine::store;
   st::testing::memory_database workspace("undispatched-failure");
   auto                         connection = open_database(workspace.database_path());

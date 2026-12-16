@@ -71,9 +71,13 @@ template <etcli::capacities Caps = tree_capacities> [[nodiscard]] consteval auto
 
 /// The `script` command and its subcommands, for a consumer's root.
 /// @tparam Caps The capacity profile of the consumer's tree (`tree_capacities` by default).
-/// @return The subtree.
-export template <etcli::capacities Caps = tree_capacities>
-[[nodiscard]] consteval auto script_family() -> etcli::command_tree<Caps> {
+/// @tparam Extra The consumer's own subcommands of the group: each an `etcli::command_tree<Caps>`, such as
+///         `declare_for<Caps>::cmd(...)`.
+/// @param extra Placed in the group after the engine's own commands, in the order given. A name the group already
+///        has makes the tree invalid (`etcli::valid`), which stops the build.
+/// @return The subtree: with no extra commands, exactly the engine's own.
+export template <etcli::capacities Caps = tree_capacities, std::same_as<etcli::command_tree<Caps>>... Extra>
+[[nodiscard]] consteval auto script_family(Extra... extra) -> etcli::command_tree<Caps> {
   using profile = etcli::declaration_profile<Caps>;
   return profile::cmd(
       {.name_        = "script",
@@ -93,7 +97,8 @@ export template <etcli::capacities Caps = tree_capacities>
                                            .value_       = etcli::value_kind::text,
                                            .validator_   = non_empty}),
                              effects_option<Caps>(), wait_option<Caps>(), timeout_option<Caps>(), local_option<Caps>()),
-                         .positionals_ = profile::positionals(profile::pos({.name_ = "file", .description_ = "Lua script"}))}))});
+                         .positionals_ = profile::positionals(profile::pos({.name_ = "file", .description_ = "Lua script"}))}),
+           extra...)});
 }
 
 /// The handlers of the `script` commands, bound to @p host, for `handlers_of`. The consumer's tree must declare

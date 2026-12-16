@@ -139,7 +139,7 @@ auto print_answer(context& invocation, std::string_view id, std::string_view run
   return exit_code::ok;
 }
 
-// `interaction.answer` through the daemon (ADR-0026): none when it goes ahead in-process.
+// `interaction.answer` through the daemon: none when it goes ahead in-process.
 auto answer_through_daemon(interaction_answer_arguments const& arguments, context& invocation, std::string_view response)
     -> std::optional<exit_code> {
   if (!through_daemon(invocation)) {

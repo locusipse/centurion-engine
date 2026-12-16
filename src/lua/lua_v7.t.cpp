@@ -1,4 +1,4 @@
-// The `lua-5.5-v7` surface (ADR-0020): options on `workflow.activity`, frozen as a canonical retry policy
+// The `lua-5.5-v7` surface: options on `workflow.activity`, frozen as a canonical retry policy
 // document; `workflow.try_activity`, which returns a failed step as `nil, error`; and `workflow.fail`.
 #include <catch2/catch_test_macros.hpp>
 
@@ -97,7 +97,7 @@ auto failed_with(workflow::evaluation_result const& result, std::string_view cod
 
 } // namespace
 
-TEST_CASE("v7 freezes a call's options as a canonical retry policy document (ADR-0020)", "[lua][v7][options]") {
+TEST_CASE("v7 freezes a call's options as a canonical retry policy document", "[lua][v7][options]") {
   auto const full = evaluate(R"lua(
 return workflow.complete(workflow.activity("fetch", "media.fetch@1", "{}", {
   retry = { max_attempts = 5, initial_ms = 500, backoff = 1.5, max_ms = 30000, jitter = false,
@@ -119,7 +119,7 @@ return workflow.complete(workflow.activity("fetch", "media.fetch@1", "{}", {
   CHECK(scheduled_policy(legacy) == R"({"max_attempts":1})");
 }
 
-TEST_CASE("v7 refuses options it can't freeze, and pcall can't hide it (ADR-0020)", "[lua][v7][options]") {
+TEST_CASE("v7 refuses options it can't freeze, and pcall can't hide it", "[lua][v7][options]") {
   for (auto const* options :
        {"{ retries = {} }", "{ retry = { max_attempts = 0 } }", "{ retry = { max_attempts = 101 } }",
         "{ retry = { max_attempts = 2.5 } }", "{ retry = { backoff = 0.5 } }", "{ retry = { initial_ms = 5000, max_ms = 1000 } }",
@@ -145,7 +145,7 @@ TEST_CASE("v6 ignores a fourth argument and has neither try_activity nor fail", 
   CHECK(completed_with(surface) == R"({"fail":true,"try":true})");
 }
 
-TEST_CASE("try_activity returns a failed step as nil and its error, and the script goes on (ADR-0020)", "[lua][v7][try]") {
+TEST_CASE("try_activity returns a failed step as nil and its error, and the script goes on", "[lua][v7][try]") {
   constexpr std::string_view source = R"lua(
 local body, err = workflow.try_activity("fetch", "media.fetch@1", "{}", { retry = { max_attempts = 3 } })
 if body then return workflow.complete(body) end
@@ -164,7 +164,7 @@ return workflow.complete(json.encode({ recovered = json.decode(err).code })))lua
   CHECK(completed_with(completed) == R"({"n":1})");
 }
 
-TEST_CASE("try_activity still fails the run on the engine's limits and on cancellation (ADR-0020)", "[lua][v7][try]") {
+TEST_CASE("try_activity still fails the run on the engine's limits and on cancellation", "[lua][v7][try]") {
   constexpr std::string_view source    = R"lua(
 local body, err = workflow.try_activity("fetch", "media.fetch@1", "{}")
 return workflow.complete(json.encode({ caught = err ~= nil })))lua";
@@ -187,7 +187,7 @@ return workflow.complete(json.encode({ caught = not ok })))lua",
   CHECK(failed_with(plain, "not_found"));
 }
 
-TEST_CASE("workflow.fail ends the run with a structured error at once (ADR-0020)", "[lua][v7][fail]") {
+TEST_CASE("workflow.fail ends the run with a structured error at once", "[lua][v7][fail]") {
   auto const failed = evaluate(R"lua(
 pcall(workflow.fail, json.encode({ code = "refresh_failed", gallery = "summer" }))
 return workflow.complete("{}"))lua");

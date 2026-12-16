@@ -1,4 +1,4 @@
-# The command surface of centurion-workflow before change P-177: every command path, positional and option name, with
+# The command surface of centurion-workflow before the move to etcli-cpp: every command path, positional and option name, with
 # the environment variable that fills an option. Taken from origin/main (05892fd8, the CLI11 wrapper's
 # centurion.engine.cli) with a one-off dump of the application's registered commands; the one variable is the
 # database's, from `centurion_workflow_defaults`. A group such as `run` is a command word with no handler of its own.

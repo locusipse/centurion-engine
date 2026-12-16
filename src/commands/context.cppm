@@ -35,11 +35,11 @@ export [[nodiscard]] auto exit_code_name(exit_code code) -> std::string_view;
 /// @return The code, or none for any other name (a consumer's own failure).
 export [[nodiscard]] auto exit_code_named(std::string_view name) -> std::optional<exit_code>;
 
-/// How a command reaches the daemon that serves its database (ADR-0026, "Three ways to run"): `--daemon`. The
+/// How a command reaches the daemon that serves its database: `--daemon`. The
 /// enumerators are in the order of the option's candidates, so a parsed choice's index is the mode.
 export enum class daemon_mode : std::uint8_t {
   never,     ///< `never`: in-process. A start is refused while a daemon serves the database, as `--local` is.
-  join,      ///< `join`: through the daemon that serves the database, else in-process (ADR-0014).
+  join,      ///< `join`: through the daemon that serves the database, else in-process.
   automatic, ///< `auto`: through the daemon that serves the database, else through one started on demand.
 };
 
@@ -58,7 +58,7 @@ export [[nodiscard]] constexpr auto daemon_mode_name(daemon_mode mode) -> std::s
   return "join";
 }
 
-/// The binary's daemon (ADR-0026): how its commands reach one, and the command that starts one on demand.
+/// The binary's daemon: how its commands reach one, and the command that starts one on demand.
 export struct daemon_settings {
   daemon_mode               mode_{daemon_mode::join};        ///< `--daemon`.
   std::chrono::milliseconds wait_{std::chrono::seconds{10}}; ///< `--daemon-wait`: how long to wait for a `welcome`.
@@ -90,7 +90,7 @@ export struct globals {
   std::chrono::milliseconds wait_{};      ///< `--daemon-wait`.
 };
 
-/// The parts of a binary's defaults that are not in its command tree (ADR-0026): the daemon it starts on demand.
+/// The parts of a binary's defaults that are not in its command tree: the daemon it starts on demand.
 export struct daemon_defaults {
   /// The command that starts the binary's daemon on demand (`--daemon auto`): the program, then the words after the
   /// global options, such as `{"centuriond", "serve"}`. A bare program name is looked up next to the running

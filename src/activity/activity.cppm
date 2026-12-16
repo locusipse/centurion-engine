@@ -33,8 +33,8 @@ export enum class execution_status {
   succeeded, /**< Persist a successful result. */
   failed,    /**< Persist a classified failure with an optional retry. */
   /**
-   * The handler lost the attempt and doesn't know what happened, such as a remote worker whose connection dropped
-   * (ADR-0028). Nothing is settled: the worker releases the attempt's lease, and the next pass's recovery applies the
+   * The handler lost the attempt and doesn't know what happened, such as a remote worker whose connection dropped.
+   * Nothing is settled: the worker releases the attempt's lease, and the next pass's recovery applies the
    * effect-class rules as for an expired lease. The other fields are ignored.
    */
   abandoned,
@@ -49,15 +49,14 @@ export struct execution_result {
   std::optional<std::string>               error_json_;    /**< Canonical structured failure JSON. */
   std::optional<std::chrono::milliseconds> retry_after_;   /**< Relative durable retry delay. */
   /// A failed attempt whose effect's outcome is unclear and must not be repeated blindly: the activity waits in
-  /// `reconciliation_required` whatever its effect class. A Lua activity sets it for a once call it can't settle
-  /// (ADR-0031).
+  /// `reconciliation_required` whatever its effect class. A Lua activity sets it for a once call it can't settle.
   bool park_{};
   /// With `park_`, how long the park waits for the run's owner before it fails with `effect_outcome_unknown`; none
   /// waits for ever.
   std::optional<std::chrono::milliseconds> park_timeout_{};
 };
 
-/// The delay before an activity's failed attempt is retried, or nothing if it isn't (ADR-0020). Under the legacy
+/// The delay before an activity's failed attempt is retried, or nothing if it isn't. Under the legacy
 /// policy document it is the handler's `retry_after_`. Under a `schema_version: 2` policy the failure must be
 /// retryable (the handler set `retry_after_`, or its `error_json` says `"retryable": true`), its code must not be
 /// one the call names `non_retryable`, and an attempt must be left; the delay is then the call's backoff for this
@@ -91,18 +90,18 @@ export struct activity_registration {
   store::activity_effect                           effect_;        /**< Effect contract required by the handler. */
   activity_handler                                 handler_;       /**< Coroutine implementation. */
   std::optional<store::activity_contract_identity> contract_{};    /**< Frozen contract this handler implements. */
-  /** Most attempts of this type this process runs at once; a claim waits for a free slot (ADR-0017). Empty is unlimited. */
+  /** Most attempts of this type this process runs at once; a claim waits for a free slot. Empty is unlimited. */
   std::optional<std::size_t> max_running_{};
   /**
    * The handler starts no effect before `extension::evidence_publisher::publish_intent` returns an admitted
-   * record, and none when it can't publish one (ADR-0019). For a non-repeatable effect the worker then leaves
+   * record, and none when it can't publish one. For a non-repeatable effect the worker then leaves
    * the attempt `not_dispatched` and the intent's commit records the dispatch, so a crash or failure before the
    * intent is retried rather than parked. The engine can't check the promise: a handler that declares it and
    * starts an effect before its intent commits can have that effect repeated.
    */
   bool intent_before_effect_{};
   /**
-   * How many attempts the handler can take now, read each time the worker lists what it serves (ADR-0028). At 0
+   * How many attempts the handler can take now, read each time the worker lists what it serves. At 0
    * the type isn't served, so its activities stay pending; above 0 it caps `max_running_`. Empty is always served.
    * A proxy for remote workers sets it to what they ask for and hold. Must not block or throw.
    */
@@ -141,9 +140,9 @@ public:
   /**
    * @brief List what this registry can run: each type with the effect class its registration declares.
    *
-   * A worker claims only these (ADR-0010), so an activity no registration serves stays pending for a
+   * A worker claims only these, so an activity no registration serves stays pending for a
    * process that serves it instead of being claimed and failed. A registration whose `capacity_` is 0 is left
-   * out, and one above 0 caps the type's `max_running_` (ADR-0028).
+   * out, and one above 0 caps the type's `max_running_`.
    * @return The pairs, in type order.
    */
   [[nodiscard]] auto served() const -> std::vector<store::served_activity>;

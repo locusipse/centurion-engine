@@ -381,7 +381,7 @@ auto constraint_error(sqlite3* connection, std::string_view context) -> error {
 }
 
 // ---------------------------------------------------------------------------
-// after_commit and the store's telemetry (ADR-0104)
+// after_commit and the store's telemetry
 
 namespace {
 

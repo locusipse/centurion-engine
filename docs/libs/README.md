@@ -3,23 +3,23 @@
 The engine's `src/libs/` modules: facilities with no workflow concepts. Each
 module's interface (`*.cppm`) documents its API; this page covers what the
 interfaces don't: why a module exists and how it differs from what it
-replaced. The layers and the module map are in [architecture](https://github.com/locusipse/products/blob/main/centurion/architecture/engine-architecture.md).
+replaced. The layers and the module map are in the [source layout](../../README.md#source-layout).
 
 ## `centurion.engine.error`
 
 `basic_error<Code>`: the one classified-error carrier every module aliases
 (`using error = error::basic_error<error_code>;`), carried in
-`std::expected`. Same surface as `etc::basic_error` (`code()`, `message()`,
-`location()`), so moved code changes only its import.
+`std::expected`. Same surface as the earlier private error type (`code()`, `message()`,
+`location()`), so moved code changed only its import.
 
 ## `centurion.engine.json`
 
-Replaces `etc.json` for the parts the engine uses: `document::parse`,
+Replaces the earlier private JSON module for the parts the engine uses: `document::parse`,
 `value` (`type`, `get<T>`, `get_object`, `get_array`, `at_pointer`,
 `at_key`), `object` and `array` iteration, and `writer`. Parsing goes
 through Glaze's generic DOM; Glaze stays in the implementation unit.
 
-What it keeps from `etc.json`:
+What it keeps from that module:
 
 - **Number classification:** an integer is `signed_integer` when it fits
   `int64_t` and `unsigned_integer` when it fits only `uint64_t`; a number
@@ -36,7 +36,7 @@ What it keeps from `etc.json`:
 
 Where it differs, deliberately:
 
-| | `etc.json` (simdjson) | `centurion.engine.json` |
+| | earlier private module (simdjson) | `centurion.engine.json` |
 |---|---|---|
 | Maximum nesting | 1024 | 256 (Glaze's limit) |
 | Duplicate keys | kept; lookups return the first | one entry; the last occurrence wins, as in JavaScript and Python |
@@ -47,14 +47,14 @@ The tests in `src/libs/json/json.t.cpp` are the contract.
 
 ## `centurion.engine.log`
 
-Replaces `etc.log` for the engine: `trace` to `critical`, a minimum level
+Replaces the earlier private logging module for the engine: `trace` to `critical`, a minimum level
 (`info` by default), and a replaceable sink. A consumer calls `set_sink` to
 route engine records into its own logging; without one, records go to stderr
 through Quill's background thread, which starts on the first record the
 default sink receives. Records below the minimum level are never built.
 
-- **Structured records** (ADR-0104, "Structured log records"; the shape is
-  project-standards' `log:record-shape`). A `log::logger` names a
+- **Structured records** (the shape is project-standards'
+  [`log:record-shape`](https://github.com/locusipse/project-standards/blob/main/general/logging.md#logrecord-shape--a-log-record-carries-a-level-a-component-a-fixed-message-and-typed-fields)). A `log::logger` names a
   component, a dotted name such as `engine.workflow`, and writes records of
   a fixed message and typed fields: `logger.warn("activity lease not
   released", {{"run_id", id}, {"error", failure.message()}})`. Field keys
@@ -81,8 +81,6 @@ scheduler's end, the idle check).
 
 ## `centurion.engine.telemetry`
 
-New (ADR-0104, proposed in change P-82; the engine's ADRs are listed in the
-[ADR index](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md)).
 Spans, metric points (counters, up-down counters, histograms) and log
 records, a replaceable `exporter` that receives batches of each, and a
 `pipeline` that batches them on one background thread. Engine code calls
@@ -127,8 +125,7 @@ on loopback.
 
 ### The run lifecycle's signals
 
-Emitted once, at the commit point, never from replay (ADR-0104, "Emitted
-once"). Every workflow event goes through the store's `insert_event`; with
+Emitted once, at the commit point, never from replay. Every workflow event goes through the store's `insert_event`; with
 telemetry installed, it makes that event's spans and metric points there
 (`src/store/telemetry.cpp`) and hands them to
 `store::sqlite::after_commit`, which runs them after the outermost
@@ -171,8 +168,7 @@ restart cannot emit a step twice.
 
 ## `centurion.engine.wire`
 
-New, for the daemon ([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md)). It
-holds the protocol's framing (`encode_frame`, `frame_reader`), the handshake
+New, for the daemon. It holds the protocol's framing (`encode_frame`, `frame_reader`), the handshake
 (`hello`, `welcome`, `negotiate`) and the message envelope (`request`,
 `response`, `event`, `end`, `cancel`, `error`), encoded and parsed over
 `centurion.engine.json`. It has no sockets and no workflow concepts: the

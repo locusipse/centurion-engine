@@ -1,5 +1,5 @@
 // Runs the paced-steps example: startup steps run a durable sleep apart, and publication waits until a time computed
-// from the recorded start (ADR-0021).
+// from the recorded start.
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.engine.async;

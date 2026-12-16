@@ -27,7 +27,7 @@ auto main(int argc, char** argv) -> int {
   if (auto installed = example::fan_out::install(*host); !installed) {
     return fail(installed.error().message());
   }
-  // Start before the scheduler: while its thread runs, no other thread may start runs (ADR-0013).
+  // Start before the scheduler: while its thread runs, no other thread may start runs.
   auto scan = example::fan_out::start_scan(*host, {"summer", "broken-roll", "autumn", "winter"}, 2, "collect_all");
   if (!scan) {
     return fail(scan.error().message());

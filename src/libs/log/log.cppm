@@ -1,12 +1,11 @@
 /// @file
 /// @brief Engine logging: structured records, levels, format-string helpers, and a replaceable sink.
 ///
-/// Replaces `etc.log` for the engine. A record has a level, a component, a fixed message, typed fields and, when it is
-/// written inside a span, that span's trace and span ids (ADR-0104, "Structured log records"). A `logger` names the
-/// component and writes records; the format-string helpers remain for messages not yet given a component and fields.
-/// A consumer installs its own sink with `set_sink` to route engine logs into its own logging; otherwise the default
-/// sink writes to stderr through Quill's background thread, which starts on the first message the default sink
-/// receives.
+/// Replaces the earlier private logging module for the engine. A record has a level, a component, a fixed message, typed fields
+/// and, when it is written inside a span, that span's trace and span ids. A `logger` names
+/// the component and writes records; the format-string helpers remain for messages not yet given a component and fields. A
+/// consumer installs its own sink with `set_sink` to route engine logs into its own logging; otherwise the default sink writes to
+/// stderr through Quill's background thread, which starts on the first message the default sink receives.
 export module centurion.engine.log;
 
 import std;
@@ -171,7 +170,7 @@ export auto emit(level severity, std::string_view message) -> void;
 export auto emit(level severity, std::string_view component, std::string_view message, std::span<field const> fields,
                  std::optional<trace_context> trace = std::nullopt) -> void;
 
-/// Writes structured records for one component (ADR-0104): a fixed message and typed fields per record. Cheap to copy;
+/// Writes structured records for one component: a fixed message and typed fields per record. Cheap to copy;
 /// the component's text must outlive it, as a literal does.
 export class logger {
   std::string_view             _component;

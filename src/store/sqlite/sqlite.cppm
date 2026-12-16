@@ -1,5 +1,5 @@
 /// @file
-/// @brief The SQLite layer shared by the engine store and consumer repositories (ADR-0005).
+/// @brief The SQLite layer shared by the engine store and consumer repositories.
 ///
 /// A configured connection (`database`), transactions that nest as savepoints, a statement owner, the bind and column
 /// helpers, the store's classified errors, and a checked runner for paired migrations whose version table is named
@@ -153,7 +153,7 @@ public:
 /// A writer transaction that composes: on a connection with no open
 /// transaction it is `BEGIN IMMEDIATE`; inside one it is a savepoint, so an
 /// engine operation called inside a consumer's transaction commits or rolls
-/// back with it (ADR-0004). Rolls back on destruction unless committed.
+/// back with it. Rolls back on destruction unless committed.
 export class writer_transaction {
   sqlite3*    _connection{};
   bool        _active{};
@@ -211,7 +211,7 @@ export auto execute_sql(sqlite3* connection, std::string_view sql, std::string_v
 /// or rolling back the savepoint it was queued in, drops it. "Commits" means the outermost transaction ends through
 /// `execute_sql` or `writer_transaction`, so an action queued inside a consumer's transaction waits for it. Actions
 /// run on the committing thread, in the order queued, after the commit succeeded; they must not use the connection.
-/// The engine's telemetry is emitted this way (ADR-0104, "Emitted once, when an event commits").
+/// The engine's telemetry is emitted this way.
 /// @param connection The connection.
 /// @param action What to run.
 export auto after_commit(sqlite3* connection, std::function<void()> action) -> void;
@@ -336,8 +336,8 @@ export inline constexpr std::string_view sqlx_migrations_table = "_sqlx_migratio
 
 /// A checked runner for paired, sequential migrations (`NNNN_name.up.sql` and
 /// `.down.sql`). Each set of migrations records itself in its own version
-/// table, so the engine's series and a consumer's share one database file
-/// (ADR-0005). Each migration runs in one transaction, and foreign keys are
+/// table, so the engine's series and a consumer's share one database file.
+/// Each migration runs in one transaction, and foreign keys are
 /// checked across the whole file before it commits.
 export class migrator {
   struct impl;
