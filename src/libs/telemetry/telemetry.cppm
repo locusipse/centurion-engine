@@ -1,5 +1,5 @@
 /// @file
-/// @brief Engine telemetry (ADR-0104): spans, metric points and log records, a replaceable exporter, a batching
+/// @brief Engine telemetry: spans, metric points and log records, a replaceable exporter, a batching
 /// pipeline, the first-party OTLP/HTTP JSON exporter, and the bridge from `centurion.engine.log`.
 ///
 /// Off by default. Engine code calls `emit` unconditionally (after checking `installed` when building the item would
@@ -149,7 +149,7 @@ public:
   virtual auto export_logs(std::span<log_record const> batch, std::chrono::steady_clock::time_point deadline) -> bool = 0;
 };
 
-/// How a pipeline batches. The defaults are ADR-0104's.
+/// How a pipeline batches.
 export struct batch_options {
   std::size_t               max_batch_{512};         ///< A signal's batch goes when this many items wait.
   std::chrono::milliseconds max_delay_{1000};        ///< ... or this long after its first item, whichever is first.
@@ -232,7 +232,7 @@ export auto emit(log_record item) -> void;
 export [[nodiscard]] auto trace_id_of(std::string_view identity) -> trace_id;
 
 /// Returns the span id of the step that the record at @p sequence of @p identity closes: the first 8 bytes of SHA-256
-/// over the identity, a newline and the sequence in decimal (ADR-0104, "Emitted once"). A span is emitted only when
+/// over the identity, a newline and the sequence in decimal. A span is emitted only when
 /// its record commits, so the same step has the same id after a restart and is never emitted twice.
 /// @param identity The identity, such as a run id.
 /// @param sequence The closing record's sequence; 0 names the identity's own span, such as a run's.
@@ -252,7 +252,7 @@ export [[nodiscard]] auto run_trace(std::string_view root_run_id, std::string_vi
 /// @return The OTLP log record.
 export [[nodiscard]] auto to_log_record(log::record const& entry) -> log_record;
 
-/// Makes the sink that bridges `centurion.engine.log` records to OTLP logs (ADR-0104, "Structured log records"): each
+/// Makes the sink that bridges `centurion.engine.log` records to OTLP logs: each
 /// record goes to @p beside and, when a pipeline is installed, to it through `emit`. A host installs it with
 /// `log::set_sink(telemetry::log_sink())` when it installs a pipeline, beside the stderr sink, not instead of it.
 /// @param beside The sink that keeps receiving every record; the stderr sink by default, none when empty.

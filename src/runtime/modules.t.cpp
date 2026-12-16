@@ -1,4 +1,4 @@
-// Verifies Lua modules end to end (ADR-0029): a `lua-5.5-v10` bundle freezes its other `.lua` files as modules, a
+// Verifies Lua modules end to end: a `lua-5.5-v10` bundle freezes its other `.lua` files as modules, a
 // script run freezes the modules it is given, the host adds its own, the store keeps each source once, and a run
 // requires them and replays.
 #include <catch2/catch_test_macros.hpp>
@@ -103,8 +103,7 @@ auto names(std::vector<st::definition_module> const& modules) -> std::vector<std
 
 } // namespace
 
-TEST_CASE("a lua-5.5-v10 bundle freezes its other Lua files as modules, runs and replays (ADR-0029)",
-          "[runtime][bundle][modules]") {
+TEST_CASE("a lua-5.5-v10 bundle freezes its other Lua files as modules, runs and replays", "[runtime][bundle][modules]") {
   workspace space;
   space.write("sum/bundle.json", manifest("lua-5.5-v10"));
   space.write("sum/main.lua", entry);
@@ -141,8 +140,7 @@ TEST_CASE("a lua-5.5-v10 bundle freezes its other Lua files as modules, runs and
   CHECK(changed.error().message().find("bundle 'sum'") != std::string_view::npos);
 }
 
-TEST_CASE("a bundle before lua-5.5-v10 keeps its other Lua files out of its definition (ADR-0029)",
-          "[runtime][bundle][modules]") {
+TEST_CASE("a bundle before lua-5.5-v10 keeps its other Lua files out of its definition", "[runtime][bundle][modules]") {
   workspace space;
   space.write("sum/bundle.json", manifest("lua-5.5-v9"));
   space.write("sum/main.lua", "workflow.complete('{}')");
@@ -159,7 +157,7 @@ TEST_CASE("a bundle before lua-5.5-v10 keeps its other Lua files out of its defi
   CHECK(count(host, "select count(*) from workflow_definition_modules") == 0);
 }
 
-TEST_CASE("a Lua file that can't be named as a module refuses the bundle (ADR-0029)", "[runtime][bundle][modules]") {
+TEST_CASE("a Lua file that can't be named as a module refuses the bundle", "[runtime][bundle][modules]") {
   workspace space;
   space.write("sum/bundle.json", manifest("lua-5.5-v10"));
   space.write("sum/main.lua", entry);
@@ -170,7 +168,7 @@ TEST_CASE("a Lua file that can't be named as a module refuses the bundle (ADR-00
   CHECK(read.error().message().find("can't be a module") != std::string_view::npos);
 }
 
-TEST_CASE("module names and the versions that load them (ADR-0029)", "[runtime][modules]") {
+TEST_CASE("module names and the versions that load them", "[runtime][modules]") {
   CHECK(rt::valid_module_name("lib.batch_2"));
   CHECK_FALSE(rt::valid_module_name(""));
   CHECK_FALSE(rt::valid_module_name("Lib"));
@@ -183,8 +181,7 @@ TEST_CASE("module names and the versions that load them (ADR-0029)", "[runtime][
   CHECK_FALSE(rt::loads_modules("lua-5.5"));
 }
 
-TEST_CASE("script runs freeze their modules and reuse a definition only when the modules match (ADR-0029)",
-          "[runtime][script][modules]") {
+TEST_CASE("script runs freeze their modules and reuse a definition only when the modules match", "[runtime][script][modules]") {
   auto       host  = open();
   auto const start = [&host](std::vector<st::definition_module> modules) {
     auto run = rt::start_script_run(host, rt::script_start{.source_         = std::string{entry},
@@ -222,7 +219,7 @@ TEST_CASE("script runs freeze their modules and reuse a definition only when the
   CHECK(refused.error().message().find("lua-5.5-v10") != std::string_view::npos);
 }
 
-TEST_CASE("host modules join every v10 definition, and a name can't be both (ADR-0029)", "[runtime][modules]") {
+TEST_CASE("host modules join every v10 definition, and a name can't be both", "[runtime][modules]") {
   auto host = open(rt::runtime_options{.lua_modules_ = {rt::lua_module{.name_ = "lib.batch", .source_ = std::string{batch}}}});
   auto run  = rt::start_script_run(
       host,
@@ -255,7 +252,7 @@ TEST_CASE("host modules join every v10 definition, and a name can't be both (ADR
   CHECK((*definition)->modules_.empty());
 }
 
-TEST_CASE("a runtime refuses host modules with a bad name or a name twice (ADR-0029)", "[runtime][modules]") {
+TEST_CASE("a runtime refuses host modules with a bad name or a name twice", "[runtime][modules]") {
   auto const refused = [](std::vector<rt::lua_module> modules) {
     auto opened = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = ":memory:"}, .lua_modules_ = std::move(modules)});
     REQUIRE_FALSE(opened.has_value());
@@ -266,7 +263,7 @@ TEST_CASE("a runtime refuses host modules with a bad name or a name twice (ADR-0
         std::string::npos);
 }
 
-TEST_CASE("reading a modules directory leaves the script out and names files by path (ADR-0029)", "[runtime][modules]") {
+TEST_CASE("reading a modules directory leaves the script out and names files by path", "[runtime][modules]") {
   workspace space;
   space.write("lib/main.lua", entry);
   space.write("lib/lib/batch.lua", batch);

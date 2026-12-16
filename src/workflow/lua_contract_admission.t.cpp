@@ -1,7 +1,7 @@
 // Verifies the versioned Lua binding that resolves activity effect/contract identity from
 // `centurion.engine.extension`'s registered, authorized descriptors, through the real workflow and
 // activity worker dispatch path rather than the registry unit surface alone.
-// Exercises the acceptance scenarios cited by task 6467 (test_scenario 2652-2654, 2658): an external
+// Exercises the acceptance scenarios: an external
 // module invoked through normal durable workers, an empty catalog and nullable/non-nullable result
 // classification, unknown/unauthorized contract refusal before dispatch and effect-downgrade/grant-
 // widening defenses, and legacy replay that never adopts the new contract-resolving binding.
@@ -221,7 +221,7 @@ auto activities_for_run(centurion::engine::store::workflow_repository& workflows
 
 } // namespace
 
-TEST_CASE("an authorized contract executes through normal durable workers and completes the run", "[lua][contract][SCN-2652]") {
+TEST_CASE("an authorized contract executes through normal durable workers and completes the run", "[lua][contract]") {
   rig fixture;
 
   centurion::engine::extension::registry    extensions;
@@ -324,7 +324,7 @@ return workflow.complete(result))lua";
 }
 
 TEST_CASE("an empty extension catalog is valid and a nullable result is accepted; a non-nullable null result fails",
-          "[lua][contract][SCN-2653]") {
+          "[lua][contract]") {
   SECTION("empty catalog needs no extension for a workflow that schedules none") {
     rig                                    fixture;
     centurion::engine::extension::registry extensions;
@@ -438,8 +438,7 @@ return workflow.complete(result))lua");
   }
 }
 
-TEST_CASE("an unknown or unauthorized contract is refused before any activity is scheduled or dispatched",
-          "[lua][contract][SCN-2654]") {
+TEST_CASE("an unknown or unauthorized contract is refused before any activity is scheduled or dispatched", "[lua][contract]") {
   SECTION("no descriptor is registered for the requested contract") {
     rig                                    fixture;
     centurion::engine::extension::registry extensions;
@@ -606,7 +605,7 @@ return workflow.complete(result))lua");
   }
 }
 
-TEST_CASE("legacy builtin replay never adopts the contract-resolving binding", "[lua][contract][SCN-2658]") {
+TEST_CASE("legacy builtin replay never adopts the contract-resolving binding", "[lua][contract]") {
   rig fixture;
 
   // An extension registry authorizes the same qualified name a legacy activity type coincidentally
@@ -666,7 +665,7 @@ return workflow.complete(result))lua");
   CHECK_FALSE(scheduled.front().contract_id_.has_value());
 
   // A dispatch worker whose only registration carries the `unsafe`-effect extension contract must never
-  // serve this legacy `pure`, contract-less activity under a mismatched contract. Since ADR-0010 it doesn't
+  // serve this legacy `pure`, contract-less activity under a mismatched contract. It doesn't even
   // claim it at all: the registration's effect differs, so the activity stays pending, with no attempt.
   centurion::engine::activity::activity_registry activity_registrations;
   auto                                           adapted = extensions.adapt("acme.ship@2");
@@ -698,8 +697,7 @@ return workflow.complete(result))lua");
   CHECK(attempts->empty());
 }
 
-TEST_CASE("replay of a contract-resolved activity never re-consults the live resolver",
-          "[lua][contract][SCN-2658][negative-control]") {
+TEST_CASE("replay of a contract-resolved activity never re-consults the live resolver", "[lua][contract][negative-control]") {
   // A resolver that would refuse everything if it were ever invoked during replay. If the binding
   // incorrectly re-resolved on replay instead of trusting the recorded row, this run would fail or go
   // nondeterministic instead of replaying its committed result.

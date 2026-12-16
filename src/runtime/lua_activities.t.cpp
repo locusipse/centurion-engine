@@ -1,4 +1,4 @@
-// Verifies Lua activities through a whole runtime (ADR-0031): an activity is Lua code over the run's capabilities,
+// Verifies Lua activities through a whole runtime: an activity is Lua code over the run's capabilities,
 // with its input decoded and its value returned; failures are values; a retry starts the code from the top and each
 // call follows its rule (a finished call is reused unless fresh, an unfinished one runs again, an unclear once call is
 // checked, parked or failed); a park can time out; limits end the attempt; and the code is pinned at the first attempt.
@@ -317,7 +317,7 @@ constexpr std::string_view call_job = R"lua(workflow.activity("go", "test.job@1"
 
 } // namespace
 
-TEST_CASE("a capability learns the run's root and the definition it executes (ADR-0036)", "[runtime][lua_activity][provenance]") {
+TEST_CASE("a capability learns the run's root and the definition it executes", "[runtime][lua_activity][provenance]") {
   provenance_harness test;
   // `leaf` calls the activity; `tree` calls it, then runs `leaf` as a child, which holds the tree's grant.
   test.bundle("leaf", call_job, false);
@@ -348,7 +348,7 @@ TEST_CASE("a capability learns the run's root and the definition it executes (AD
   // The bundle's manifest fixed its grants, so it is also who granted them.
   CHECK(seen[0].granted_by_.definition_id_ == tree.definition_id_);
   CHECK(seen[0].granted_by_.origin_ == st::workflow_origin::file);
-  // The activity type that makes the call (ADR-0122), for the bundle's call and its child's.
+  // The activity type that makes the call, for the bundle's call and its child's.
   CHECK(seen[0].activity_type_ == "test.job@1");
   CHECK(seen[1].activity_type_ == "test.job@1");
 
@@ -403,7 +403,7 @@ TEST_CASE("a capability learns the run's root and the definition it executes (AD
   CHECK(detached[3].granted_by_.origin_ == st::workflow_origin::file);
 }
 
-TEST_CASE("an installed definition reached from a script still reports the script as who granted (ADR-0036)",
+TEST_CASE("an installed definition reached from a script still reports the script as who granted",
           "[runtime][lua_activity][provenance]") {
   provenance_harness test;
   // `leaf` and `relay` are installed bundles with no grants of their own. A script that holds the grant runs `leaf` as a
@@ -478,7 +478,7 @@ workflow.complete("{}"))lua"};
   CHECK(after[3].granted_by_.origin_ == st::workflow_origin::generated);
 }
 
-TEST_CASE("a Lua activity calls its run's capabilities and returns a value (ADR-0031 §1, §2)", "[runtime][lua_activity]") {
+TEST_CASE("a Lua activity calls its run's capabilities and returns a value", "[runtime][lua_activity]") {
   harness    test(R"lua(
 local got = capability.call("kv.lookup", { key = input.key })
 local t = capability.call("tick", {})
@@ -500,8 +500,7 @@ return { value = got.value, n = t.n, caught = not ok, code = err.code, retryable
   CHECK(test.rows("SELECT effect_class FROM activities") == std::vector<std::string>{"idempotent"});
 }
 
-TEST_CASE("a retry reuses finished calls, runs fresh and failed ones again, and keeps every attempt (ADR-0031 §3)",
-          "[runtime][lua_activity]") {
+TEST_CASE("a retry reuses finished calls, runs fresh and failed ones again, and keeps every attempt", "[runtime][lua_activity]") {
   harness    test(R"lua(
 local got = capability.call("kv.lookup", { key = "a" })
 local first = capability.call("tick", {})
@@ -530,8 +529,7 @@ return { value = got.value, first = first.n, fresh = fresh.n })lua");
         std::vector<std::string>{"2"});
 }
 
-TEST_CASE("an unclear once call without a check parks the activity for its run's owner (ADR-0031 §3, rule 4)",
-          "[runtime][lua_activity]") {
+TEST_CASE("an unclear once call without a check parks the activity for its run's owner", "[runtime][lua_activity]") {
   harness    test(R"lua(return capability.call("mail.send", { to = "x" }))lua");
   auto const parked = test.run();
   CHECK(parked.outcome_ == sc::wait_outcome::blocked);
@@ -544,7 +542,7 @@ TEST_CASE("an unclear once call without a check parks the activity for its run's
   CHECK(test.rows("SELECT count(*) FROM activity_park_deadlines") == std::vector<std::string>{"0"});
 }
 
-TEST_CASE("a check settles an unclear once call: happened returns its value, not happened calls again (ADR-0031 §3)",
+TEST_CASE("a check settles an unclear once call: happened returns its value, not happened calls again",
           "[runtime][lua_activity]") {
   SECTION("happened") {
     harness    test(R"lua(return capability.call("mail.send", { to = "x" }, {
@@ -569,8 +567,7 @@ TEST_CASE("a check settles an unclear once call: happened returns its value, not
   }
 }
 
-TEST_CASE("an unclear once call fails when the call or the run says so, or when its park times out (ADR-0031 §3)",
-          "[runtime][lua_activity]") {
+TEST_CASE("an unclear once call fails when the call or the run says so, or when its park times out", "[runtime][lua_activity]") {
   SECTION("the call says fail") {
     harness    test(R"lua(return capability.call("mail.send", { to = "x" }, { unclear = "fail" }))lua");
     auto const done = test.run();
@@ -600,7 +597,7 @@ TEST_CASE("an unclear once call fails when the call or the run says so, or when 
   }
 }
 
-TEST_CASE("a Lua activity's failures: raised values, errors and limits (ADR-0031 §1, §2)", "[runtime][lua_activity]") {
+TEST_CASE("a Lua activity's failures: raised values, errors and limits", "[runtime][lua_activity]") {
   SECTION("a raised failure value is the activity's failure, not retried unless it says so") {
     harness    test(R"lua(error({ code = "bad_reply", message = "the reply was empty" }))lua");
     auto const done = test.run();
@@ -629,7 +626,7 @@ TEST_CASE("a Lua activity's failures: raised values, errors and limits (ADR-0031
   }
 }
 
-TEST_CASE("a Lua activity's code is pinned at its first attempt (ADR-0031 §3)", "[runtime][lua_activity]") {
+TEST_CASE("a Lua activity's code is pinned at its first attempt", "[runtime][lua_activity]") {
   harness test(R"lua(return { ok = true })lua");
   REQUIRE(test.run().run_->status_ == st::run_status::completed);
   auto const activity = test.rows("SELECT id FROM activities").at(0);
@@ -642,7 +639,7 @@ TEST_CASE("a Lua activity's code is pinned at its first attempt (ADR-0031 §3)",
   CHECK(pinned->modules_[0].name_ == "util");
 }
 
-TEST_CASE("a Lua activity is registered idempotent, with a source (ADR-0031 §1)", "[runtime][lua_activity]") {
+TEST_CASE("a Lua activity is registered idempotent, with a source", "[runtime][lua_activity]") {
   ext::registry registry;
   auto          unsafe = job_descriptor();
   unsafe.effect_       = st::activity_effect::unsafe;

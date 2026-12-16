@@ -183,7 +183,7 @@ TEST_CASE("bundle starts apply the input contract and record refusals", "[runtim
   CHECK(retired.error().message().starts_with("not_found\n"));
 }
 
-TEST_CASE("a wait while the scheduler runs reads nothing on the calling thread (ADR-0013)", "[runtime][scheduling][command]") {
+TEST_CASE("a wait while the scheduler runs reads nothing on the calling thread", "[runtime][scheduling][command]") {
   workspace space;
   auto      host = open(space);
   install_echo(space, host);
@@ -622,7 +622,7 @@ TEST_CASE("the runtime logs the error that ends its scheduler", "[runtime][sched
   CHECK(seen->errors.front().find("scheduler") != std::string::npos);
 }
 
-TEST_CASE("recovery leaves a run another runtime is evaluating to that runtime (ADR-0018)", "[runtime][recovery][lease]") {
+TEST_CASE("recovery leaves a run another runtime is evaluating to that runtime", "[runtime][recovery][lease]") {
   // Runtime A evaluates a run slowly. Runtime B, on the same database, recovers (as `run start --wait` does) while A
   // is still evaluating. B must not take the run: A's lease is live. The run completes from A's one evaluation.
   workspace  space;

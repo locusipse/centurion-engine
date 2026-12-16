@@ -525,7 +525,7 @@ TEST_CASE("workflow command mismatch becomes nondeterministic without a new effe
 }
 
 // ---------------------------------------------------------------------------
-// Scenario 1495 — admit_pending transitions a pending run to runnable so the
+// `admit_pending` transitions a pending run to runnable so the
 // worker can subsequently dispatch and complete it.
 // ---------------------------------------------------------------------------
 TEST_CASE("admit_pending transitions a pending run to runnable and worker completes it", "[workflow][worker][admit_pending]") {
@@ -601,7 +601,7 @@ TEST_CASE("admit_pending transitions a pending run to runnable and worker comple
 }
 
 // ---------------------------------------------------------------------------
-// Scenario 1496 — admission race: when two admitters hold the SAME stale
+// Admission race: when two admitters hold the SAME stale
 // pending-run snapshot, only one transition commits; the other observes a
 // store conflict and must skip gracefully.
 //
@@ -715,7 +715,7 @@ TEST_CASE("admit_pending skips a run whose sequence changed since the snapshot",
 }
 
 // ---------------------------------------------------------------------------
-// Scenario 1493 — admit_one() conflict-skip path executes inside the workflow
+// `admit_one()`'s conflict-skip path executes inside the workflow
 // code, not just at the store layer.
 //
 // This test exercises workflow_worker::admit_one() directly with a stale
@@ -918,7 +918,7 @@ TEST_CASE("a pause committed between the pending scan and admission skips the ru
 }
 
 // ---------------------------------------------------------------------------
-// Scenario 1500 — publish arriving after notifier quiesce is a safe no-op.
+// Publish arriving after notifier quiesce is a safe no-op.
 // ---------------------------------------------------------------------------
 TEST_CASE("publish after quiesce does not wake the supervisor or crash", "[notify][workflow][quiesce][shutdown]") {
   centurion::engine::notify::run_notifier notifier;
@@ -936,7 +936,7 @@ TEST_CASE("publish after quiesce does not wake the supervisor or crash", "[notif
   CHECK_FALSE(result.has_value());
 }
 
-TEST_CASE("an evaluation the scheduler's stop interrupts returns its run (ADR-0016)", "[workflow][worker][shutdown]") {
+TEST_CASE("an evaluation the scheduler's stop interrupts returns its run", "[workflow][worker][shutdown]") {
   // The scope's stop lands while the evaluator runs, so the worker commits nothing of the evaluation. The run must not
   // stay `running`: it is suspended with reason `scheduler_stopped`, then resumed if it may resume on its own.
   using centurion::engine::store::run_status;
@@ -994,8 +994,7 @@ TEST_CASE("an evaluation the scheduler's stop interrupts returns its run (ADR-00
                              : std::vector<std::string>{"workflow.suspended"}));
 }
 
-TEST_CASE("a run claimed as the scheduler stops, before its evaluation starts, is handed back (ADR-0016)",
-          "[workflow][worker][shutdown]") {
+TEST_CASE("a run claimed as the scheduler stops, before its evaluation starts, is handed back", "[workflow][worker][shutdown]") {
   workflow_workspace                              workspace;
   auto                                            database = open_database(workspace.database_path());
   centurion::engine::store::workflow_repository   repository(database);
@@ -1022,7 +1021,7 @@ TEST_CASE("a run claimed as the scheduler stops, before its evaluation starts, i
   CHECK((**run).status_ == centurion::engine::store::run_status::runnable);
 }
 
-TEST_CASE("an evaluation whose run recovery took back drops its result instead of throwing (ADR-0018)",
+TEST_CASE("an evaluation whose run recovery took back drops its result instead of throwing",
           "[workflow][worker][recovery][race]") {
   // Another process's recover() suspends the run while it is evaluated here (the evaluation commits nothing until it
   // returns, so recovery's fence holds). The evaluation's own commit then fails its fence. That is a lost run, not a
@@ -1089,8 +1088,7 @@ TEST_CASE("an evaluation whose run recovery took back drops its result instead o
   CHECK_FALSE((**run).result_json_.has_value());
 }
 
-TEST_CASE("a claim leases its run, renewal extends it, and an expired lease is handed back (ADR-0018)",
-          "[workflow][worker][lease]") {
+TEST_CASE("a claim leases its run, renewal extends it, and an expired lease is handed back", "[workflow][worker][lease]") {
   namespace st = centurion::engine::store;
   namespace wf = centurion::engine::workflow;
   workflow_workspace      workspace;
@@ -1162,7 +1160,7 @@ TEST_CASE("a claim leases its run, renewal extends it, and an expired lease is h
   CHECK(read().status_ == st::run_status::runnable); // the stale evaluation, run at shutdown, commits nothing
 }
 
-TEST_CASE("a workflow worker refuses an empty identity or a lease that isn't positive (ADR-0018)", "[workflow][worker][lease]") {
+TEST_CASE("a workflow worker refuses an empty identity or a lease that isn't positive", "[workflow][worker][lease]") {
   namespace wf = centurion::engine::workflow;
   workflow_workspace                            workspace;
   auto                                          database = open_database(workspace.database_path());

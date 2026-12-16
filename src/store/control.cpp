@@ -23,7 +23,7 @@ auto run_control_repository::control(const run_control_request& request) -> std:
   if (!_database->is_open())
     return std::unexpected(error(error_code::closed, "cannot control a workflow run in a closed database"));
   // `lineage_ref_` may be empty: that is a direct owner's control (a bundle
-  // admission), authorized by an owner row without a lineage ref (ADR-0003).
+  // admission), authorized by an owner row without a lineage ref.
   if (!request.event_factory_ || request.run_id_.empty() || request.reason_.size() > 1024U)
     return std::unexpected(error(error_code::invalid_data, "run control request is incomplete or exceeds its bounds"));
   auto*              connection = _database->native_handle();
@@ -226,7 +226,7 @@ LIMIT 1
       // A pause can settle while an activity is scheduled but not yet claimed (nothing runs, so it is safe).
       // Such a run goes back to waiting on that activity; made runnable, its next evaluation would find the
       // activity unfinished and fail the run. Likewise a run with an open child group, or one closing while its
-      // owned children end, goes back to waiting on them (ADR-0015), and one with a pending interaction goes back
+      // owned children end, goes back to waiting on them, and one with a pending interaction goes back
       // to waiting on its answer: a runnable run with a pending interaction is an inconsistent pair.
       statement outstanding;
       if (auto prepared = outstanding.prepare(connection, R"sql(
@@ -396,7 +396,7 @@ WHERE id = ?3 AND status NOT IN ('completed', 'failed', 'cancelled', 'abandoned'
           return std::unexpected(std::move(inserted.error()));
       }
 
-      // ADR-0022: a cancelled run's receive is closed; its inbox stays as a record.
+      // A cancelled run's receive is closed; its inbox stays as a record.
       statement waits;
       if (auto prepared = waits.prepare(connection, R"sql(
 UPDATE workflow_signal_waits SET status = 'cancelled', settled_at = ?2 WHERE run_id = ?1 AND status = 'open'
@@ -409,7 +409,7 @@ UPDATE workflow_signal_waits SET status = 'cancelled', settled_at = ?2 WHERE run
           sqlite3_step(waits.get()) != SQLITE_DONE)
         return std::unexpected(sqlite_error(connection, "close a cancelled run's receive"));
 
-      // ADR-0021: a cancelled run's sleeps never fire.
+      // A cancelled run's sleeps never fire.
       statement sleeps;
       if (auto prepared = sleeps.prepare(connection, R"sql(
 UPDATE durable_timers SET status = 'cancelled'

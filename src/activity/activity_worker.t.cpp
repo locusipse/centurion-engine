@@ -55,7 +55,7 @@ TEST_CASE("worker default completion evidence fits a one-byte frozen budget", "[
 }
 
 TEST_CASE("a handler result larger than its reservation fails the activity instead of the worker", "[activity][worker][budget]") {
-  // The store refuses a completion over its bounded reservation (ADR-0012). The worker turns that into a
+  // The store refuses a completion over its bounded reservation. The worker turns that into a
   // classified failure of this activity, settled like any failure, rather than a store error that stops it.
   worker_workspace                              workspace;
   auto                                          connection = open_database(workspace.database_path());
@@ -251,7 +251,7 @@ TEST_CASE("worker converts a transient fake failure into a durable retry", "[act
 }
 
 TEST_CASE("a worker leaves an activity it does not serve pending", "[activity][worker][registry][served]") {
-  // Before ADR-0010 the worker claimed this and failed it as unregistered_activity.
+  // The worker used to claim this and failed it as unregistered_activity.
   worker_workspace                              workspace;
   auto                                          connection = open_database(workspace.database_path());
   centurion::engine::store::workflow_repository workflows(connection);
@@ -464,7 +464,7 @@ auto register_observing(centurion::engine::activity::activity_registry& registry
 
 } // namespace
 
-TEST_CASE("a handler that declares its intent first runs undispatched, and its failure before the intent retries (ADR-0019)",
+TEST_CASE("a handler that declares its intent first runs undispatched, and its failure before the intent retries",
           "[activity][worker][dispatch]") {
   namespace st = centurion::engine::store;
   struct shape {

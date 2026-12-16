@@ -1,5 +1,5 @@
 // Verifies the scheduler's activity steps: lease recovery, retry timers, the activity concurrency
-// limit, and the wakes that replace the activity supervisor's polling (ADR-0009). The first three
+// limit, and the wakes that replace the activity supervisor's polling. The first three
 // cases moved from the activity supervisor's tests; each runs with the old 1 ms poll as the fallback
 // and again with an hour, where only a commit, a finished child or the next deadline can wake it.
 #include <catch2/catch_test_macros.hpp>

@@ -1,4 +1,4 @@
-// Verifies capability grants through a whole runtime (ADR-0030): a script run holds the grants it asked for, a bundle
+// Verifies capability grants through a whole runtime: a script run holds the grants it asked for, a bundle
 // run the bundle's, a child and a detached run what their parent holds, the host's policy may refuse them, the
 // runtime serves one capability per name, and a run's grants never change.
 #include <catch2/catch_test_macros.hpp>
@@ -98,7 +98,7 @@ auto grant(std::string name, std::string limits = "{}") -> st::capability_grant 
 
 } // namespace
 
-TEST_CASE("grants parse from the manifest shape, canonical and sorted (ADR-0030)", "[runtime][grant]") {
+TEST_CASE("grants parse from the manifest shape, canonical and sorted", "[runtime][grant]") {
   auto parsed = rt::parse_grants_json(R"([{"capability":"kv.lookup","limits":{ "keys" : ["a"] }},{"capability":"clock"}])");
   REQUIRE(parsed.has_value());
   CHECK(*parsed == std::vector{grant("clock"), grant("kv.lookup", R"({"keys":["a"]})")});
@@ -116,7 +116,7 @@ TEST_CASE("grants parse from the manifest shape, canonical and sorted (ADR-0030)
   }
 }
 
-TEST_CASE("a script run holds the grants it was started with, and they never change (ADR-0030 §2)", "[runtime][grant]") {
+TEST_CASE("a script run holds the grants it was started with, and they never change", "[runtime][grant]") {
   auto host = open();
   auto run =
       rt::start_script_run(host, rt::script_start{.source_    = "workflow.complete('{}')",
@@ -147,7 +147,7 @@ TEST_CASE("a script run holds the grants it was started with, and they never cha
   CHECK(bad.error().code() == rt::error_code::invalid);
 }
 
-TEST_CASE("a bundle's grants are frozen with it and granted to its runs (ADR-0030 §2)", "[runtime][grant][bundle]") {
+TEST_CASE("a bundle's grants are frozen with it and granted to its runs", "[runtime][grant][bundle]") {
   workspace space;
   space.write("granted/bundle.json", manifest("granted", "lua-5.5-v5", R"([{"capability":"clock"}])"));
   space.write("granted/main.lua", "workflow.complete('{}')");
@@ -169,7 +169,7 @@ TEST_CASE("a bundle's grants are frozen with it and granted to its runs (ADR-003
   CHECK(changed.error().code() == rt::error_code::conflict);
 }
 
-TEST_CASE("the host's grant policy may refuse a start's grants (ADR-0030 §2)", "[runtime][grant][policy]") {
+TEST_CASE("the host's grant policy may refuse a start's grants", "[runtime][grant][policy]") {
   workspace space;
   space.write("wide/bundle.json", manifest("wide", "lua-5.5-v5", R"([{"capability":"process.exec"}])"));
   space.write("wide/main.lua", "workflow.complete('{}')");
@@ -203,7 +203,7 @@ TEST_CASE("the host's grant policy may refuse a start's grants (ADR-0030 §2)", 
   CHECK(*seen == std::vector<std::string>{"local", "local", "local"});
 }
 
-TEST_CASE("child and detached runs hold what their parent holds (ADR-0030 §2)", "[runtime][grant][children]") {
+TEST_CASE("child and detached runs hold what their parent holds", "[runtime][grant][children]") {
   workspace space;
   space.write("leaf/bundle.json", manifest("leaf", "lua-5.5-v6", ""));
   space.write("leaf/main.lua", "workflow.complete('{}')");
@@ -231,8 +231,7 @@ workflow.complete("{}")
         std::vector<std::string>{R"({"keys":["a"]})"});
 }
 
-TEST_CASE("on lua-5.5-v11 a child and a started run may name the parent's grants they hold (ADR-0030 §2)",
-          "[runtime][grant][children][v11]") {
+TEST_CASE("on lua-5.5-v11 a child and a started run may name the parent's grants they hold", "[runtime][grant][children][v11]") {
   workspace space;
   space.write("leaf/bundle.json", manifest("leaf", "lua-5.5-v11", ""));
   space.write("leaf/main.lua", "workflow.complete('{}')");
@@ -288,8 +287,7 @@ workflow.complete(json.encode({ outcome = table.concat({
         std::vector<std::string>{"0"});
 }
 
-TEST_CASE("before lua-5.5-v11 grants are ignored, and on it a malformed list is an error (ADR-0030 §2)",
-          "[runtime][grant][children][v11]") {
+TEST_CASE("before lua-5.5-v11 grants are ignored, and on it a malformed list is an error", "[runtime][grant][children][v11]") {
   workspace space;
   space.write("leaf/bundle.json", manifest("leaf", "lua-5.5-v10", ""));
   space.write("leaf/main.lua", "workflow.complete('{}')");
@@ -341,14 +339,14 @@ workflow.complete(json.encode({ err = err }))
   }
 }
 
-TEST_CASE("named grants join a child group's digest only when present (ADR-0030 §2)", "[runtime][grant][children][v11]") {
+TEST_CASE("named grants join a child group's digest only when present", "[runtime][grant][children][v11]") {
   auto       items = std::vector{st::child_item_request{.item_key_      = "a",
                                                         .workflow_ref_  = "leaf",
                                                         .definition_id_ = std::nullopt,
                                                         .input_json_    = "{}",
                                                         .refusal_json_  = std::nullopt}};
   auto const plain = st::child_group_digest(items);
-  // The digest ADR-0015 recorded before grants existed: SHA-256 of "a\nleaf\n<sha256 of {}>\n".
+  // The digest child groups recorded before grants existed: SHA-256 of "a\nleaf\n<sha256 of {}>\n".
   CHECK(plain == "7a16b67a1038de7513be7644d970afcc4819fbfc80952dda0cc27bb3a07cfc76");
   items.front().grant_names_ = std::vector<std::string>{"clock"};
   auto const named           = st::child_group_digest(items);
@@ -359,7 +357,7 @@ TEST_CASE("named grants join a child group's digest only when present (ADR-0030 
   CHECK(none != named);
 }
 
-TEST_CASE("a descendant run can drop its lineage's grants but not add or widen one (ADR-0030 §2)", "[runtime][grant][store]") {
+TEST_CASE("a descendant run can drop its lineage's grants but not add or widen one", "[runtime][grant][store]") {
   auto host = open();
   auto parent =
       rt::start_script_run(host, rt::script_start{.source_    = "workflow.complete('{}')",
@@ -399,7 +397,7 @@ TEST_CASE("a descendant run can drop its lineage's grants but not add or widen o
   REQUIRE_FALSE(widened.has_value());
 }
 
-TEST_CASE("a runtime serves one capability per name (ADR-0030 §1)", "[runtime][capability]") {
+TEST_CASE("a runtime serves one capability per name", "[runtime][capability]") {
   auto host = open(rt::runtime_options{.capabilities_ = {std::make_shared<clock_capability>()}});
   REQUIRE(host.capabilities().find("clock") != nullptr);
   CHECK(host.capabilities().find("clock")->descriptor().implementation_ == "fake");

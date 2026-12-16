@@ -29,7 +29,7 @@ auto send(settings const& with, activity::activity_context const& context) -> ac
   auto publisher = extension::evidence_publisher((*connection)->activities(), context, support::new_identifier);
 
   // 1. Declare the send before making it. Until this commits, recovery knows nothing was sent and retries it
-  //    (ADR-0019: the registration declares this order, so the attempt counts as dispatched only from here).
+  //    (the registration declares this order, so the attempt counts as dispatched only from here).
   auto intent = json::writer{}.begin_object().key("to").value(to).end_object().finish();
   if (!intent) {
     return support::failed("internal", std::string(intent.error().message()));

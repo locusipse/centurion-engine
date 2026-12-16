@@ -1,4 +1,4 @@
-# The scheduler (ADR-0009): one ordered pass over durable work, and the loop
+# The scheduler: one ordered pass over durable work, and the loop
 # that decides when passes run.
 centurion_engine_add_module(scheduler
   LAYER domain

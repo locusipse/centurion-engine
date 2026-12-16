@@ -1,5 +1,5 @@
 /// @file
-/// @brief Remote workers (ADR-0014, ADR-0028): the `--remote-contracts` file, and each contract registered as a proxy
+/// @brief Remote workers: the `--remote-contracts` file, and each contract registered as a proxy
 /// extension whose handler waits on the hub for a worker's answer.
 module centurion.engine.transport;
 
@@ -31,7 +31,7 @@ auto parse_effect(std::string_view name) -> std::optional<store::activity_effect
   return std::nullopt;
 }
 
-// The proxy for one remote contract: hands each attempt to the hub and waits for a worker's answer (ADR-0028).
+// The proxy for one remote contract: hands each attempt to the hub and waits for a worker's answer.
 class proxy final : public extension::activity_handler {
   std::shared_ptr<detail::hub> _hub;
   std::string                  _contract;
@@ -198,7 +198,7 @@ auto worker_hub::create(std::vector<extension::activity_descriptor> contracts, e
           error{error_code::invalid, std::format("remote contract {}: {}", qualified, added.error().message())});
     }
     // The file is the daemon's acceptance: it authorizes each contract for exactly what it requires. Whether a given
-    // run may use one is the run's grants' business, checked at dispatch (ADR-0030 §5).
+    // run may use one is the run's grants' business, checked at dispatch.
     if (auto granted = extensions.authorize(qualified, descriptor.required_capabilities_); !granted) {
       return std::unexpected(
           error{error_code::invalid, std::format("remote contract {}: {}", qualified, granted.error().message())});

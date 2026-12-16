@@ -55,7 +55,7 @@ export struct activity_descriptor {
   store::activity_effect   effect_{store::activity_effect::unsafe}; /**< Frozen external-effect safety class. */
   std::vector<std::string> required_capabilities_;      /**< Capabilities a caller must be granted to invoke this contract. */
   std::size_t              max_concurrent_attempts_{1}; /**< Live handler-instance ceiling enforced at dispatch. */
-  /** The handler publishes its intent before starting any effect; see `activity_registration` (ADR-0019). */
+  /** The handler publishes its intent before starting any effect; see `activity_registration`. */
   bool intent_before_effect_{false};
 
   /**
@@ -100,7 +100,7 @@ public:
 export using activity_factory = std::function<std::unique_ptr<activity_handler>()>;
 
 /**
- * @brief A Lua activity's code, as the host registers it (ADR-0031).
+ * @brief A Lua activity's code, as the host registers it.
  *
  * The runtime runs it: `runtime::open` binds every registered Lua activity to its runner. Each activity pins the code
  * its first attempt ran, so registering other code later changes only activities that haven't started.
@@ -178,14 +178,14 @@ public:
    * @param factory Per-attempt handler factory.
    * @param executor Executor every adapted invocation of this contract is bound to.
    * @param capacity How many attempts the implementation can take now, or empty for always; `adapt` passes it on as
-   *        the registration's `capacity_` (ADR-0028). A proxy for remote workers uses it.
+   *        the registration's `capacity_`. A proxy for remote workers uses it.
    * @return Success, or a descriptor/factory validation, duplicate, or incompatible-registration error.
    */
   auto register_extension(activity_descriptor descriptor, activity_factory factory, async::executor& executor,
                           std::function<std::size_t()> capacity = {}) -> std::expected<void, error>;
 
   /**
-   * @brief Register a Lua activity: a contract whose implementation is Lua code over capabilities (ADR-0031).
+   * @brief Register a Lua activity: a contract whose implementation is Lua code over capabilities.
    *
    * It is authorized and called like any contract. Its effect class must be `idempotent`: its retries are made safe
    * call by call. It runs once a runtime opened over this registry binds it; until then a dispatch is refused.
@@ -288,7 +288,7 @@ public:
 };
 
 /**
- * @brief What the durable record proves about one attempt's external effect (ADR-0045).
+ * @brief What the durable record proves about one attempt's external effect.
  *
  * Only `no_effect_admitted` permits repeating the effect, and it is trustworthy for exactly one
  * reason: no effect may start before its intent record commits, so the absence of an admitted
@@ -302,9 +302,9 @@ export enum class effect_disposition {
 };
 
 /**
- * @brief Why a host could or could not produce a trustworthy process start token (ADR-0045).
+ * @brief Why a host could or could not produce a trustworthy process start token.
  *
- * ADR-0045 fixes that the token must be recorded and compared but leaves its source to the host,
+ * The engine fixes that the token must be recorded and compared but leaves its source to the host,
  * because it is platform-specific. It also fixes what a host must do when it cannot obtain one:
  * record that fact rather than substitute a weaker one. `unsupported_platform` and `unavailable`
  * are therefore first-class outcomes, not errors to paper over -- a pid on its own is not a
@@ -450,7 +450,7 @@ public:
    *
    * The classification folds an admitted intent, any checkpoint, and any terminal record across the
    * attempt's records. That is sound only because the store admits at most one operation per
-   * attempt (ADR-0046); were a second operation admitted, one operation's terminal evidence could
+   * attempt; were a second operation admitted, one operation's terminal evidence could
    * classify the attempt `resolved` while another's effect stayed unaccounted for.
    *
    * @param attempt_id Attempt to classify.
@@ -558,7 +558,7 @@ export struct reconciliation_summary {
 /**
  * @brief Reconcile activities recovery parked, accepting only what evidence proves.
  *
- * This is the consumer side of ADR-0045 in the durable runtime. For each parked activity it reads
+ * This is the consumer side of the evidence rule in the durable runtime. For each parked activity it reads
  * committed records into a value-typed view, decides purely from that value, and then performs at
  * most one durable action: accepting a proven outcome exactly once. It never repeats an effect,
  * never probes an external system, and never fails the pass because one activity could not be
@@ -626,7 +626,7 @@ public:
    * makes a missing intent a proof that nothing happened, and it is the only negative knowledge
    * recovery has.
    *
-   * An attempt admits at most one operation (ADR-0046): a second intent under a different key is
+   * An attempt admits at most one operation: a second intent under a different key is
    * refused with `conflict`, because the per-attempt disposition could not otherwise keep a second
    * operation's ambiguity visible. Republishing the same key with identical content is an exact
    * repeat and returns the committed record.

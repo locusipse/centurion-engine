@@ -1,5 +1,5 @@
 // Runs the debounced-rescan example: bursts of `photos.added` signals become one scan each, a quiet window ends a
-// burst, and the run replays from its recorded receives (ADR-0022).
+// burst, and the run replays from its recorded receives.
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.engine.async;

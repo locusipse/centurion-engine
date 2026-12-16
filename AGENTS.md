@@ -17,7 +17,9 @@ repository is public: it routes only to documents in this repository and to
 the public project-standards. The engine's product documents (why it exists,
 for whom, in what order) and its architecture decision records are not in this
 repository and are not cited from it: a document states the decision a reader
-needs in its own words.
+needs in its own words. So does a source comment, a test name or a message:
+it gives the reason in words and cites no ADR, proposal, task or other ID
+from those documents.
 
 | If the work is about… | Read first |
 |---|---|

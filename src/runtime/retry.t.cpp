@@ -1,4 +1,4 @@
-// Verifies per-call retry policies end to end (ADR-0020): a `lua-5.5-v7` call's options decide how often and how fast
+// Verifies per-call retry policies end to end: a `lua-5.5-v7` call's options decide how often and how fast
 // a failed step is retried, `workflow.try_activity` returns the last failure as a value, and `workflow.fail` ends the
 // run with a structured error.
 #include <catch2/catch_test_macros.hpp>
@@ -107,7 +107,7 @@ auto run(std::string source) -> outcome {
 
 } // namespace
 
-TEST_CASE("a call's retry policy retries a retryable failure until it succeeds (ADR-0020)", "[runtime][retry]") {
+TEST_CASE("a call's retry policy retries a retryable failure until it succeeds", "[runtime][retry]") {
   auto const done = run(R"lua(
 return workflow.complete(workflow.activity("fetch", "test.flaky@1", '{"fail":2}',
   { retry = { max_attempts = 3, initial_ms = 10, jitter = false } })))lua");
@@ -116,8 +116,7 @@ return workflow.complete(workflow.activity("fetch", "test.flaky@1", '{"fail":2}'
   CHECK(done.calls_ == 3);
 }
 
-TEST_CASE("try_activity returns the last failure once the attempts are used up, and fail ends the run (ADR-0020)",
-          "[runtime][retry][try]") {
+TEST_CASE("try_activity returns the last failure once the attempts are used up, and fail ends the run", "[runtime][retry][try]") {
   auto const gave_up = run(R"lua(
 local body, err = workflow.try_activity("fetch", "test.flaky@1", '{"fail":5}',
   { retry = { max_attempts = 2, initial_ms = 10 } })
@@ -128,7 +127,7 @@ workflow.fail(json.encode({ code = "gave_up", last = json.decode(err).code })))l
   CHECK(gave_up.calls_ == 2);
 }
 
-TEST_CASE("a non_retryable code and the legacy policy each stop after one attempt (ADR-0020)", "[runtime][retry]") {
+TEST_CASE("a non_retryable code and the legacy policy each stop after one attempt", "[runtime][retry]") {
   auto const named = run(R"lua(
 local body, err = workflow.try_activity("fetch", "test.flaky@1", '{"fail":5,"gone":true}',
   { retry = { max_attempts = 5, initial_ms = 10, non_retryable = { "gone" } } })
@@ -142,8 +141,7 @@ return workflow.complete(json.encode({ code = json.decode(err).code })))lua");
   CHECK(legacy.calls_ == 1);
 }
 
-TEST_CASE("an attempt that outlives its attempt timeout is stopped, and the call retries it (ADR-0020)",
-          "[runtime][retry][timeout]") {
+TEST_CASE("an attempt that outlives its attempt timeout is stopped, and the call retries it", "[runtime][retry][timeout]") {
   auto const done = run(R"lua(
 return workflow.complete(workflow.activity("fetch", "test.flaky@1", '{"slow":1}',
   { attempt_timeout_ms = 1000, retry = { max_attempts = 2, initial_ms = 10 } })))lua");
@@ -152,8 +150,7 @@ return workflow.complete(workflow.activity("fetch", "test.flaky@1", '{"slow":1}'
   CHECK(done.calls_ == 2);
 }
 
-TEST_CASE("a running activity past its call's timeout fails for good, whatever attempts are left (ADR-0020)",
-          "[runtime][retry][timeout]") {
+TEST_CASE("a running activity past its call's timeout fails for good, whatever attempts are left", "[runtime][retry][timeout]") {
   auto const timed_out = run(R"lua(
 local body, err = workflow.try_activity("fetch", "test.flaky@1", '{"slow":9}',
   { timeout_ms = 1000, retry = { max_attempts = 5, initial_ms = 10 } })

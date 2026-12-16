@@ -1,4 +1,4 @@
--- example.label@1, a Lua activity (ADR-0031): names a photo's albums, and stamps when it started and finished.
+-- example.label@1, a Lua activity: names a photo's albums, and stamps when it started and finished.
 -- It touches the world only through the run's capabilities: `clock.now` and `kv.get`.
 local format = require("format")
 

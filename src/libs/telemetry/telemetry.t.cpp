@@ -1,4 +1,4 @@
-// Contract tests for centurion.engine.telemetry's pipeline, installation and settings (ADR-0104): the default does
+// Contract tests for centurion.engine.telemetry's pipeline, installation and settings: the default does
 // nothing, batches go by size or age, a full queue drops the oldest and counts it, and the loopback rule.
 #include <catch2/catch_test_macros.hpp>
 

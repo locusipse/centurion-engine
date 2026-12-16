@@ -1,5 +1,5 @@
-# The SQLite layer shared by the engine store and consumer repositories
-# (ADR-0005): connection, transactions, helpers and the migration runner.
+# The SQLite layer shared by the engine store and consumer repositories:
+# connection, transactions, helpers and the migration runner.
 centurion_engine_add_module(store_sqlite
   LAYER domain
   DOMAIN store

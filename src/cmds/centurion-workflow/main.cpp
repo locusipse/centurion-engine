@@ -12,7 +12,7 @@ import centurion.engine.telemetry;
 /// @return The command's exit code (see docs/cli.md).
 auto main(int argc, char** argv) -> int {
   // Telemetry is on only when OTEL_EXPORTER_OTLP_ENDPOINT selects a loopback endpoint, or a remote one with
-  // CENTURION_OTLP_ALLOW_REMOTE=1 (ADR-0104); a refused endpoint is reported once on stderr and nothing is sent. Log
+  // CENTURION_OTLP_ALLOW_REMOTE=1; a refused endpoint is reported once on stderr and nothing is sent. Log
   // records then go to OTLP logs as well as to stderr.
   namespace telemetry  = centurion::engine::telemetry;
   namespace logging    = centurion::engine::log;

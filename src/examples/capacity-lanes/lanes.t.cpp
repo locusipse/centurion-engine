@@ -45,7 +45,7 @@ TEST_CASE("capacity-lanes runs a fast lane while a slow lane is full", "[example
   CHECK(found->lanes_[0].finished_after_ >= std::chrono::milliseconds{2000});
 }
 
-TEST_CASE("capacity-lanes queues an attempt over its lane's limit until a slot frees (ADR-0017)", "[example][capacity_lanes]") {
+TEST_CASE("capacity-lanes queues an attempt over its lane's limit until a slot frees", "[example][capacity_lanes]") {
   // Eight 50 ms thumbnails in a lane of four. The four over the limit wait, pending, and are claimed as the
   // first four finish: two rounds of 50 ms, not a one-second refusal and retry.
   auto const found = example::run_lanes(
@@ -59,7 +59,7 @@ TEST_CASE("capacity-lanes queues an attempt over its lane's limit until a slot f
   CHECK(found->lanes_[0].finished_after_ < std::chrono::milliseconds{800});
 }
 
-TEST_CASE("capacity-lanes doesn't spend a waiting job's attempts (ADR-0017)", "[example][capacity_lanes]") {
+TEST_CASE("capacity-lanes doesn't spend a waiting job's attempts", "[example][capacity_lanes]") {
   // Twenty 100 ms jobs in a lane of one: the last waits about two seconds. Each wait used to be a refused attempt,
   // and a run admits only 16, so long queues failed jobs. Queued, every job completes on its first attempt.
   auto const found = example::run_lanes(

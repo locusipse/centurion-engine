@@ -1,6 +1,6 @@
 // Tests for the engine schema (migrations/0001_engine_core): it applies and
 // reverts through _engine_migrations, owns exactly the engine tables, refers
-// to no consumer table, and enforces the ADR-0002/ADR-0003 invariants.
+// to no consumer table, and enforces its invariants.
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
 
@@ -158,37 +158,37 @@ TEST_CASE("reverting the engine schema removes every engine table", "[store][sch
   auto connection = migrated();
   auto migrations = store::engine_migrations();
   REQUIRE(migrations.has_value());
-  // 0012 first (ADR-0030 §2): child items no longer name their grants.
+  // 0012 first: child items no longer name their grants.
   CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{12});
   CHECK(rows(connection.native_handle(), "select count(*) from pragma_table_info('workflow_child_items') "
                                          "where name = 'grant_names_json'") == std::vector<std::string>{"0"});
-  // Then 0011 (ADR-0031): the pinned Lua activity code and the park deadlines go.
+  // Then 0011: the pinned Lua activity code and the park deadlines go.
   CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{11});
   CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where name in ('activity_lua_sources', "
                                          "'activity_lua_modules', 'activity_park_deadlines')") == std::vector<std::string>{"0"});
-  // Then 0010 (ADR-0032): the effect log goes.
+  // Then 0010: the effect log goes.
   CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{10});
   CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where name in ('capability_calls', "
                                          "'run_effect_settings')") == std::vector<std::string>{"0"});
-  // Then 0009 (ADR-0029): the module tables go.
+  // Then 0009: the module tables go.
   CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{9});
   CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where name in ('lua_module_sources', "
                                          "'workflow_definition_modules')") == std::vector<std::string>{"0"});
-  // Then 0008 (ADR-0030): the grant tables go.
+  // Then 0008: the grant tables go.
   CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{8});
   CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where name in ('run_capability_grants', "
                                          "'workflow_bundle_grants')") == std::vector<std::string>{"0"});
-  // 0007 next (ADR-0024): the overrun marker goes.
+  // 0007 next: the overrun marker goes.
   CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{7});
   CHECK(rows(connection.native_handle(), "select count(*) from pragma_table_info('activity_attempt_resource_reservations') "
                                          "where name = 'overran'") == std::vector<std::string>{"0"});
-  // 0006 next (ADR-0022): the inbox, the waits and `waiting_signal` go.
+  // 0006 next: the inbox, the waits and `waiting_signal` go.
   CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{6});
   CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where name like 'workflow_signal%'") ==
         std::vector<std::string>{"0"});
   CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where sql like '%waiting_signal%'") ==
         std::vector<std::string>{"0"});
-  // 0005 next (ADR-0021): sleep timers and `waiting_timer` go, and a timer is again only an activity's retry.
+  // 0005 next: sleep timers and `waiting_timer` go, and a timer is again only an activity's retry.
   CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{5});
   CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where sql like '%waiting_timer%'") ==
         std::vector<std::string>{"0"});
@@ -196,11 +196,11 @@ TEST_CASE("reverting the engine schema removes every engine table", "[store][sch
                                          "where name in ('run_id', 'command_key')") == std::vector<std::string>{"0"});
   CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where name like 'durable_timers_sleep_%'") ==
         std::vector<std::string>{"0"});
-  // 0004 next (ADR-0020): the timeout index goes.
+  // 0004 next: the timeout index goes.
   CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{4});
   CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where name = 'activities_timeout_idx'") ==
         std::vector<std::string>{"0"});
-  // 0003 next (ADR-0015): the child tables, the detached-start columns and `waiting_children` go.
+  // 0003 next: the child tables, the detached-start columns and `waiting_children` go.
   CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{3});
   CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where name like 'workflow_child%'") ==
         std::vector<std::string>{"0"});
@@ -208,7 +208,7 @@ TEST_CASE("reverting the engine schema removes every engine table", "[store][sch
                                          "where name like 'started_by_%'") == std::vector<std::string>{"0"});
   CHECK(rows(connection.native_handle(), "select count(*) from sqlite_master where sql like '%waiting_children%'") ==
         std::vector<std::string>{"0"});
-  // 0002 next (ADR-0018): its columns, trigger and index go, and the core tables stay.
+  // 0002 next: its columns, trigger and index go, and the core tables stay.
   CHECK(migrations->revert(connection).value() == std::optional<std::int64_t>{2});
   CHECK(rows(connection.native_handle(), "select count(*) from pragma_table_info('workflow_runs') "
                                          "where name like 'evaluation_%'") == std::vector<std::string>{"0"});
@@ -289,7 +289,7 @@ TEST_CASE("run_owners: one owner per principal without a lineage ref", "[store][
   CHECK(owner("bob").has_value());
 }
 
-TEST_CASE("the engine schema carries evaluation lease columns and their clearing trigger (ADR-0018)", "[store][schema][lease]") {
+TEST_CASE("the engine schema carries evaluation lease columns and their clearing trigger", "[store][schema][lease]") {
   auto  connection = migrated();
   auto* handle     = connection.native_handle();
   // The trigger clears a lease on any status change out of `running`, whichever path wrote it.
@@ -299,8 +299,7 @@ TEST_CASE("the engine schema carries evaluation lease columns and their clearing
                        "('evaluation_owner', 'evaluation_lease_expires_at')") == std::vector<std::string>{"2"});
 }
 
-TEST_CASE("rebuilding workflow_runs for child workflows keeps every row, reference and trigger (ADR-0015)",
-          "[store][schema][children]") {
+TEST_CASE("rebuilding workflow_runs for child workflows keeps every row, reference and trigger", "[store][schema][children]") {
   auto  connection = migrated();
   auto* raw        = connection.native_handle();
   seed_run(raw);
@@ -359,7 +358,7 @@ values ('01a2283b-86b0-7000-8000-000000000004', '{}', 1, 'workflow.started', '{}
   CHECK(run(raw, std::format("update workflow_runs set status = 'waiting_children' where id = '{}'", run_id)).has_value());
 }
 
-TEST_CASE("reverting durable timers refuses a run still asleep, and keeps rows and references otherwise (ADR-0021)",
+TEST_CASE("reverting durable timers refuses a run still asleep, and keeps rows and references otherwise",
           "[store][schema][timer]") {
   auto  connection = migrated();
   auto* raw        = connection.native_handle();
@@ -389,7 +388,7 @@ TEST_CASE("reverting durable timers refuses a run still asleep, and keeps rows a
   CHECK(run(raw, std::format("update workflow_runs set status = 'waiting_timer' where id = '{}'", run_id)).has_value());
 }
 
-TEST_CASE("reverting signals refuses a run still waiting on one, and keeps rows and references otherwise (ADR-0022)",
+TEST_CASE("reverting signals refuses a run still waiting on one, and keeps rows and references otherwise",
           "[store][schema][signal]") {
   auto  connection = migrated();
   auto* raw        = connection.native_handle();

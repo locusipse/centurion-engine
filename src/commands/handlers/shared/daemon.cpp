@@ -1,5 +1,5 @@
 /// @file
-/// @brief Implements client mode (ADR-0014) and the three ways to run (ADR-0026): a start or a mutation goes through
+/// @brief Implements client mode and the three ways to run: a start or a mutation goes through
 /// the daemon `--daemon` chooses, starting one on demand under `auto`, and `--wait` follows the run over its socket.
 module;
 
@@ -135,7 +135,7 @@ auto own_executable() -> std::optional<std::filesystem::path> {
 #endif
 }
 
-// The contracts this binary serves, digested as its daemon's `welcome.contracts` is (ADR-0026).
+// The contracts this binary serves, digested as its daemon's `welcome.contracts` is.
 auto own_contracts(context const& invocation) -> std::string {
   auto names = std::vector<std::string>{};
   if (invocation.options_.extensions_) {
@@ -156,7 +156,7 @@ auto connect_for(context& invocation) -> std::expected<std::optional<client::con
     return std::unexpected(
         refuse(invocation, exit_code::usage,
                std::format("error: a daemon serves this database, and --principal '{}' can't name a daemon caller: "
-                           "use 1 to 64 of a-z, 0-9, '.', '_' and '-' (ADR-0027)",
+                           "use 1 to 64 of a-z, 0-9, '.', '_' and '-'",
                            invocation.principal_)));
   }
   auto const database = database_of(invocation);
@@ -180,7 +180,7 @@ auto connect_for(context& invocation) -> std::expected<std::optional<client::con
     }
     return std::optional{std::move(*joined)};
   }
-  // join (ADR-0014): the daemon that holds the lock. One that holds it but doesn't answer yet is starting or retiring:
+  // join: the daemon that holds the lock. One that holds it but doesn't answer yet is starting or retiring:
   // wait for it to answer, or for its lock to go, and then act in-process.
   auto const deadline = std::chrono::steady_clock::now() + invocation.daemon_.wait_;
   while (true) {
@@ -279,7 +279,7 @@ auto daemon_command(context const& invocation) -> std::vector<std::string> {
     }
     return {self->string(), "serve"};
   }
-  // ADR-0026: a binary that ships its daemon resolves it next to its own executable first, then on PATH.
+  // A binary that ships its daemon resolves it next to its own executable first, then on PATH.
   if (self && !command.front().empty() && !command.front().contains('/')) {
     auto const beside = self->parent_path() / command.front();
     if (::access(beside.c_str(), X_OK) == 0) {

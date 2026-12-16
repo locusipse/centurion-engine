@@ -31,7 +31,7 @@ centurion_engine_allow_domain_dependency(extension activity)
 centurion_engine_allow_domain_dependency(lua store)
 centurion_engine_allow_domain_dependency(lua workflow)
 centurion_engine_allow_domain_dependency(lua extension)
-# Capabilities (ADR-0030) read a run's grants from the store.
+# Capabilities read a run's grants from the store.
 centurion_engine_allow_domain_dependency(capability store)
 foreach(_ce_domain IN ITEMS store workflow activity)
   centurion_engine_allow_domain_dependency(scheduler ${_ce_domain})
@@ -39,11 +39,11 @@ endforeach()
 foreach(_ce_domain IN ITEMS store workflow activity extension capability lua scheduler)
   centurion_engine_allow_domain_dependency(runtime ${_ce_domain})
 endforeach()
-# The command families (ADR-0025) drive the runtime and read what it stores.
+# The command families drive the runtime and read what it stores.
 foreach(_ce_domain IN ITEMS store workflow extension scheduler runtime transport client)
   centurion_engine_allow_domain_dependency(commands ${_ce_domain})
 endforeach()
-# Remote workers (ADR-0028) are proxy extensions the transport registers and resolves.
+# Remote workers are proxy extensions the transport registers and resolves.
 foreach(_ce_domain IN ITEMS store activity extension capability runtime)
   centurion_engine_allow_domain_dependency(transport ${_ce_domain})
 endforeach()

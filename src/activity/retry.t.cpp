@@ -1,4 +1,4 @@
-// Verifies `retry_delay` (ADR-0020): the legacy policy leaves the decision to the handler; a version-2 policy retries
+// Verifies `retry_delay`: the legacy policy leaves the decision to the handler; a version-2 policy retries
 // only a retryable failure whose code it doesn't exclude, while attempts are left, after its backoff.
 #include <catch2/catch_test_macros.hpp>
 

@@ -1,9 +1,9 @@
 /**
  * @file
- * @brief Implements the sandbox controls and the `lua-5.5-v5` standard-library subset and `json` table (ADR-0007).
+ * @brief Implements the sandbox controls and the `lua-5.5-v5` standard-library subset and `json` table.
  *
  * Every v5 library function is reached through `metered`, which charges the instruction budget for the string
- * bytes the function reads and writes. `pairs` and `next` visit keys in a sorted order (ADR-0011), because Lua's own
+ * bytes the function reads and writes. `pairs` and `next` visit keys in a sorted order, because Lua's own
  * order depends on addresses for reference keys. The replacements for `pcall`, `xpcall`, `tostring`, `string.format` and
  * `setmetatable` close the ways the stock functions would let a script catch the engine's own unwinds, see an
  * address, or depend on when the collector runs.
@@ -248,7 +248,7 @@ auto safe_setmetatable(lua_State* state) -> int {
   return 1;
 }
 
-// ---- Sorted iteration (ADR-0011) ------------------------------------------------------------------------------
+// ---- Sorted iteration -----------------------------------------------------------------------------------------
 
 // A table key in the order `pairs` and `next` visit: numbers by value, then strings by their bytes, then
 // booleans. Reference keys have no place in it, because Lua hashes them by address.
@@ -261,8 +261,7 @@ struct sorted_key {
   bool        flag_{};
 };
 
-constexpr auto unordered_key_message =
-    "%s: a table, function or userdata key has no order that is the same on every evaluation (ADR-0011)";
+constexpr auto unordered_key_message = "%s: a table, function or userdata key has no order that is the same on every evaluation";
 
 auto make_sorted_key(lua_State* state, int index, char const* function) -> sorted_key {
   switch (lua_type(state, index)) {
@@ -542,7 +541,7 @@ auto valid_utf8(std::string_view value) noexcept -> bool {
   return true;
 }
 
-// Canonical JSON text for one Lua value (ADR-0007): no whitespace, object keys sorted by their bytes, integers as
+// Canonical JSON text for one Lua value: no whitespace, object keys sorted by their bytes, integers as
 // integers, floats in shortest round-trip form with a `.` or an exponent.
 class encoder {
   lua_State*  _state;

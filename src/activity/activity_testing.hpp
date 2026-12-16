@@ -3,7 +3,7 @@
 //
 // A database in a temporary directory, a running workflow to schedule against, fake handlers, and a
 // worker whose clock follows a manual executor's time. Moved out of activity_worker.t.cpp when the
-// activity supervisor's tests moved to the scheduler (ADR-0009).
+// activity supervisor's tests moved to the scheduler.
 #pragma once
 
 #include <catch2/catch_test_macros.hpp>

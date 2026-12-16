@@ -120,7 +120,7 @@ public:
   }
 };
 
-/** @brief What an attempt's own published records prove about its external effect (ADR-0045). */
+/** @brief What an attempt's own published records prove about its external effect. */
 struct attempt_effect_knowledge {
   bool admitted_effect_{}; /**< An intent committed, so an effect was admitted and may have run. */
   bool proven_outcome_{};  /**< Terminal evidence already proves what the effect did. */
@@ -150,7 +150,7 @@ auto read_attempt_effects(store::activity_repository& repository, std::string_vi
 /**
  * Document how an attempt ended when the worker is losing the right to commit its result.
  *
- * This is the half of ADR-0045's asymmetry the worker owns. A worker whose fence moved under it may
+ * This is the worker's half of the evidence rule. A worker whose fence moved under it may
  * still be holding the only knowledge of an effect that really happened, so it reports that before
  * unwinding. The store decides the record's disposition: under a live fence the report is admitted
  * and lets recovery accept a proven outcome, and under an obsolete one it commits as documentary,
@@ -169,7 +169,7 @@ auto document_late_outcome(store::activity_repository& repository, const store::
     return;
   }
   const auto succeeded = result.status_ == execution_status::succeeded && result.result_json_.has_value();
-  // ADR-0046: terminal evidence content *is* the activity result. `accept_reconciled_outcome` stores
+  // Terminal evidence content *is* the activity result. `accept_reconciled_outcome` stores
   // this content verbatim as `activities.result_json`, so a workflow resuming from a reconciled
   // acceptance must observe exactly what it would have observed from a live `complete`. Wrapping the
   // result in an envelope here would make the durable result depend on whether the host was drained
@@ -258,7 +258,7 @@ struct activity_worker::execution_state {
   std::stop_source                     heartbeat_stop_;
   std::stop_source                     control_stop_;
   std::shared_ptr<std::atomic_size_t>  active_;
-  // ADR-0020: when this attempt times out, whether that ends the activity (its `timeout_at`) rather than only the
+  // When this attempt times out, whether that ends the activity (its `timeout_at`) rather than only the
   // attempt (`attempt_timeout_ms`), the handler's own stop, and which of the handler and the timeout settled it.
   std::optional<store::timestamp>   deadline_{};
   bool                              deadline_ends_activity_{};
@@ -374,7 +374,7 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
       refusal_message = std::move(*resolved);
     }
   }
-  // The run's budget can't admit this attempt (ADR-0012): fail it without running it, naming the ceiling.
+  // The run's budget can't admit this attempt: fail it without running it, naming the ceiling.
   std::string refusal_json;
   if (auto const& budget = (**claimed).refusal_) {
     registration.reset();
@@ -385,7 +385,7 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
     refusal_json    = std::format(R"json({{"ceiling":"{}","code":"{}","limit":{},"message":"{}","retryable":false}})json",
                                   budget->ceiling_, budget->code_, budget->limit_, refusal_message);
   }
-  // ADR-0020: an attempt past its call's `max_attempts` isn't run. Only a lost attempt gets here, since the worker
+  // An attempt past its call's `max_attempts` isn't run. Only a lost attempt gets here, since the worker
   // never schedules a retry past it: its lease expired, and recovery handed the activity back.
   if (registration && refusal_json.empty()) {
     if (auto policy = store::parse_call_policy((**claimed).activity_.retry_policy_json_);
@@ -397,7 +397,7 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
                                     policy->max_attempts_, refusal_message);
     }
   }
-  // ADR-0030 §5: a contract's required capabilities are grants the run must hold. One it doesn't hold fails the attempt,
+  // A contract's required capabilities are grants the run must hold. One it doesn't hold fails the attempt,
   // not retryable, and the handler never runs, whether it is native or a proxy for a remote worker.
   if (registration && refusal_json.empty()) {
     auto missing = _repository->missing_grants((**claimed).activity_.id_);
@@ -423,7 +423,7 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
       refusal_json = out.finish().value_or(R"json({"code":"capability_not_granted","retryable":false})json");
     }
   }
-  // ADR-0020: the attempt's deadline, the earlier of its call's attempt timeout and the activity's own.
+  // The attempt's deadline, the earlier of its call's attempt timeout and the activity's own.
   std::optional<store::timestamp> deadline;
   bool                            ends_activity = false;
   if (registration) {
@@ -493,7 +493,7 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
       result.error_json_ = state->refusal_json_;
     }
   } else {
-    // ADR-0019: a handler that publishes its intent before any effect leaves a non-repeatable attempt
+    // A handler that publishes its intent before any effect leaves a non-repeatable attempt
     // undispatched; the intent's commit records the dispatch. Every other handler is dispatched now.
     const auto effect        = state->registration_->effect_;
     const auto gated         = state->registration_->intent_before_effect_ && effect != store::activity_effect::pure &&
@@ -524,13 +524,13 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
     }
   }
 
-  // ADR-0020: the attempt timed out while the handler ran, and the timeout recorded it. Keep what the handler knew.
+  // The attempt timed out while the handler ran, and the timeout recorded it. Keep what the handler knew.
   if (state->settled_->exchange(true)) {
     if (state->registration_)
       document_late_outcome(*_repository, state->claim_, result, _identifiers(), _clock());
     co_return;
   }
-  // ADR-0028: the handler gave the attempt up. Release the lease unsettled, so recovery decides by the effect class.
+  // The handler gave the attempt up. Release the lease unsettled, so recovery decides by the effect class.
   if (result.status_ == execution_status::abandoned && !cancellation.stop_requested() && !state->control_stop_.stop_requested()) {
     if (auto released = _repository->release_lease(store::activity_heartbeat{
             .activity_id_      = state->claim_.activity_.id_,
@@ -579,7 +579,7 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
     co_return;
   }
 
-  // ADR-0012 admits only bounded usage. A result, or the worker's one-byte "0" evidence, over the reservation
+  // The store admits only bounded usage. A result, or the worker's one-byte "0" evidence, over the reservation
   // this attempt was claimed with would be refused by the store, so it is this activity's classified
   // failure, not a store error that stops the worker.
   if (const auto& reservation = state->claim_.reservation_;
@@ -631,7 +631,7 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
 auto activity_worker::record_failure(execution_state& execution, const execution_result& result, bool unresolved,
                                      store::timestamp finished_at) -> void {
   auto* const state = std::addressof(execution);
-  // ADR-0046: an unadmitted outcome parks the activity only where repeating the effect is unsafe.
+  // An unadmitted outcome parks the activity only where repeating the effect is unsafe.
   // `pure` and `idempotent` carry a frozen contract that repetition is safe, and `recover_expired`
   // already hands an expired attempt of those classes straight back to a worker on this same durable
   // shape. Withholding the retry timer here purely because the worker returned instead of dying

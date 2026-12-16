@@ -3,7 +3,7 @@
 ///
 /// Re-exports the SQLite layer (`centurion.engine.store.sqlite`) and its vocabulary under
 /// `centurion::engine::store`. The engine's schema is its own migration series, embedded in the library and
-/// recorded in `_engine_migrations`, so it shares a database file with a consumer's own series (ADR-0005).
+/// recorded in `_engine_migrations`, so it shares a database file with a consumer's own series.
 export module centurion.engine.store;
 
 export import :api;
@@ -28,7 +28,7 @@ export [[nodiscard]] auto engine_migrations() -> std::expected<migrator, error>;
 /// @return The policy snapshot and the budget snapshot.
 export [[nodiscard]] auto default_admission_snapshots() -> std::pair<std::string_view, std::string_view>;
 
-/// Where one admission value came from, recorded as its provenance in the run's policy snapshot (ADR-0012).
+/// Where one admission value came from, recorded as its provenance in the run's policy snapshot.
 export enum class admission_source : std::uint8_t {
   defaults,   ///< The engine's compiled default.
   profile,    ///< The runtime's own default for the runs it starts.

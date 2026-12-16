@@ -1,7 +1,7 @@
 -- Debounce bursts of "photos.added" signals into one scan per burst.
 -- Input: {"bursts": N, "quiet_ms": N}.
 --
--- Each receive is a durable command (ADR-0022, lua-5.5-v9): signals queue in
+-- Each receive is a durable command (lua-5.5-v9): signals queue in
 -- the run's inbox outside its history, a receive takes the oldest, and a run
 -- with nothing to take waits as `waiting_signal` with no worker or lease.
 local job = json.decode(workflow.input())

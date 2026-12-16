@@ -116,7 +116,7 @@ auto prepare_running_workflow(centurion::engine::store::workflow_repository& wor
       .correlation_id_        = run_id,
       .started_payload_json_  = "{}",
       .created_at_            = contract_time(1),
-      // The shipping contract requires network.outbound, a grant the run must hold (ADR-0030 §5).
+      // The shipping contract requires network.outbound, a grant the run must hold.
       .grants_ = granted ? std::vector<centurion::engine::store::capability_grant>{{.capability_ = "network.outbound"}}
                          : std::vector<centurion::engine::store::capability_grant>{},
   });
@@ -250,7 +250,7 @@ auto only_attempt(centurion::engine::store::activity_repository& activities, con
 
 } // namespace
 
-TEST_CASE("a reopened run resolves its recorded contract and reuses the committed result", "[activity][contract][SCN-2656]") {
+TEST_CASE("a reopened run resolves its recorded contract and reuses the committed result", "[activity][contract]") {
   contract_workspace                            workspace;
   auto                                          connection = open_database(workspace.database_path());
   centurion::engine::store::workflow_repository workflows(connection);
@@ -302,8 +302,7 @@ TEST_CASE("a reopened run resolves its recorded contract and reuses the committe
   CHECK(only_attempt(activities, pinned.id_).size() == 1U);
 }
 
-TEST_CASE("an absent recorded contract is never claimed while an unrelated compatible run proceeds",
-          "[activity][contract][SCN-2657]") {
+TEST_CASE("an absent recorded contract is never claimed while an unrelated compatible run proceeds", "[activity][contract]") {
   contract_workspace                            workspace;
   auto                                          connection = open_database(workspace.database_path());
   centurion::engine::store::workflow_repository workflows(connection);
@@ -353,8 +352,7 @@ TEST_CASE("an absent recorded contract is never claimed while an unrelated compa
   CHECK(unavailable->front().blocked_runs_ == 1U);
 }
 
-TEST_CASE("a claimed activity whose recorded digest differs refuses dispatch without an effect",
-          "[activity][contract][SCN-2657]") {
+TEST_CASE("a claimed activity whose recorded digest differs refuses dispatch without an effect", "[activity][contract]") {
   contract_workspace                            workspace;
   auto                                          connection = open_database(workspace.database_path());
   centurion::engine::store::workflow_repository workflows(connection);
@@ -371,7 +369,7 @@ TEST_CASE("a claimed activity whose recorded digest differs refuses dispatch wit
   centurion::engine::async::manual_executor executor;
   deterministic_ids                         ids(0x60);
   // A host that lists the recorded row as resolvable although its registration differs: the claim takes
-  // it (ADR-0010 filters on the list), and the worker's own contract check is what refuses it.
+  // it (the claim filters on the list), and the worker's own contract check is what refuses it.
   auto worker = make_worker(activities, registry, executor, ids, [id = recorded.id_] { return std::vector{id}; });
   centurion::engine::async::task_scope scope(executor);
 
@@ -389,7 +387,7 @@ TEST_CASE("a claimed activity whose recorded digest differs refuses dispatch wit
   CHECK((**refused).status_ != centurion::engine::store::activity_status::completed);
 }
 
-TEST_CASE("a legacy activity never adopts a registered extension contract", "[activity][contract][SCN-2658]") {
+TEST_CASE("a legacy activity never adopts a registered extension contract", "[activity][contract]") {
   contract_workspace                            workspace;
   auto                                          connection = open_database(workspace.database_path());
   centurion::engine::store::workflow_repository workflows(connection);
@@ -415,7 +413,7 @@ TEST_CASE("a legacy activity never adopts a registered extension contract", "[ac
   CHECK(*attempts.front().error_class_ == "unavailable_contract");
 }
 
-TEST_CASE("a pinned activity is never served by a contract-less registration", "[activity][contract][SCN-2658]") {
+TEST_CASE("a pinned activity is never served by a contract-less registration", "[activity][contract]") {
   contract_workspace                            workspace;
   auto                                          connection = open_database(workspace.database_path());
   centurion::engine::store::workflow_repository workflows(connection);
@@ -450,8 +448,8 @@ TEST_CASE("a pinned activity stays pending for a worker that cannot resolve its 
   const auto                                    recorded = record_contract(activities, shipping_contract(), 0x30);
   auto pinned = schedule_pinned(activities, run, 0x40, "acme.ship@2", recorded.id_, 0x50);
 
-  // The type is registered, but this host resolves no contract rows: before ADR-0010 it claimed the
-  // activity and refused it; now it leaves it for a host that resolves the contract.
+  // The type is registered, but this host resolves no contract rows: it used to claim the
+  // activity and refuse it; now it leaves it for a host that resolves the contract.
   auto                                           invocations = std::make_shared<std::size_t>(0);
   centurion::engine::activity::activity_registry registry;
   register_contract_handler(registry, "acme.ship@2", shipping_contract(), invocations);
@@ -468,8 +466,7 @@ TEST_CASE("a pinned activity stays pending for a worker that cannot resolve its 
   CHECK((**untouched).status_ == centurion::engine::store::activity_status::pending);
 }
 
-TEST_CASE("a contract's required capability the run holds no grant for fails the attempt unrun (ADR-0030 §5)",
-          "[activity][contract][grant]") {
+TEST_CASE("a contract's required capability the run holds no grant for fails the attempt unrun", "[activity][contract][grant]") {
   contract_workspace                            workspace;
   auto                                          connection = open_database(workspace.database_path());
   centurion::engine::store::workflow_repository workflows(connection);

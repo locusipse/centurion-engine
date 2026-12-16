@@ -1,4 +1,4 @@
-// Child workflows through a whole runtime (ADR-0015): installed bundles resolve the children, the scheduler pass
+// Child workflows through a whole runtime: installed bundles resolve the children, the scheduler pass
 // starts them within the group's concurrency and resolves the group, `fail_fast` cancels what is left, and run
 // control pauses, resumes and cancels a parent that waits on children.
 #include <catch2/catch_test_macros.hpp>
@@ -170,7 +170,7 @@ struct host_fixture {
 
 } // namespace
 
-TEST_CASE("a collect_all fan-out runs its children and completes with their outcome (ADR-0015)", "[runtime][children]") {
+TEST_CASE("a collect_all fan-out runs its children and completes with their outcome", "[runtime][children]") {
   host_fixture at;
   auto const   parent = at.start("collect_all", "[1,2,3,0]");
   at.drain();
@@ -194,8 +194,7 @@ TEST_CASE("a collect_all fan-out runs its children and completes with their outc
   CHECK(replayed->verdict_ == centurion::engine::workflow::replay_verdict::consistent);
 }
 
-TEST_CASE("a fail_fast group resolves at its first failure and the engine cancels what is still live (ADR-0015)",
-          "[runtime][children]") {
+TEST_CASE("a fail_fast group resolves at its first failure and the engine cancels what is still live", "[runtime][children]") {
   host_fixture at;
   auto const   parent = at.start("fail_fast", "[2,9,3]");
   at.drain();
@@ -210,7 +209,7 @@ TEST_CASE("a fail_fast group resolves at its first failure and the engine cancel
   CHECK((*items)[2].status_ == st::child_item_status::skipped);
   CHECK_FALSE((*items)[2].child_run_id_.has_value());
 }
-TEST_CASE("a parent waiting on children pauses with them, resumes to waiting, and cancels its tree (ADR-0015)",
+TEST_CASE("a parent waiting on children pauses with them, resumes to waiting, and cancels its tree",
           "[runtime][children][control]") {
   host_fixture at;
   auto const   parent = at.start("collect_all", "[9]");
@@ -234,8 +233,7 @@ TEST_CASE("a parent waiting on children pauses with them, resumes to waiting, an
   CHECK(at.child(parent, "g9").status_ == st::run_status::cancelled);
 }
 
-TEST_CASE("a child run's span is a child of its parent's run span, in the root run's trace (ADR-0104)",
-          "[runtime][children][telemetry]") {
+TEST_CASE("a child run's span is a child of its parent's run span, in the root run's trace", "[runtime][children][telemetry]") {
   auto recorded = std::make_shared<std::pair<std::mutex, std::vector<telemetry::span>>>();
   auto pipeline = std::make_shared<telemetry::pipeline>(std::make_unique<span_recorder>(recorded));
   telemetry::install(pipeline);

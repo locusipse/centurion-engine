@@ -9,7 +9,7 @@ import centurion.engine.runtime;
 
 namespace centurion::engine::cmd::centurion_workflow {
 
-/// The command tree of `centurion-workflow` (ADR-0037): the global options with `commands::centurion_workflow_defaults`
+/// The command tree of `centurion-workflow`: the global options with `commands::centurion_workflow_defaults`
 /// and every family of the engine's commands. A constant, so a test can list its commands and options.
 export inline constexpr auto tree = commands::declare::cmd(
     {.name_        = "centurion-workflow",

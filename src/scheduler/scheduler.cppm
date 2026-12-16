@@ -4,7 +4,7 @@
 /// A pass does, in a fixed order, everything the engine does to move runs forward: it applies run
 /// controls and expires interactions, recovers expired activity leases, fires due retry timers, admits
 /// pending runs, and dispatches evaluations and activities up to their limits. The order is a correctness
-/// property, not a policy. When passes run is the policy (ADR-0009): `scheduler::run` is the continuous
+/// property, not a policy. When passes run is the policy: `scheduler::run` is the continuous
 /// loop a daemon uses, which wakes on a commit, on a finished child, at the next deadline, or after a
 /// fallback interval, and otherwise sleeps.
 ///
@@ -67,12 +67,12 @@ export struct pass_report {
   std::size_t                     leases_recovered_{};      ///< Expired leases returned to pending or parked.
   std::size_t                     evaluations_recovered_{}; ///< Runs handed back because their evaluation lease expired.
   std::size_t                     timers_fired_{};          ///< Retry timers fired.
-  std::size_t                     sleeps_fired_{};          ///< Durable timers from `workflow.sleep` fired (ADR-0021).
-  std::size_t                     signal_waits_settled_{};  ///< Receives given a signal or timed out (ADR-0022).
-  std::size_t                     activities_timed_out_{};  ///< Pending or retrying activities past their timeout (ADR-0020).
-  std::size_t                     parks_expired_{};         ///< Parked activities failed at their park deadline (ADR-0031).
+  std::size_t                     sleeps_fired_{};          ///< Durable timers from `workflow.sleep` fired.
+  std::size_t                     signal_waits_settled_{};  ///< Receives given a signal or timed out.
+  std::size_t                     activities_timed_out_{};  ///< Pending or retrying activities past their timeout.
+  std::size_t                     parks_expired_{};         ///< Parked activities failed at their park deadline.
   std::size_t                     admitted_{};              ///< Pending runs admitted as runnable.
-  std::size_t                     children_started_{};      ///< Owned child runs started or refused (ADR-0015).
+  std::size_t                     children_started_{};      ///< Owned child runs started or refused.
   std::size_t                     child_groups_resolved_{}; ///< Child groups resolved, their parents woken.
   std::size_t                     children_cancelled_{};    ///< Owned children cancelled for `fail_fast` or a closing parent.
   std::size_t                     runs_closed_{};           ///< Closing runs whose outcome was written.

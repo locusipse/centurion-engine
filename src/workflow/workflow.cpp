@@ -22,7 +22,7 @@ namespace {
 
 constexpr centurion::engine::log::logger workflow_log{"engine.workflow"};
 
-// The workflow worker's logger for records about @p run: they carry the run's span (ADR-0104).
+// The workflow worker's logger for records about @p run: they carry the run's span.
 auto run_log(const store::workflow_run& run) -> centurion::engine::log::logger {
   return workflow_log.in(telemetry::run_trace(run.root_run_id_, run.id_));
 }
@@ -183,7 +183,7 @@ auto command_matches(const activity_command& command, const store::activity& rec
          command.reconciliation_policy_json_ == recorded.reconciliation_policy_json_ &&
          command.late_result_policy_json_ == recorded.late_result_policy_json_ && command.input_json_ == recorded.input_json_ &&
          command.input_sha256_ == recorded.input_sha256_ && command.retry_policy_json_ == recorded.retry_policy_json_ &&
-         // ADR-0020: a v7 call's deadline is derived from its policy when scheduled, so only a command that sets one
+         // A v7 call's deadline is derived from its policy when scheduled, so only a command that sets one
          // compares it; the policy document itself is compared above.
          (!command.timeout_at_ || command.timeout_at_ == recorded.timeout_at_) && command.contract_id_ == recorded.contract_id_;
 }
@@ -235,8 +235,8 @@ auto load_interactions(std::span<const store::workflow_event> history, store::in
 struct recorded_children {
   std::vector<recorded_child_group>    groups_;
   std::vector<recorded_detached_start> starts_;
-  std::vector<recorded_timer>          timers_;  // ADR-0021
-  std::vector<recorded_signal>         signals_; // ADR-0022
+  std::vector<recorded_timer>          timers_;
+  std::vector<recorded_signal>         signals_;
 };
 
 // One integer member of a timer event's payload.
@@ -437,7 +437,7 @@ auto replay_matches(const evaluation_result& result, std::span<const store::acti
   // decision must be reconstructed from history, never re-resolved: a script that acquires a hold on
   // one evaluation and a different one on the next, or that stops acquiring at all, has diverged from
   // the history committed for it, and the run fails as nondeterministic rather than proceeding on a
-  // divergent path (scenario 2921).
+  // divergent path.
   if (journal.size() != result.replayed_liveness_.size()) {
     return false;
   }
@@ -502,7 +502,7 @@ auto lost_scan_race(store::workflow_repository& repository, std::string_view run
   return current && *current && (**current).control_intent_.has_value();
 }
 
-// ADR-0016: hand back a claimed run whose evaluation the scheduler's stop interrupted, or never let start, by the
+// Hand back a claimed run whose evaluation the scheduler's stop interrupted, or never let start, by the
 // transitions startup recovery writes, with reason `scheduler_stopped`: suspended, then runnable if it may resume on
 // its own. Fenced on the claim's sequence; a refusal means the run moved or a control intent arrived, and whoever
 // moved it owns it. Never fails the stop: on a store error the run stays `running` until the next recovery.
@@ -565,7 +565,7 @@ struct workflow_worker::execution_state {
   evaluator_registration              registration_;
   std::shared_ptr<std::atomic_size_t> active_;
   std::stop_source                    control_stop_;
-  store::timestamp                    lease_expires_at_{}; // ADR-0018: read and renewed on the scheduler's thread.
+  store::timestamp                    lease_expires_at_{}; // Read and renewed on the scheduler's thread.
 };
 /// @endcond
 
@@ -865,7 +865,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
       static_cast<void>(return_interrupted_run(*_repository, state->run_, _identifiers, _clock));
     co_return;
   }
-  // Whether a commit's fence failed because this evaluation lost its run (ADR-0018): to run control (a pause or a
+  // Whether a commit's fence failed because this evaluation lost its run: to run control (a pause or a
   // cancel), or to recovery, which suspends a run it finds `running` and may resume it for another worker to claim.
   // Either way the result is dropped, not thrown: it committed nothing, and whoever holds the run evaluates it again.
   const auto expected_control_race = [this, &state](const store::error& failure) {
@@ -1038,7 +1038,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
   }
 
   if (result.status_ == evaluation_status::sleep) {
-    // ADR-0021: a duration runs from when the timer is recorded; an absolute time is taken as asked.
+    // A duration runs from when the timer is recorded; an absolute time is taken as asked.
     auto const& command = *result.timer_;
     const auto  now     = _clock();
     const auto  fire_at = command.kind_ == store::timer_kind::sleep
@@ -1065,7 +1065,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
   }
 
   if (result.status_ == evaluation_status::receive_signal) {
-    // ADR-0022: one transaction records the receive and takes a waiting signal, times out a poll, or waits.
+    // One transaction records the receive and takes a waiting signal, times out a poll, or waits.
     auto const& command  = *result.signal_;
     auto        received = _repository->request_signal(store::request_signal_request{
         .run_id_             = state->run_.id_,
@@ -1112,7 +1112,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
   }
 
   const auto completed = result.status_ == evaluation_status::completed;
-  // A run finishes only after its owned children (ADR-0015): with any still live, the outcome is recorded as
+  // A run finishes only after its owned children: with any still live, the outcome is recorded as
   // `workflow.closing` and the run waits; the scheduler cancels those children and writes the outcome once they end.
   auto live = _repository->live_children(state->run_.id_);
   if (!live)

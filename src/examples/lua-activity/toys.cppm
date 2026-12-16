@@ -1,5 +1,5 @@
 /// @file
-/// @brief The `lua-activity` example's two toy capabilities and its Lua activity (ADR-0030 §4, ADR-0031).
+/// @brief The `lua-activity` example's two toy capabilities and its Lua activity.
 module;
 
 export module centurion.engine.example.lua_activity.toys;

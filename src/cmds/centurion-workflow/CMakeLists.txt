@@ -1,5 +1,5 @@
-# The engine's CLI binary (ADR-0001 item 3; the library is centurion-engine): every command family from
-# centurion.engine.commands (ADR-0025) with centurion-workflow's defaults.
+# The engine's CLI binary (the library is centurion-engine): every command family from
+# centurion.engine.commands with centurion-workflow's defaults.
 centurion_engine_add_executable(centurion_workflow
   LAYER cmd
   ENTRY main.cpp
@@ -23,11 +23,11 @@ centurion_engine_add_executable(centurion_workflow
     centurion_engine::crypto
     centurion_engine::json)
 
-# The on-demand tests (on_demand.t.cpp) start the built binary as a daemon (ADR-0026).
+# The on-demand tests (on_demand.t.cpp) start the built binary as a daemon.
 if(TARGET centurion_workflow_tests)
   add_dependencies(centurion_workflow_tests centurion_workflow)
   target_compile_definitions(centurion_workflow_tests PRIVATE CENTURION_WORKFLOW_BINARY="$<TARGET_FILE:centurion_workflow>")
-  # The surface test (centurion_workflow.t.cpp) reads the command surface taken before ADR-0037, and the help test reads
+  # The surface test (centurion_workflow.t.cpp) reads the command surface taken before the move to etcli-cpp, and the help test reads
   # the help page quoted in docs/cli.md.
   target_compile_definitions(centurion_workflow_tests PRIVATE
     CENTURION_WORKFLOW_SURFACE="${CMAKE_CURRENT_SOURCE_DIR}/command-surface.txt"

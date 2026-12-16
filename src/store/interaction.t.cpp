@@ -1,7 +1,7 @@
 // Verifies durable interaction creation, answering, and ownership rules.
 // The suite covers schema validation, pending queries, single-assignment, request replay, expiry/conflict behavior, run
 // linkage, and event sequencing consumed by the interaction service.
-// Moved from Centurion tests/store (b98cb4aa): console lineage is a run owner (ADR-0003).
+// Moved from Centurion tests/store (b98cb4aa): console lineage is a run owner.
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
 

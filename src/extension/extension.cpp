@@ -191,8 +191,8 @@ auto registry::register_lua_activity(activity_descriptor descriptor, lua_activit
     return std::unexpected(error(error_code::invalid_descriptor, "extension descriptor requires a positive concurrency ceiling"));
   }
   if (descriptor.effect_ != store::activity_effect::idempotent) {
-    return std::unexpected(error(error_code::invalid_descriptor,
-                                 "a Lua activity's effect is idempotent: its retries are made safe call by call (ADR-0031)"));
+    return std::unexpected(
+        error(error_code::invalid_descriptor, "a Lua activity's effect is idempotent: its retries are made safe call by call"));
   }
   if (source.source_.empty()) {
     return std::unexpected(error(error_code::invalid_factory, "a Lua activity requires its source"));
@@ -492,7 +492,7 @@ auto registry::adapt(std::string qualified_name) const -> std::expected<activity
       }
     }
     if (observed >= descriptor.max_concurrent_attempts_) {
-      // The claim already waits for a free slot (ADR-0017), so for one worker this can't happen: the stored count it
+      // The claim already waits for a free slot, so for one worker this can't happen: the stored count it
       // checks is never lower than this one. Two workers sharing a registry could get here; the attempt is refused.
       extension_log.warn("attempt refused over the extension's limit after the claim",
                          {{"run_id", context.claim_.activity_.run_id_},

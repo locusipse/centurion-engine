@@ -397,7 +397,7 @@ TEST_CASE("run admission rejects correctly fingerprinted policy values beyond re
   const std::array requests{
       admission_snapshots(1'073'741'825U),
       admission_snapshots(1'048'576U, 1'048'576U, 1'048'576U, 65'537U),
-      admission_snapshots(1'048'576U, 1'048'576U, 1'048'576U, 4U, 1'048'577U), // ADR-0015: attempts reach 2^20
+      admission_snapshots(1'048'576U, 1'048'576U, 1'048'576U, 4U, 1'048'577U), // attempts reach 2^20
       admission_snapshots(1'048'576U, 1'048'576U, 1'048'576U, 4U, 16U, 86'400'001U),
       admission_snapshots(1'048'576U, 1'048'576U, 1'048'576U, 4U, 16U, 1'800'000U, 86'400'001U),
   };

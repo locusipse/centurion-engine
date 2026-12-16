@@ -50,7 +50,7 @@ public:
 };
 
 /// Serves @p activity_type under every effect class, for a claim in a test about leases, fences or
-/// evidence rather than about which process serves what (ADR-0010).
+/// evidence rather than about which process serves what.
 inline auto every_effect(std::string activity_type) -> std::vector<served_activity> {
   std::vector<served_activity> pairs;
   for (auto const effect : {activity_effect::pure, activity_effect::idempotent, activity_effect::reconcilable,

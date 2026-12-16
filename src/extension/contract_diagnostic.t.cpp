@@ -216,7 +216,7 @@ public:
 
 } // namespace
 
-TEST_CASE("recording authorized contracts is idempotent across host restarts", "[extension][contract][SCN-2656]") {
+TEST_CASE("recording authorized contracts is idempotent across host restarts", "[extension][contract]") {
   diagnostic_workspace                          workspace;
   auto                                          connection = open_database(workspace.database_path());
   centurion::engine::store::activity_repository activities(connection);
@@ -245,7 +245,7 @@ TEST_CASE("recording authorized contracts is idempotent across host restarts", "
   CHECK((**recorded).identity_.required_capabilities_json_ == R"json(["network.outbound"])json");
 }
 
-TEST_CASE("missing contracts are classified and counted without dispatching anything", "[extension][contract][SCN-2657]") {
+TEST_CASE("missing contracts are classified and counted without dispatching anything", "[extension][contract]") {
   diagnostic_workspace                          workspace;
   auto                                          connection = open_database(workspace.database_path());
   centurion::engine::store::workflow_repository workflows(connection);
@@ -323,7 +323,7 @@ TEST_CASE("missing contracts are classified and counted without dispatching anyt
   }
 }
 
-TEST_CASE("a persisted contract with no registration at all is reported as unregistered", "[extension][contract][SCN-2657]") {
+TEST_CASE("a persisted contract with no registration at all is reported as unregistered", "[extension][contract]") {
   diagnostic_workspace                          workspace;
   auto                                          connection = open_database(workspace.database_path());
   centurion::engine::store::workflow_repository workflows(connection);

@@ -19,7 +19,7 @@ namespace {
 
 // Fails every activity @p scan finds (id, run id, command key, run's last sequence; `?1` is now), from one of
 // @p statuses, with @p error_json, wakes its run and appends `activity.failed`. Used for activity timeouts and for
-// parks whose deadline passed (ADR-0031). Returns the runs and sequences to notify once committed.
+// parks whose deadline passed. Returns the runs and sequences to notify once committed.
 auto fail_due_activities(sqlite3* connection, std::string_view scan, std::string_view statuses, std::string_view error_json,
                          timestamp now, const std::function<std::string()>& new_event_id)
     -> std::expected<std::vector<std::pair<std::string, std::uint64_t>>, error> {
@@ -349,7 +349,7 @@ INSERT INTO activities (
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
   }
-  // ADR-0020: a call's `timeout_ms` becomes the activity's deadline, counted from when it is scheduled.
+  // A call's `timeout_ms` becomes the activity's deadline, counted from when it is scheduled.
   auto timeout_at = request.timeout_at_;
   if (!timeout_at) {
     if (auto policy = parse_call_policy(request.retry_policy_json_); policy && policy->timeout_)
@@ -739,9 +739,9 @@ SELECT id, run_id, command_key, activity_type, effect_class, idempotency_key,
 FROM activities
 WHERE status = 'pending'
 AND (timeout_at IS NULL OR timeout_at > ?1)
--- Only what this worker serves (ADR-0010): a registered type and effect class, and, for a pinned
+-- Only what this worker serves: a registered type and effect class, and, for a pinned
 -- activity, a contract it resolves exactly. Anything else stays pending for a process that serves it.
--- A type with a limit is skipped while this worker holds that many of it running (ADR-0017): it stays
+-- A type with a limit is skipped while this worker holds that many of it running: it stays
 -- pending, in order, until a slot frees, instead of being claimed and refused.
 AND EXISTS (
   SELECT 1 FROM json_each(?3) AS served
@@ -977,7 +977,7 @@ WHERE activity.id = ?2
   // The budget refused a reservation. A refusal that waiting can fix (another attempt holds a slot or the bytes)
   // claims nothing now. One that waiting can't fix (the deadline has passed, the attempts are used up, or the bytes
   // are spent with nothing outstanding) claims the activity without a reservation and carries the refusal, so the
-  // worker fails it and the run sees why (ADR-0012), instead of the claim failing and the run stalling.
+  // worker fails it and the run sees why, instead of the claim failing and the run stalling.
   std::optional<budget_refusal> refusal;
   if (sqlite3_changes(connection) == 0) {
     statement classify;
@@ -1540,7 +1540,7 @@ WHERE attempt_id = ?5 AND status IN ('reserved', 'uncertain')
   const auto settled_rows = sqlite3_changes(connection);
   if (settled_rows == 0) {
     // No row settled. That is right for a legacy-unbounded run, which holds no reservation. An unsettled
-    // reservation that did not match is a result or evidence over its bound, which ADR-0012 does not
+    // reservation that did not match is a result or evidence over its bound, which the store does not
     // admit: refuse, so the completion never commits against a reservation left held for good.
     statement unsettled;
     if (auto prepared = unsettled.prepare(connection, R"sql(
@@ -1749,7 +1749,7 @@ WHERE id = ?1 AND activity_id = ?2 AND worker_id = ?3
   // known. Asserting `failed` there would claim proof the runtime does not have, so the activity is
   // parked for reconciliation and no retry timer is armed, whatever the caller requested.
   //
-  // ADR-0046: that parking is decided by the effect class, not by the mere fact that an outcome is
+  // That parking is decided by the effect class, not by the mere fact that an outcome is
   // unadmitted. `recover_expired` reads the identical durable shape -- an admitted intent with no
   // admitted terminal evidence -- and returns a `pure` or `idempotent` activity to `pending`,
   // because their frozen contract says repetition is safe. Parking one here would make the same
@@ -2399,7 +2399,7 @@ ORDER BY activities.timeout_at, activities.id
 
 auto activity_repository::expire_parks(timestamp now, const std::function<std::string()>& new_event_id)
     -> std::expected<std::size_t, error> {
-  // ADR-0031: a park with a deadline that nobody reconciled by then becomes the failure it would have been.
+  // A park with a deadline that nobody reconciled by then becomes the failure it would have been.
   return expire_due(
       now, new_event_id, R"sql(
 SELECT activities.id, activities.run_id, activities.command_key, workflow_runs.last_event_sequence
@@ -2729,7 +2729,7 @@ SELECT lease_generation, cancellation_generation, status FROM activities WHERE i
   }
   const auto current =
       live_lease == request.expected_lease_generation_ && live_cancellation == request.expected_cancellation_generation_;
-  // ADR-0046: an activity that has reached a terminal status is obsolete for admission whatever its
+  // An activity that has reached a terminal status is obsolete for admission whatever its
   // generations say. `cancel` moves neither generation, so a generation comparison alone would let a
   // handler that outlived a direct cancel publish an admitted `intent` -- the store telling it a
   // brand-new effect is authorized on an activity nobody will ever accept a result for -- or a
@@ -2746,7 +2746,7 @@ SELECT lease_generation, cancellation_generation, status FROM activities WHERE i
   }
   const auto disposition = current ? effect_record_disposition::admitted : effect_record_disposition::documentary;
 
-  // ADR-0046: an attempt admits at most one operation. The per-attempt effect disposition is folded
+  // An attempt admits at most one operation. The per-attempt effect disposition is folded
   // by ORing an admitted intent, any checkpoint and any terminal record across the attempt's
   // records, which is only sound while those records describe a single operation. A second admitted
   // operation would let one operation's terminal evidence classify the attempt `resolved` while
@@ -2778,7 +2778,7 @@ WHERE attempt_id = ?1 AND record_kind = 'intent' AND disposition = 'admitted'
       return std::unexpected(error(error_code::conflict, "an attempt may admit at most one operation, so a second intent "
                                                          "under a different operation key cannot be admitted"));
     }
-    // ADR-0019: an admitted intent is the handler's permission to start its effect, so it records the
+    // An admitted intent is the handler's permission to start its effect, so it records the
     // dispatch in the same transaction. A worker leaves an attempt `not_dispatched` for a handler that
     // declares it starts nothing before this commit; any other attempt is already `dispatched`.
     statement dispatched;
@@ -3170,7 +3170,7 @@ WHERE activity_id = ?1 AND lease_generation = ?2 AND status = 'running'
     }
     sqlite3_reset(dispatch_query.get());
 
-    // ADR-0045: the durable effect record, not the dispatch enum, is what this host actually knows
+    // The durable effect record, not the dispatch enum, is what this host actually knows
     // about the outside world. Read the two facts recovery depends on for the expiring attempt.
     statement evidence_query;
     if (auto prepared = evidence_query.prepare(connection, R"sql(
@@ -3483,7 +3483,7 @@ WHERE id = ?3 AND status = 'reconciliation_required'
   // The reservation recovery retained as `uncertain` is now resolved by evidence. Settling it here,
   // in the same transaction as the acceptance, is what makes proven capacity charged exactly once.
   // Unlike a worker completion, a proven outcome is not bounded by its reservation: the effect already
-  // happened, so what it produced is charged in full and marked `overran` (ADR-0024).
+  // happened, so what it produced is charged in full and marked `overran`.
   statement settle_reservation;
   if (auto prepared = settle_reservation.prepare(connection, R"sql(
 UPDATE activity_attempt_resource_reservations

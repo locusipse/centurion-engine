@@ -36,7 +36,7 @@ export struct function_activity {
   std::string            name_{};                               ///< Name within the namespace.
   store::activity_effect effect_{store::activity_effect::pure}; ///< What a repeat would do.
   std::size_t            max_concurrent_attempts_{4};           ///< Live attempts of this contract at once.
-  bool                   intent_before_effect_{};               ///< `run_` publishes its intent before any effect (ADR-0019).
+  bool                   intent_before_effect_{};               ///< `run_` publishes its intent before any effect.
   std::function<activity::execution_result(activity::activity_context const&)> run_{}; ///< The work.
 };
 
@@ -73,7 +73,7 @@ export struct script_request {
   std::string                          principal_{"local"};                ///< Who starts and owns the run.
   std::chrono::milliseconds            timeout_{std::chrono::seconds{30}}; ///< The longest wait for it to settle.
   std::string                          engine_version_{"lua-5.5-v5"};      ///< The Lua surface it runs on.
-  std::vector<store::capability_grant> grants_{};                          ///< The capabilities the run may call (ADR-0030).
+  std::vector<store::capability_grant> grants_{};                          ///< The capabilities the run may call.
 };
 
 /// Starts @p request's script on its engine version, `lua-5.5-v5` unless it names another, and runs the engine
@@ -124,7 +124,7 @@ export auto crash_point(std::string_view point) -> void;
 export inline constexpr int crash_status = 75;
 
 /// A database connection of an activity's own, for publishing and reading effect evidence. The runtime's
-/// repositories belong to the scheduler's thread while it runs (ADR-0013); an activity runs on another
+/// repositories belong to the scheduler's thread while it runs; an activity runs on another
 /// thread, so it opens its own. Not movable: the repository refers to the connection.
 export class evidence_connection {
   store::database            _database;
