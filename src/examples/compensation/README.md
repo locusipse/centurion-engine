@@ -2,8 +2,7 @@
 
 Shape S8 (compensation) in [use cases](../../../docs/use-cases.md): a
 booking holds an item, takes payment, and gives the hold back when payment
-is declined. It's the shape of a media library's `GalleryIngestion`, which
-records a refresh failure before it rethrows.
+is declined. The same shape records a failure before it rethrows.
 
 ```sh
 build/debug/bin/compensation ok         # run: {"hold":"hold-room-12","status":"booked"}      holds left: hold-room-12

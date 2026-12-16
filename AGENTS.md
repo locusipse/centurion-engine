@@ -56,9 +56,8 @@ docs.
 ## Rules
 
 - **Engine boundary.** The engine never learns the words model, prompt,
-  token or tool. The test is an application with no AI in it, such as a
-  media library written in Swift: if an application like that could not use
-  a feature, the feature belongs in Centurion, not here.
+  token or tool. The test: if an application with no AI in it could not use
+  a feature, the feature belongs in Centurion, not in the engine.
 - Named modules and `import std;` for first-party code. Modules are
   `centurion.engine.<name>`, namespaces `centurion::engine::<name>`.
 - `snake_case` for types, functions and variables. Private and protected

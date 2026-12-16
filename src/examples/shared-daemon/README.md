@@ -5,8 +5,8 @@ processes start, inspect and cancel runs with the stock
 `centurion-workflow` binary, each as its own principal, and owners follow
 their runs over the daemon's socket
 ([protocol](../../../docs/protocol.md)). This is topology H3 in
-[docs/use-cases.md](../../../docs/use-cases.md), and the way a media library and
-Centurion would run one engine for several clients.
+[docs/use-cases.md](../../../docs/use-cases.md), and the way a program made
+of several processes runs one engine for all of them.
 
 ```sh
 make build

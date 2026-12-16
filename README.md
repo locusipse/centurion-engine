@@ -26,8 +26,6 @@ releases yet: a consumer builds it as a CMake subproject
   drives live chats with coding agents from Lua scenarios.
 - [Centurion](https://github.com/locusipse/centurion), from which the engine
   was extracted, is being rebuilt on it.
-- A Swift macOS media library with no AI in it is planned. It is the design
-  test for what belongs in the engine and what does not.
 
 ## Getting started
 

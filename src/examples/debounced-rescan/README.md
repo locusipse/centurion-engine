@@ -3,8 +3,7 @@
 Shape S12 (signals) in [use cases](../../../docs/use-cases.md), with
 `workflow.receive` on `lua-5.5-v9`: a long-lived run
 takes `photos.added` signals as they arrive, waits until they stop for a
-quiet window, then runs one scan over the whole burst, as a media library
-reruns its face scan once more when new photos land.
+quiet window, then runs one scan over the whole burst.
 
 ```sh
 build/debug/bin/debounced-rescan         # a 300 ms quiet window

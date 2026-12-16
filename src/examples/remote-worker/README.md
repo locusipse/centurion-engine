@@ -5,8 +5,9 @@ for. The daemon is the stock `centurion-workflow serve`, told which contracts
 remote workers may serve. The worker links only the engine's client
 (`centurion.engine.client`), never its runtime or its database
 ([protocol](../../../docs/protocol.md#remote-workers)). This is the shape of
-H5 in [docs/use-cases.md](../../../docs/use-cases.md): a media library's Swift
-activity worker would do what this C++ one does, over the same protocol.
+H5 in [docs/use-cases.md](../../../docs/use-cases.md): a worker in another
+language, such as [swift-caller](../swift-caller/README.md)'s, does what this
+C++ one does, over the same protocol.
 
 ```sh
 make build

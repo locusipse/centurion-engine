@@ -2,8 +2,7 @@
 
 Shape S7 (start and forget) in [use cases](../../../docs/use-cases.md): an
 `ingest` run starts a `warmup` run for the same gallery and completes
-without waiting for it, as a media library's `GalleryIngestion` enqueues a
-`ThumbnailWarmup`.
+without waiting for it.
 
 ```sh
 build/debug/bin/start-and-forget sf.db

@@ -6,7 +6,7 @@ worker** that serves a contract no engine binary has code for. Neither links
 the engine. Both speak the [protocol](../../../docs/protocol.md) over the
 daemon's socket.
 This is H5 in [docs/use-cases.md](../../../docs/use-cases.md), the way
-a media library would use the engine. Its Core ML and AVFoundation work would be
+a Swift application uses the engine: its work in Apple frameworks would be
 activities in a worker like this one.
 
 ```sh

@@ -1,8 +1,7 @@
 # capacity-lanes
 
 Many runs sharing activity types that may run only so many attempts at
-once, like a media library's lanes (gallery enumeration 2, thumbnails 2,
-analysis 1). This is shape S14 in
+once, such as lanes for enumeration (2), rendering (2) and analysis (1). This is shape S14 in
 [docs/use-cases.md](../../../docs/use-cases.md).
 
 ```sh

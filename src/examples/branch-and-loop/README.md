@@ -3,7 +3,7 @@
 Shapes S3 (branching) and S4 (bounded loop) in [use cases](../../../docs/use-cases.md):
 a draft-and-review loop that branches on each verdict and stops when the
 reviewer approves or a round cap is reached. It's the shape of Centurion's
-request-changes loop and of a media library's paged `HistoryRetention`.
+request-changes loop and of a retention job that deletes page after page.
 
 ```sh
 build/debug/bin/branch-and-loop        # approves at round 2, cap 3
