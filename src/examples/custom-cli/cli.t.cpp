@@ -57,12 +57,21 @@ TEST_CASE("custom-cli runs the families it composes and its own command", "[exam
   CHECK(installed.out_.starts_with("installed greet@1"));
 
   CHECK(invoke(space, {"tally"}).out_ == "0 run(s)\n");
+  auto const none = invoke(space, {"run", "latest"});
+  CHECK(none.code_ == 1);
+  CHECK(none.err_ == "error: the principal owns no run\n");
   auto ran = invoke(space, {"run", "start", "greet", "--input", R"({"name":"Ada"})", "--wait", "--timeout", "20"});
   INFO(ran.err_);
   REQUIRE(ran.code_ == 0);
   CHECK(ran.out_.find("completed") != std::string::npos);
 
   CHECK(invoke(space, {"tally"}).out_ == "1 run(s)\n");
+
+  // `run latest` is the binary's own command in the engine's `run` group, which still has its own commands.
+  auto latest = invoke(space, {"run", "latest"});
+  REQUIRE(latest.code_ == 0);
+  CHECK(latest.out_.size() > 1);
+  CHECK(invoke(space, {"run", "show", latest.out_.substr(0, latest.out_.size() - 1)}).code_ == 0);
   CHECK(invoke(space, {"--json", "tally", "--live"}).out_ == "{\"runs\":0}\n");
 }
 
@@ -73,6 +82,9 @@ TEST_CASE("custom-cli has only the families its tree declares", "[example][custo
   CHECK(help.out_.find("tally") != std::string::npos);
   CHECK(help.out_.find("bundle") != std::string::npos);
   CHECK(help.out_.find("script") == std::string::npos);
+  auto const run_help = invoke(space, {"run", "--help"});
+  CHECK(run_help.out_.find("latest") != std::string::npos);
+  CHECK(run_help.out_.find("replay") < run_help.out_.find("latest"));
   CHECK(help.out_.find("serve") == std::string::npos);
   auto const missing = invoke(space, {"script", "check", "x.lua"});
   CHECK(missing.code_ == 2);

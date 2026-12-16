@@ -29,7 +29,7 @@ that a reader needs is stated in the document it is cited from.
 | Third-party packages and how to add one | [docs/dependencies.md](docs/dependencies.md) + [vendor/README.md](vendor/README.md) |
 | Tables, relationships and state machines (with diagrams) | [docs/data-model.md](docs/data-model.md) |
 | The engine schema's migrations, and what consumers may do with it | [docs/schema.md](docs/schema.md), [shared SQL migration rules](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |
-| The `centurion-workflow` commands, exit codes, help and errors, handler layout, the Lua host surfaces, and building another binary (the commands are [etcli-cpp](https://github.com/locusipse/etcli-cpp) trees, ADR-0037) | [docs/cli.md](docs/cli.md), [src/examples/custom-cli/README.md](src/examples/custom-cli/README.md) |
+| The `centurion-workflow` commands, exit codes, help and errors, handler layout, the Lua host surfaces, and building another binary (the commands are [etcli-cpp](https://github.com/locusipse/etcli-cpp) trees, ADR-0037; a consumer adds commands to a family's group, ADR-0038) | [docs/cli.md](docs/cli.md), [src/examples/custom-cli/README.md](src/examples/custom-cli/README.md) |
 | The daemon protocol: frames, handshake, messages, errors, operations | [docs/protocol.md](docs/protocol.md) |
 | Embedding the engine in a program: a first look, building it as a CMake subproject | [docs/guides/embedding.md](docs/guides/embedding.md) |
 | Example consumers, and how to add one | [src/examples/README.md](src/examples/README.md) |

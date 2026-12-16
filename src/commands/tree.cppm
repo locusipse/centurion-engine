@@ -1,6 +1,6 @@
 /// @file
 /// @brief What a command family declares and binds with: the tree's capacity profile, the global options, and the
-/// handler shims that read an invocation's typed values (ADR-0037).
+/// handler shims that read an invocation's typed values (ADR-0037, ADR-0038).
 ///
 /// A family is a compile-time subtree built with `declare`, and a function that returns its handler entries bound to a
 /// `session`. A consumer composes subtrees under its own root with `declare::subcommands`, gives the root the global
