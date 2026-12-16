@@ -1,5 +1,5 @@
 /// @file
-/// @brief Implements durable timers from `workflow.sleep` (ADR-0021): recording one and firing what is due.
+/// @brief Implements durable timers from `workflow.sleep`: recording one and firing what is due.
 module;
 
 #include <sqlite3.h>
@@ -16,7 +16,7 @@ using namespace sqlite;
 
 namespace {
 
-// The `timer.scheduled` payload's kind and the name of its requested time (ADR-0021).
+// The `timer.scheduled` payload's kind and the name of its requested time.
 auto kind_name(timer_kind kind) -> std::string_view {
   return kind == timer_kind::sleep ? "sleep" : "until";
 }

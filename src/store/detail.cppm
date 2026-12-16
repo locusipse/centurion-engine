@@ -24,7 +24,7 @@ struct control_tree_entry {
   std::size_t  depth;
 };
 
-// The admission decision for one engine request (ADR-0002): a new running row,
+// The admission decision for one engine request: a new running row,
 // or a replay of a recorded outcome.
 struct engine_request_admission {
   std::optional<std::string> replay_ref;
@@ -33,7 +33,7 @@ struct engine_request_admission {
   std::int64_t               row_id{};
 };
 
-// One engine_requests row, as a replay reads it (ADR-0002).
+// One engine_requests row, as a replay reads it.
 struct recorded_request {
   std::int64_t               id;
   std::string                operation;
@@ -60,7 +60,7 @@ auto initial_run_projection(sqlite3* connection, std::string_view id) -> std::ex
 auto read_event_row(sqlite3_stmt* row) -> std::expected<workflow_event, error>;
 auto insert_event(sqlite3* connection, const workflow_event& event) -> std::expected<void, error>;
 // With telemetry installed, makes the run lifecycle's spans and metrics from @p event, just appended on @p
-// connection, and queues them to be emitted once its transaction commits (ADR-0104; telemetry.cpp).
+// connection, and queues them to be emitted once its transaction commits (telemetry.cpp).
 auto observe_event(sqlite3* connection, const workflow_event& event) -> void;
 auto effect_name(activity_effect effect) noexcept -> std::string_view;
 auto parse_effect(std::string_view value) -> std::expected<activity_effect, error>;
@@ -195,7 +195,7 @@ SELECT ?1, json_extract(?2, '$.fingerprint'), 0,
        json_extract(?3, '$.evidence_bytes'), json_extract(?3, '$.activity_concurrency'),
        json_extract(?3, '$.attempt_ceiling'),
        (SELECT created_at FROM workflow_runs WHERE id = ?1) + json_extract(?3, '$.run_deadline_ms'),
-       -- ADR-0015's default; a configurable ceiling follows the budget's provenance rules.
+       -- The default; a configurable ceiling follows the budget's provenance rules.
        64
 )sql");
       !prepared) {
@@ -330,7 +330,7 @@ auto transition_allowed(run_status from, run_status to) noexcept -> bool {
            to == run_status::waiting_children || to == run_status::waiting_timer || to == run_status::waiting_signal ||
            to == run_status::paused || to == run_status::suspended || is_terminal(to);
   case run_status::waiting_children:
-    // Its group resolved (runnable), or, closing, its last owned child ended (completed or failed) (ADR-0015).
+    // Its group resolved (runnable), or, closing, its last owned child ended (completed or failed).
     return to == run_status::runnable || to == run_status::paused || to == run_status::completed || to == run_status::failed ||
            to == run_status::cancelled;
   case run_status::waiting_activity:
@@ -415,7 +415,7 @@ auto read_definition_summary_row(sqlite3_stmt* row) -> std::expected<workflow_de
   };
 }
 
-// The index of a run's lease column in @p row, when the query selected it (ADR-0018).
+// The index of a run's lease column in @p row, when the query selected it.
 auto lease_column(sqlite3_stmt* row, std::string_view name) -> std::optional<int> {
   for (int column = 27; column < sqlite3_column_count(row); ++column) {
     if (auto const* found = sqlite3_column_name(row, column); found != nullptr && name == found) {
@@ -479,7 +479,7 @@ auto read_run_row(sqlite3_stmt* row) -> std::expected<workflow_run, error> {
       .completed_at_            = optional_timestamp(24),
       .created_at_              = from_milliseconds(sqlite3_column_int64(row, 25)),
       .updated_at_              = from_milliseconds(sqlite3_column_int64(row, 26)),
-      // ADR-0018. Looked up by name: some queries read a run without them, or put other columns after it.
+      // Evaluation lease columns, looked up by name: some queries read a run without them, or put other columns after it.
       .evaluation_owner_ =
           lease_column(row, "evaluation_owner") ? optional_text(row, *lease_column(row, "evaluation_owner")) : std::nullopt,
       .evaluation_lease_expires_at_ = lease_column(row, "evaluation_lease_expires_at")
@@ -1202,9 +1202,9 @@ auto validate_canonical_json_value(sqlite3* connection, std::string_view value, 
 }
 
 // Compares two definitions on everything frozen about them except their minted
-// identity: used by built-in reconciliation (ADR-0006) and bundle installation.
+// identity: used by built-in reconciliation and bundle installation.
 auto same_definition_content(const workflow_definition& left, const workflow_definition& right) -> bool {
-  // The module map is part of a definition's identity (ADR-0029): the same entry with a changed module is another
+  // The module map is part of a definition's identity: the same entry with a changed module is another
   // definition. Names and digests decide; a digest names exactly one stored source.
   const auto same_modules = std::ranges::equal(left.modules_, right.modules_, [](const auto& one, const auto& other) {
     return one.name_ == other.name_ && one.source_sha256_ == other.source_sha256_;
@@ -1216,7 +1216,7 @@ auto same_definition_content(const workflow_definition& left, const workflow_def
 }
 
 // ---------------------------------------------------------------------------
-// workflow_definition_modules and lua_module_sources (ADR-0029)
+// workflow_definition_modules and lua_module_sources
 
 auto insert_definition_modules(sqlite3* connection, const workflow_definition& definition) -> std::expected<void, error> {
   if (definition.modules_.empty()) {
@@ -1305,7 +1305,7 @@ ORDER BY m.name
 }
 
 // ---------------------------------------------------------------------------
-// engine_requests (ADR-0002)
+// engine_requests
 
 auto valid_request_identity(const request_identity& identity) -> bool {
   return !identity.scope_.empty() && identity.scope_.size() <= 512U && !identity.key_.empty() && identity.key_.size() <= 256U &&
@@ -1416,7 +1416,7 @@ constexpr std::string_view interaction_columns =
 
 // ---------------------------------------------------------------------------
 // Immutable host-installed workflow bundles and non-console run admission
-// (ADR-0047, migration 0026).
+// (migration 0026).
 // ---------------------------------------------------------------------------
 
 constexpr std::string_view bundle_columns =
@@ -2017,7 +2017,7 @@ auto read_principals(sqlite3* connection, std::string_view canonical) -> std::ex
 }
 
 // ---------------------------------------------------------------------------
-// run_capability_grants and workflow_bundle_grants (ADR-0030)
+// run_capability_grants and workflow_bundle_grants
 
 auto sorted_grants(std::vector<capability_grant> grants) -> std::expected<std::vector<capability_grant>, error> {
   std::ranges::sort(grants, {}, &capability_grant::capability_);
@@ -2314,7 +2314,7 @@ auto write_admission_state(sqlite3* connection, std::string_view id, bundle_admi
 }
 
 // ---------------------------------------------------------------------------
-// engine request admission (ADR-0002): the same decisions Centurion's request
+// engine request admission: the same decisions Centurion's request
 // ledger made, keyed by scope and key, with the operation named by the engine.
 
 auto admit_engine_request(sqlite3* connection, const request_identity& identity, std::string_view operation, timestamp created_at,
@@ -2451,9 +2451,9 @@ WHERE id = ?4 AND status = 'running'
 }
 
 // ---------------------------------------------------------------------------
-// run ownership (ADR-0003)
+// run ownership
 
-// One rule for both arms Centurion had (ADR-0057): a request that names a
+// One rule for both arms Centurion had: a request that names a
 // lineage_ref matches only owner rows with that ref; a request that names
 // none matches only rows without one. `IS` compares NULL to NULL, so a
 // single predicate expresses both, and neither arm can fall back to the other.

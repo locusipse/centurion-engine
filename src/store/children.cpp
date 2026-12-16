@@ -1,5 +1,5 @@
 /// @file
-/// @brief Implements owned child workflow groups in the workflow repository (ADR-0015).
+/// @brief Implements owned child workflow groups in the workflow repository.
 module;
 
 #include <sqlite3.h>
@@ -205,7 +205,7 @@ auto refusal(std::string_view code, std::string_view message) -> std::string {
   return std::format(R"json({{"code":{},"message":{},"schema_version":1}})json", json_string(code), json_string(message));
 }
 
-// ADR-0030 §2: the parent's grants of the named capabilities, with the parent's limits; or the first name the parent
+// The parent's grants of the named capabilities, with the parent's limits; or the first name the parent
 // doesn't hold.
 auto narrow_grants(std::vector<capability_grant> held, std::span<const std::string> names)
     -> std::expected<std::vector<capability_grant>, std::string> {
@@ -254,7 +254,7 @@ auto child_group_digest(std::span<const child_item_request> items) -> std::strin
     material += '\n';
     material += crypto::sha256_hex(item.input_json_);
     material += '\n';
-    // ADR-0030 §2: named grants join the digest only when present, so a group without them keeps its digest.
+    // Named grants join the digest only when present, so a group without them keeps its digest.
     if (item.grant_names_) {
       auto names = *item.grant_names_;
       std::ranges::sort(names);
@@ -509,7 +509,7 @@ SELECT max(depth) FROM up
   if (static_cast<std::size_t>(sqlite3_column_int64(depth.get(), 0)) + 1U > maximum_depth)
     return settle_refused("depth_exceeded", "a child may sit at most 8 levels below its root");
 
-  // The root's child ceiling counts every owned child started over the tree's life (ADR-0015).
+  // The root's child ceiling counts every owned child started over the tree's life.
   statement budget;
   if (auto prepared = budget.prepare(connection, R"sql(
 SELECT child_ceiling, children_started FROM run_resource_budgets WHERE run_id = ?1 AND legacy_unbounded = 0
@@ -526,7 +526,7 @@ SELECT child_ceiling, children_started FROM run_resource_budgets WHERE run_id = 
     return std::unexpected(sqlite_error(connection, "read child budget"));
   sqlite3_reset(budget.get());
 
-  // ADR-0030 §2: an item that names its grants holds only the parent's grants of those capabilities.
+  // An item that names its grants holds only the parent's grants of those capabilities.
   std::optional<std::vector<capability_grant>> child_grants;
   statement                                    named;
   if (auto prepared = named.prepare(connection, R"sql(
@@ -842,7 +842,7 @@ ORDER BY i.ordinal
 }
 
 auto workflow_repository::start_detached(const start_detached_request& original) -> std::expected<workflow_run, error> {
-  // A copy, so a start whose named grants the parent doesn't hold can be recorded as refused (ADR-0030 §2).
+  // A copy, so a start whose named grants the parent doesn't hold can be recorded as refused.
   auto request = original;
   if (!_database->is_open())
     return std::unexpected(error(error_code::closed, "cannot start a detached run in a closed database"));
@@ -864,7 +864,7 @@ auto workflow_repository::start_detached(const start_detached_request& original)
       (**parent).control_intent_)
     return std::unexpected(error(error_code::conflict, "workflow run changed before its detached start was recorded"));
 
-  // ADR-0030: a detached run is a new root, and holds what the run that started it holds, or the part it names. A
+  // A detached run is a new root, and holds what the run that started it holds, or the part it names. A
   // name the parent doesn't hold refuses the start.
   std::vector<capability_grant> held;
   if (request.definition_id_) {

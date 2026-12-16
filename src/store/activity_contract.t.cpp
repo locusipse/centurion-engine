@@ -168,7 +168,7 @@ auto schedule_pinned(centurion::engine::store::activity_repository& activities, 
 
 } // namespace
 
-TEST_CASE("recording a contract is idempotent on its whole frozen tuple", "[store][contract][SCN-2656]") {
+TEST_CASE("recording a contract is idempotent on its whole frozen tuple", "[store][contract]") {
   centurion::engine::store::testing::memory_database workspace("record");
   auto                                               connection = open_database(workspace.database_path());
   auto                                               migrations = load_migrations();
@@ -201,7 +201,7 @@ TEST_CASE("recording a contract is idempotent on its whole frozen tuple", "[stor
   CHECK(scalar(workspace.database_path(), "select count(*) from activity_contracts") == 2);
 }
 
-TEST_CASE("a recorded contract cannot be rewritten in place", "[store][contract][SCN-2656]") {
+TEST_CASE("a recorded contract cannot be rewritten in place", "[store][contract]") {
   centurion::engine::store::testing::memory_database workspace("immutable");
   auto                                               connection = open_database(workspace.database_path());
   auto                                               migrations = load_migrations();
@@ -224,7 +224,7 @@ TEST_CASE("a recorded contract cannot be rewritten in place", "[store][contract]
   CHECK(reported == "activity contracts are immutable");
 }
 
-TEST_CASE("a pinned activity must agree with its recorded contract's type and effect", "[store][contract][SCN-2657]") {
+TEST_CASE("a pinned activity must agree with its recorded contract's type and effect", "[store][contract]") {
   centurion::engine::store::testing::memory_database workspace("consistency");
   auto                                               connection = open_database(workspace.database_path());
   auto                                               migrations = load_migrations();
@@ -249,7 +249,7 @@ TEST_CASE("a pinned activity must agree with its recorded contract's type and ef
   CHECK(agreed->contract_id_ == recorded->id_);
 }
 
-TEST_CASE("claim admission filters pinned contracts without touching them", "[store][contract][SCN-2657]") {
+TEST_CASE("claim admission filters pinned contracts without touching them", "[store][contract]") {
   centurion::engine::store::testing::memory_database workspace("claim-filter");
   auto                                               connection = open_database(workspace.database_path());
   auto                                               migrations = load_migrations();

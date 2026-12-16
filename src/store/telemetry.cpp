@@ -1,5 +1,5 @@
 /// @file
-/// @brief The run lifecycle's spans and metrics (ADR-0104): made from each workflow event as `insert_event` appends it,
+/// @brief The run lifecycle's spans and metrics: made from each workflow event as `insert_event` appends it,
 /// and emitted only after the transaction that holds it commits.
 ///
 /// This is the one commit point for every step of a run: every workflow event goes through `insert_event`, and
@@ -201,7 +201,7 @@ auto run_span(sqlite3* connection, workflow_event const& event, run_facts const&
                           integer("events", static_cast<std::int64_t>(event.sequence_))},
       .links_          = {},
   };
-  // A child run's span is a child of its parent's (ADR-0015), in the root run's trace.
+  // A child run's span is a child of its parent's, in the root run's trace.
   if (run.parent_run_id_) {
     item.parent_span_id_ = telemetry::span_id_of(*run.parent_run_id_, 0);
     item.attributes_.push_back(text("parent_run_id", *run.parent_run_id_));
