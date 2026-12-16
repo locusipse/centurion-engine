@@ -1,4 +1,4 @@
-// Verifies signals end to end (ADR-0022): a `lua-5.5-v9` run waits in `waiting_signal` with no worker, takes a signal
+// Verifies signals end to end: a `lua-5.5-v9` run waits in `waiting_signal` with no worker, takes a signal
 // sent through `runtime::signal`, times out a receive, and replays to the same result.
 #include <catch2/catch_test_macros.hpp>
 
@@ -48,7 +48,7 @@ auto send(rt::runtime& host, std::string run_id, std::string name, std::string p
 
 } // namespace
 
-TEST_CASE("a run waits for a signal, takes what was sent in order, and replays the same (ADR-0022)", "[runtime][signal]") {
+TEST_CASE("a run waits for a signal, takes what was sent in order, and replays the same", "[runtime][signal]") {
   auto       host   = open();
   auto const run_id = start(host, R"lua(
 local first = json.decode(workflow.receive("first", "photos.added"))
@@ -92,7 +92,7 @@ workflow.complete("{}")
   CHECK(changed->verdict_ == wf::replay_verdict::diverged);
 }
 
-TEST_CASE("a receive times out, a poll returns nil at once, and an ended run takes no signals (ADR-0022)", "[runtime][signal]") {
+TEST_CASE("a receive times out, a poll returns nil at once, and an ended run takes no signals", "[runtime][signal]") {
   auto       host    = open();
   auto const run_id  = start(host, R"lua(
 local polled = workflow.receive("poll", "nudge", { timeout_ms = 0 })

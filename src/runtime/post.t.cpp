@@ -1,4 +1,4 @@
-// Verifies `runtime::post` (ADR-0014, "Threads"): posted work runs on the scheduler's thread between passes while it
+// Verifies `runtime::post`: posted work runs on the scheduler's thread between passes while it
 // runs, in order and exactly once, and on the caller's thread otherwise.
 #include <catch2/catch_test_macros.hpp>
 

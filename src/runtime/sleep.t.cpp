@@ -1,4 +1,4 @@
-// Verifies durable timers end to end (ADR-0021): a `lua-5.5-v8` run sleeps with no worker, wakes when a scheduler
+// Verifies durable timers end to end: a `lua-5.5-v8` run sleeps with no worker, wakes when a scheduler
 // pass fires its timer, gets the recorded fire time back, and replays to the same result.
 #include <catch2/catch_test_macros.hpp>
 
@@ -41,7 +41,7 @@ auto event_count(rt::runtime& host, std::string_view run_id, std::string_view ty
 
 } // namespace
 
-TEST_CASE("a run sleeps, wakes with the fire time, and sleeps until a time already past (ADR-0021)", "[runtime][timer]") {
+TEST_CASE("a run sleeps, wakes with the fire time, and sleeps until a time already past", "[runtime][timer]") {
   auto result = run(R"lua(
 local first = workflow.sleep("settle", 50)
 local second = workflow.sleep_until("again", first)
@@ -68,8 +68,7 @@ workflow.complete(json.encode({ ordered = second >= first, positive = first > 0 
   CHECK(replayed->verdict_ == wf::replay_verdict::consistent);
 }
 
-TEST_CASE("a sleep outside its bounds fails the run with invalid_argument, which pcall cannot catch (ADR-0021)",
-          "[runtime][timer]") {
+TEST_CASE("a sleep outside its bounds fails the run with invalid_argument, which pcall cannot catch", "[runtime][timer]") {
   auto result = run(R"lua(
 local ok = pcall(workflow.sleep, "too-long", 2592000001)
 workflow.complete(json.encode({ caught = not ok }))
@@ -78,7 +77,7 @@ workflow.complete(json.encode({ caught = not ok }))
   CHECK(result.run_.error_json_.value_or("").contains(R"("code":"invalid_argument")"));
 }
 
-TEST_CASE("a source that sleeps for a different time than it recorded diverges on replay (ADR-0021)", "[runtime][timer]") {
+TEST_CASE("a source that sleeps for a different time than it recorded diverges on replay", "[runtime][timer]") {
   auto result = run(R"lua(
 workflow.sleep("settle", 10)
 workflow.complete("{}")
@@ -101,8 +100,7 @@ workflow.complete("{}")
   CHECK(until->verdict_ == wf::replay_verdict::diverged);
 }
 
-TEST_CASE("a runtime is idle only when a pass finds nothing to do, and an armed timer keeps it busy (ADR-0026)",
-          "[runtime][timer][idle]") {
+TEST_CASE("a runtime is idle only when a pass finds nothing to do, and an armed timer keeps it busy", "[runtime][timer][idle]") {
   auto host = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = ":memory:"}});
   REQUIRE(host.has_value());
   CHECK(host->idle().reason_ == rt::busy_reason::active_work); // no scheduler, no pass

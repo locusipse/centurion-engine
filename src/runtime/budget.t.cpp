@@ -1,4 +1,4 @@
-// Verifies run resource budgets end to end (ADR-0012): an exhausted budget fails the run with a classified error
+// Verifies run resource budgets end to end: an exhausted budget fails the run with a classified error
 // instead of stalling it, and a consumer can give runs a budget, as a runtime profile or per start.
 #include <catch2/catch_test_macros.hpp>
 
@@ -134,7 +134,7 @@ TEST_CASE("a run's budget comes from its start, else the runtime's profile, else
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().code() == rt::error_code::invalid);
   }
-  // ADR-0015: a run tree's attempts count every child's, so the ceiling reaches 2^20 (it was 65,536).
+  // A run tree's attempts count every child's, so the ceiling reaches 2^20 (it was 65,536).
   auto const tree_wide = rt::resolve_budget({}, rt::run_budget{.attempt_ceiling_ = 1U << 20U});
   REQUIRE(tree_wide.has_value());
   CHECK(tree_wide->attempt_ceiling_.amount_ == 1U << 20U);

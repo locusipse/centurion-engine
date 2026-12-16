@@ -1,5 +1,5 @@
 /// @file
-/// @brief Implements bundle loading (moved from Centurion's daemon, ADR-0055) and starting bundle and script runs.
+/// @brief Implements bundle loading (moved from Centurion's daemon) and starting bundle and script runs.
 module centurion.engine.runtime;
 
 import std;
@@ -194,7 +194,7 @@ auto started_payload(store::workflow_definition const& definition, std::string_v
 auto resolve_budget(run_budget const& profile, run_budget const& invocation) -> std::expected<store::admission_budget, error> {
   constexpr auto gib    = std::uint64_t{1} << 30U;
   constexpr auto counts = std::uint64_t{65536};
-  // ADR-0015: a run tree's attempts count every child's, so the attempt ceiling may reach 2^20.
+  // A run tree's attempts count every child's, so the attempt ceiling may reach 2^20.
   constexpr auto attempts = std::uint64_t{1} << 20U;
   constexpr auto one_day  = std::uint64_t{24} * 60 * 60 * 1000;
   auto           resolved = store::admission_budget{};
@@ -238,7 +238,7 @@ auto resolve_budget(run_budget const& profile, run_budget const& invocation) -> 
 // manifests and installation
 
 // ---------------------------------------------------------------------------
-// grants (ADR-0030)
+// grants
 
 namespace {
 
@@ -586,7 +586,7 @@ auto parse_bundle_manifest(std::string_view text) -> std::expected<bundle_manife
 }
 
 // ---------------------------------------------------------------------------
-// Lua modules (ADR-0029)
+// Lua modules
 
 auto loads_modules(std::string_view engine_version) -> bool {
   constexpr auto prefix = std::string_view{"lua-5.5-v"};
@@ -700,7 +700,7 @@ auto read_bundle(std::filesystem::path const& directory) -> std::expected<bundle
   manifest->source_                = std::move(*source);
   manifest->source_sha256_         = crypto::sha256_hex(manifest->source_);
   manifest->input_contract_sha256_ = crypto::sha256_hex(manifest->input_contract_json_);
-  // ADR-0029: on `lua-5.5-v10` and later, every other `.lua` file is a module. Older bundles are read as before, so a
+  // On `lua-5.5-v10` and later, every other `.lua` file is a module. Older bundles are read as before, so a
   // bundle that already carries other Lua files keeps meaning what it meant.
   if (loads_modules(manifest->engine_version_)) {
     auto modules = read_lua_modules(directory, entry);
@@ -925,7 +925,7 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
     return refuse("resource_exhausted", "input exceeds the admitted input byte ceiling");
   }
 
-  // ADR-0030: a start through the bundle requests exactly the bundle's grants, subject to the host's policy.
+  // A start through the bundle requests exactly the bundle's grants, subject to the host's policy.
   if (auto admitted_grants = host.admit_grants(request.principal_, bundle.identity_.grants_); !admitted_grants) {
     return std::unexpected(std::move(admitted_grants.error()));
   }
@@ -987,7 +987,7 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
   }
   auto const grants_line = grants_digest_line(*grants);
 
-  // ADR-0029: modules load from `lua-5.5-v10`, with the host's added to the script's own.
+  // Modules load from `lua-5.5-v10`, with the host's added to the script's own.
   auto modules = std::vector<store::definition_module>{};
   if (loads_modules(engine_version)) {
     auto merged = with_host_modules(request.modules_, host.lua_modules());
@@ -1021,7 +1021,7 @@ auto start_script_run(runtime& host, script_start const& request) -> std::expect
   auto const [policy, budget] = store::admission_snapshots(*admitted);
 
   // Finding or adding the definition, the run and its owner commit together: every operation joins this
-  // transaction (ADR-0004). Taking the write lock before the lookup serializes concurrent starts of one script,
+  // transaction. Taking the write lock before the lookup serializes concurrent starts of one script,
   // from this connection or another process, so the second finds the definition the first added.
   store::sqlite::writer_transaction transaction(host.database().native_handle());
   if (auto begun = transaction.begin("begin script run"); !begun) {

@@ -3,7 +3,7 @@
 ///
 /// Opens and migrates the store, builds the repositories, registers the Lua evaluators (and a consumer's
 /// extensions, when it supplies them), recovers interrupted work, and runs the scheduler's loop
-/// (ADR-0009) until stopped. There is no daemon, transport or console: a consumer or the
+/// until stopped. There is no daemon, transport or console: a consumer or the
 /// `centurion-workflow` CLI drives it in-process (extraction plan, section 3.4). Also here: installing
 /// bundles from a directory, and starting bundle and script runs, which are the host-side steps a CLI
 /// needs.
@@ -70,7 +70,7 @@ export auto recover_workflows(store::workflow_repository& workflows, const std::
                               const std::function<store::timestamp()>& now) -> std::expected<recovery_summary, store::error>;
 
 // ---------------------------------------------------------------------------
-// run budgets (ADR-0012)
+// run budgets
 
 /// A root run's resource budget. Each value left unset keeps the engine's compiled default (16 attempts, 4 live,
 /// 1 MiB of each byte class, 30 minutes). Bounds: bytes 1 to 1 GiB, counts 1 to 65,536, deadline 1 ms to 24 h.
@@ -81,13 +81,13 @@ export struct run_budget {
   std::optional<std::uint64_t>             activity_concurrency_{}; ///< Live activity attempts.
   std::optional<std::uint64_t>             attempt_ceiling_{};      ///< Activity attempts admitted over the run's life.
   std::optional<std::chrono::milliseconds> run_deadline_{};         ///< How long after creation attempts are admitted.
-  /// Payload bytes the run's effect log may record (ADR-0032 §5); empty for `store::default_effect_log_bytes`. A call
+  /// Payload bytes the run's effect log may record; empty for `store::default_effect_log_bytes`. A call
   /// whose payloads would pass it is recorded without them.
   std::optional<std::uint64_t> effect_log_bytes_{};
 };
 
-/// What a run records of its capability calls, and how long (ADR-0032 §3–4), and what its unclear once calls do
-/// (ADR-0031 §3). Each value left empty takes the default: capture `full`, keep forever, park with no timeout.
+/// What a run records of its capability calls, and how long, and what its unclear once calls do.
+/// Each value left empty takes the default: capture `full`, keep forever, park with no timeout.
 export struct run_effects {
   std::optional<store::effect_capture>     capture_{};      ///< `full` or `metadata`.
   std::optional<std::chrono::milliseconds> retention_{};    ///< When payloads may be pruned; empty keeps them.
@@ -127,30 +127,30 @@ export auto resolve_budget(run_budget const& profile, run_budget const& invocati
 // ---------------------------------------------------------------------------
 // the runtime
 
-/// A Lua module a host ships to its workflows (ADR-0029).
+/// A Lua module a host ships to its workflows.
 export struct lua_module {
   std::string name_;   ///< Dotted name: `a-z`, `0-9`, `_` and `.`, 1 to 128 characters.
   std::string source_; ///< The module's Lua source.
 };
 
-/// A host's ceiling on what a run may be granted (ADR-0030 §2): it sees who starts a root run and the grants requested,
+/// A host's ceiling on what a run may be granted: it sees who starts a root run and the grants requested,
 /// and may refuse with a reason. The engine has no grant policy of its own.
 export using grant_policy =
     std::function<std::expected<void, std::string>(std::string_view principal, std::span<const store::capability_grant> grants)>;
 
 /// How a runtime is composed.
 export struct runtime_options {
-  store::options                       database_{};                        ///< The database to own.
-  std::shared_ptr<extension::registry> extensions_{};                      ///< Consumer activities, or none.
-  scheduler::daemon_policy             scheduling_{};                      ///< Limits and the fallback interval.
-  std::string                          worker_id_{"centurion-workflow"};   ///< Lease owner name.
-  std::chrono::milliseconds evaluation_lease_{std::chrono::seconds{30}};   ///< How long a run evaluated here is held (ADR-0018).
-  std::chrono::milliseconds lease_duration_{std::chrono::seconds{30}};     ///< Activity lease length.
-  std::chrono::milliseconds heartbeat_interval_{std::chrono::seconds{10}}; ///< Lease renewal delay.
-  run_budget                budget_{}; ///< The budget of the root runs it starts, where a start sets none.
-  /// Host modules, frozen into every `lua-5.5-v10` or later definition installed through this runtime (ADR-0029).
+  store::options                       database_{};                                   ///< The database to own.
+  std::shared_ptr<extension::registry> extensions_{};                                 ///< Consumer activities, or none.
+  scheduler::daemon_policy             scheduling_{};                                 ///< Limits and the fallback interval.
+  std::string                          worker_id_{"centurion-workflow"};              ///< Lease owner name.
+  std::chrono::milliseconds            evaluation_lease_{std::chrono::seconds{30}};   ///< How long a run evaluated here is held.
+  std::chrono::milliseconds            lease_duration_{std::chrono::seconds{30}};     ///< Activity lease length.
+  std::chrono::milliseconds            heartbeat_interval_{std::chrono::seconds{10}}; ///< Lease renewal delay.
+  run_budget                           budget_{}; ///< The budget of the root runs it starts, where a start sets none.
+  /// Host modules, frozen into every `lua-5.5-v10` or later definition installed through this runtime.
   std::vector<lua_module> lua_modules_{};
-  /// The capabilities this runtime serves (ADR-0030); a substitute registers under the name it stands in for.
+  /// The capabilities this runtime serves; a substitute registers under the name it stands in for.
   std::vector<std::shared_ptr<capability::capability>> capabilities_{};
   /// Refuses grants a root run's start requests, or allows them; none allows every grant.
   grant_policy grant_policy_{};
@@ -166,26 +166,26 @@ export [[nodiscard]] auto settled(store::run_status status) noexcept -> bool;
 struct internals; // The implementation unit's helpers over `runtime::state`.
 /// @endcond
 
-/// A signal to send to a run's inbox (ADR-0022).
+/// A signal to send to a run's inbox.
 export struct signal_send {
   std::string                run_id_;             ///< The run.
   std::string                name_;               ///< 1 to 128 bytes of letters, digits, `.`, `:`, `_` and `-`.
   std::string                payload_json_{"{}"}; ///< Valid JSON, at most 64 KiB.
   std::string                principal_;          ///< Who sends it; must own the run.
-  std::optional<std::string> lineage_ref_{};      ///< The lineage the principal acts through, or none (ADR-0003).
+  std::optional<std::string> lineage_ref_{};      ///< The lineage the principal acts through, or none.
   std::string                request_key_{};      ///< Idempotency key, or empty for a new one.
-  /// Send only if the run's last event sequence is still this (ADR-0097); a run that moved is `conflict`. The fence
+  /// Send only if the run's last event sequence is still this; a run that moved is `conflict`. The fence
   /// is not part of the request's digest, as for an interaction answer.
   std::optional<std::uint64_t> expected_sequence_{};
 };
 
-/// What a runtime's workers serve, as `pending_activities` and claims see it (ADR-0010).
+/// What a runtime's workers serve, as `pending_activities` and claims see it.
 export struct served_activities {
   std::vector<store::served_activity> activities_; ///< Each registered type and effect class.
   std::vector<std::string>            contracts_;  ///< The contract rows it resolves.
 };
 
-/// Why a runtime is not idle, as its scheduler's thread last found it between passes (ADR-0026).
+/// Why a runtime is not idle, as its scheduler's thread last found it between passes.
 export enum class busy_reason {
   none,        ///< Idle: nothing runnable, claimed or running, no armed timer and no posted work.
   active_work, ///< Work it serves is runnable, claimed or running, a pass just moved a run, work was posted, or no pass
@@ -193,7 +193,7 @@ export enum class busy_reason {
   armed_timer, ///< A durable timer is armed (`workflow.sleep`, a retry backoff), however far off it is due.
 };
 
-/// A runtime's idleness (ADR-0026): the scheduler's side of a daemon's idle check.
+/// A runtime's idleness: the scheduler's side of a daemon's idle check.
 export struct idle_state {
   busy_reason reason_{busy_reason::active_work}; ///< Why it is not idle, or `none`.
   /// While idle, when it last became idle; idle passes since then keep it.
@@ -242,7 +242,7 @@ public:
   /// @return Success, or a `shutdown` error naming the scheduler's failure.
   auto stop() -> std::expected<void, error>;
 
-  /// Runs @p job where it may use the runtime's connection (ADR-0014, "Threads"). While the scheduler runs, the job is
+  /// Runs @p job where it may use the runtime's connection. While the scheduler runs, the job is
   /// queued and runs on the scheduler's thread between passes, in the order jobs were posted, and a pass follows at
   /// once. Otherwise it runs now, on the calling thread. Every job runs exactly once: one posted as the scheduler
   /// stops runs after its last pass.
@@ -252,7 +252,7 @@ public:
   /// @param job The work, such as starting a run or applying a control.
   auto post(std::function<void()> job) -> void;
 
-  /// Returns whether this runtime is idle (ADR-0026), as its scheduler's thread found it after the last pass: the pass
+  /// Returns whether this runtime is idle, as its scheduler's thread found it after the last pass: the pass
   /// started and ran nothing, moved no run, and left no armed durable timer, and no work was posted since. Runs that
   /// wait on outside input (an interaction, a signal, a resume, a reconciliation for their owner) don't keep it busy,
   /// nor do activities no handler here serves. Safe from any thread.
@@ -263,13 +263,13 @@ public:
   /// @return Whether started and not stopped.
   [[nodiscard]] auto running() const noexcept -> bool;
 
-  /// The `command` policy (ADR-0009): runs the scheduler until @p run_id settles, then stops it if
+  /// The `command` policy: runs the scheduler until @p run_id settles, then stops it if
   /// this call started it. Returns early, as `blocked`, once a pass finds this process idle with the
   /// run unsettled and no deadline inside the wait: nothing here can move it, such as an activity no
   /// handler in this process serves, or a run waiting for a resume.
   ///
   /// While the scheduler's thread runs, the wait reads nothing itself: the scheduler's thread reads the
-  /// run after each pass and the wait decides from that (ADR-0013). Only when it starts the scheduler
+  /// run after each pass and the wait decides from that. Only when it starts the scheduler
   /// does it read the run once first, before the thread exists.
   /// @param run_id The run.
   /// @param timeout The longest wait.
@@ -279,7 +279,7 @@ public:
   auto run_until_settled(std::string_view run_id, std::chrono::milliseconds timeout)
       -> std::expected<scheduler::wait_report, error>;
 
-  /// The `immediate` policy (ADR-0009): runs passes on the calling thread until nothing more can
+  /// The `immediate` policy: runs passes on the calling thread until nothing more can
   /// happen now, with no thread and no sleeping. Evaluations and activities run on a manual executor
   /// the runtime keeps between calls, so work still in flight (an activity waiting on another thread)
   /// carries over to the next `drain`.
@@ -299,7 +299,7 @@ public:
   auto replay(std::string_view run_id, std::optional<std::string> source = std::nullopt)
       -> std::expected<workflow::replay_report, error>;
 
-  /// Sends a signal to a run's inbox (ADR-0022): queued, or delivered at once to a run waiting on its name.
+  /// Sends a signal to a run's inbox: queued, or delivered at once to a run waiting on its name.
   /// @param request The signal and who sends it.
   /// @return What the send did; `not_found` for a run the principal doesn't own, `invalid` for a bad name or
   ///         payload, `refused` for an ended run or a full inbox, `conflict` for a key reused for another signal or a
@@ -324,7 +324,7 @@ public:
   /// Returns the bundle repository.
   /// @return The repository.
   [[nodiscard]] auto bundles() noexcept -> store::bundle_repository&;
-  /// Groups pending and retry-waiting activities, marking which this process serves (ADR-0010): a
+  /// Groups pending and retry-waiting activities, marking which this process serves: a
   /// registration for the type and effect class, and, when pinned, a contract it resolves.
   /// @param run_id Only this run's activities, or empty for every run.
   /// @return The groups, unserved first, or a `store` error.
@@ -339,12 +339,12 @@ public:
 
   /// Returns the activity contracts this runtime serves from its extensions (`runtime_options::extensions_`), in process
   /// or through a remote worker's proxy: each authorized contract's qualified name, `namespace.name@version`. It is
-  /// fixed once the runtime is open. A daemon digests it for `welcome` (ADR-0026).
+  /// fixed once the runtime is open. A daemon digests it for `welcome`.
   /// @return The names, sorted; empty without extensions.
   [[nodiscard]] auto contract_names() const -> std::span<std::string const>;
 
   /// Returns the run notifier. Every history event this runtime commits is published on it as `(run_id, sequence)`,
-  /// on the committing thread, which is the scheduler's while it runs. Subscribers must not block (ADR-0014: the
+  /// on the committing thread, which is the scheduler's while it runs. Subscribers must not block (the
   /// transport wakes its followers from it).
   /// @return The notifier; it lives as long as the runtime.
   [[nodiscard]] auto notifier() noexcept -> notify::run_notifier&;
@@ -367,7 +367,7 @@ public:
   /// Returns the capabilities this runtime serves (`runtime_options::capabilities_`).
   /// @return The registry.
   [[nodiscard]] auto capabilities() const noexcept -> capability::registry const&;
-  /// Returns the effect log (ADR-0032).
+  /// Returns the effect log.
   /// @return The repository; valid for the runtime's lifetime.
   [[nodiscard]] auto effects() noexcept -> store::effect_repository&;
   /// Returns the executor the store is used from now: the scheduler's thread while it runs, else the executor
@@ -376,7 +376,7 @@ public:
   /// @return The executor, or null.
   [[nodiscard]] auto store_executor() noexcept -> async::executor*;
   /// Prepares a claimed attempt's capability calls, each recorded in the effect log: what a native handler uses to
-  /// call capabilities (ADR-0030, ADR-0032).
+  /// call capabilities.
   /// @param claim The attempt, as the handler received it.
   /// @param cancellation The attempt's stop token.
   /// @return The calls, holding the run's grants, or a `store` error when the grants can't be read.
@@ -391,7 +391,7 @@ public:
 };
 
 // ---------------------------------------------------------------------------
-// bundles (moved from Centurion's daemon, ADR-0055)
+// bundles (moved from Centurion's daemon)
 
 /// A validated `bundle.json`, with the digests the host computes.
 export struct bundle_manifest {
@@ -405,12 +405,12 @@ export struct bundle_manifest {
   std::string                           input_contract_json_;   ///< Canonical input contract.
   std::string                           input_contract_sha256_; ///< Digest of the contract.
   std::vector<std::string>              authorized_principals_; ///< Who may start it; empty is inert.
-  std::vector<store::definition_module> modules_{};             ///< Its other `.lua` files, on `lua-5.5-v10` or later (ADR-0029).
-  std::vector<store::capability_grant>  grants_{};              ///< The grants every run started through it requests (ADR-0030).
+  std::vector<store::definition_module> modules_{};             ///< Its other `.lua` files, on `lua-5.5-v10` or later.
+  std::vector<store::capability_grant>  grants_{};              ///< The grants every run started through it requests.
 };
 
 // ---------------------------------------------------------------------------
-// Lua modules (ADR-0029)
+// Lua modules
 
 /// Whether an engine version loads Lua modules: `lua-5.5-v10` and later.
 /// @param engine_version A host surface, such as `lua-5.5-v9`.
@@ -438,7 +438,7 @@ export [[nodiscard]] auto with_host_modules(std::vector<store::definition_module
     -> std::expected<std::vector<store::definition_module>, error>;
 
 /// Parses a list of grants: a JSON array of `{"capability": NAME, "limits": {…}}`, where `limits` is optional and
-/// defaults to `{}` (ADR-0030 §2). The same shape as a manifest's `grants` and the protocol's.
+/// defaults to `{}`. The same shape as a manifest's `grants` and the protocol's.
 /// @param text The JSON array.
 /// @return The grants, sorted by capability with canonical limits, or an `invalid` error: a bad name, limits that
 /// aren't an object, an unknown key, or a capability named twice.
@@ -471,7 +471,7 @@ export struct installed_bundle_report {
 /// @param identifiers Identifier source.
 /// @param installed_at Installation time.
 /// @return One report per bundle in name order, or the first failure, naming its bundle.
-/// @param host_modules Host modules (ADR-0029), added to a `lua-5.5-v10` or later bundle's own.
+/// @param host_modules Host modules, added to a `lua-5.5-v10` or later bundle's own.
 export auto install_bundles(store::bundle_repository& bundles, std::filesystem::path const& directory,
                             const std::function<std::string()>& identifiers, store::timestamp installed_at,
                             std::span<const lua_module> host_modules = {})
@@ -486,7 +486,7 @@ export struct bundle_start {
   std::string                  request_key_{};     ///< Idempotency key within the principal.
   bool                         auto_resume_{true}; ///< Resume automatically after a restart.
   run_budget                   budget_{};          ///< This run's budget, over the runtime's.
-  run_effects                  effects_{};         ///< What the run records of its capability calls (ADR-0032).
+  run_effects                  effects_{};         ///< What the run records of its capability calls.
 };
 
 /// Starts a bundle run with Centurion's admission rules on engine types: an unknown, unauthorized or
@@ -498,7 +498,7 @@ export struct bundle_start {
 /// @return The created (or replayed) run, a `refused` error, or another error.
 export auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expected<store::workflow_run, error>;
 
-/// Resolves child workflow references against the installed bundles, for the runtime's own worker (ADR-0015). `name`
+/// Resolves child workflow references against the installed bundles, for the runtime's own worker. `name`
 /// is the published version and `name@N` one version; one of the parent's root owners must be authorized for it, it
 /// must not be retired, and the input must meet its contract. Anything else is a refusal, never an error.
 /// @param bundles The installed bundles; must outlive the resolver.
@@ -515,10 +515,10 @@ export struct script_start {
   std::string                           principal_{};       ///< Owner of the run, so it can be controlled.
   bool                                  auto_resume_{true}; ///< Resume automatically after a restart.
   run_budget                            budget_{};          ///< This run's budget, over the runtime's.
-  std::string                           request_key_{}; ///< Idempotency key within the principal, or empty for none (ADR-0002).
-  std::vector<store::definition_module> modules_{};     ///< The script's own modules; `lua-5.5-v10` or later (ADR-0029).
-  std::vector<store::capability_grant>  grants_{};      ///< The run's capability grants (ADR-0030).
-  run_effects                           effects_{};     ///< What the run records of its capability calls (ADR-0032).
+  std::string                           request_key_{};     ///< Idempotency key within the principal, or empty for none.
+  std::vector<store::definition_module> modules_{};         ///< The script's own modules; `lua-5.5-v10` or later.
+  std::vector<store::capability_grant>  grants_{};          ///< The run's capability grants.
+  run_effects                           effects_{};         ///< What the run records of its capability calls.
 };
 
 /// Evaluates a script once against an empty history, storing nothing: what the first evaluation of a
@@ -528,13 +528,13 @@ export struct script_start {
 /// @param engine_version Host surface, or empty for the runtime's default.
 /// @param input_json Input JSON.
 /// @return The evaluation result, or an `invalid` error for an unknown engine version.
-/// @param modules The script's own modules; `lua-5.5-v10` or later (ADR-0029). The host's are added.
+/// @param modules The script's own modules; `lua-5.5-v10` or later. The host's are added.
 export auto check_script(runtime& host, std::string_view source, std::string_view engine_version, std::string_view input_json,
                          std::vector<store::definition_module> modules = {}) -> std::expected<workflow::evaluation_result, error>;
 
 /// Installs a script as a generated definition (reusing one with the same name, source and engine
 /// version) and starts a run of it, owned directly by @p request's principal. With a request key, a retry of the
-/// same start returns the first run, and the key reused for a different start is `conflict` (ADR-0002).
+/// same start returns the first run, and the key reused for a different start is `conflict`.
 /// @param host The runtime.
 /// @param request The script and its input.
 /// @return The created (or replayed) run, or an error.
