@@ -1,12 +1,12 @@
 # lua-activity
 
 A Lua activity over two toy capabilities, as
-[ADR-0030 §4](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0030-capabilities-and-grants-on-the-run.md)
+ADR-0030 §4
 asks for, retried call by call as
-[ADR-0031](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0031-lua-activities-over-capabilities.md)
+ADR-0031
 decides. A photo app labels a photo with the names of its albums: the step
 is Lua, and it touches the world only through a fake clock and a key-value
-lookup. Nothing here is about AI: media-vault could write its import steps
+lookup. Nothing here is about AI: a media library could write its import steps
 this way.
 
 ```sh

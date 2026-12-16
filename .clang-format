@@ -1,6 +1,6 @@
 # Shared C++ conventions.
 # Use the selected compiler toolchain’s matching LLVM tools.
-# Rationale and provenance: docs/tooling.md and docs/sources.md.
+# Rationale: docs/tooling.md and docs/cpp-style.md.
 ---
 BasedOnStyle: LLVM
 IndentWidth: 2

@@ -1,14 +1,14 @@
 # Store split map: `centurion.store` → engine + Centurion
 
 > **Decided 2026-11-29.** The owner accepted the recommendations for D1 to D6:
-> [ADR-0002](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0002-engine-owned-request-idempotency.md) (D1),
-> [ADR-0003](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0003-generic-run-ownership.md) (D2),
-> [ADR-0004](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0004-composable-engine-transactions.md) (D3),
-> [ADR-0005](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0005-engine-schema-ownership-and-sqlite-layer.md) (D4, D5),
-> [ADR-0006](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0006-consumer-registered-builtin-workflows.md) (D6).
+> ADR-0002 (D1),
+> ADR-0003 (D2),
+> ADR-0004 (D3),
+> ADR-0005 (D4, D5),
+> ADR-0006 (D6).
 > This map is the analysis behind them, as of Centurion `b98cb4aa`.
 
-Source: `~/projects/github/rdrsss/centurion` @ `b98cb4aa` (main). `git diff --stat src/lib/store migrations tests/store` is **empty**: the checkout's unstaged changes do not touch the store, its migrations or its tests [verified]. All `store.cpp:N` / `store.cppm:N` line numbers refer to `src/lib/store/`. Facts are marked [verified file:line] or [inferred].
+Source: Centurion's repository @ `b98cb4aa` (main). `git diff --stat src/lib/store migrations tests/store` is **empty**: the checkout's unstaged changes do not touch the store, its migrations or its tests [verified]. All `store.cpp:N` / `store.cppm:N` line numbers refer to `src/lib/store/`. Facts are marked [verified file:line] or [inferred].
 
 Method: a Python scanner (comment/string/raw-string aware brace tracker) extracted **453** function bodies from `store.cpp` (every `^auto`/`^X::X(` definition head is covered; the 32 heads it skips are forward declarations or `= default` members) [verified]. Tables come from regexes over each body's string literals (`insert into/update/delete from` = write; `from/join/references`/mention = read). The call graph comes from identifiers followed by `(`, matched against free-function names and same-class methods. Each helper's side is the set of repository classes that reach it transitively. Then I hand-checked every cross-boundary hit below by reading the code.
 
@@ -34,7 +34,7 @@ Core tables: the 15 you listed are exactly the core tables the migrations create
 2. **Run authorization/ownership (ADR).** Engine code authorizes run control and interaction paging and answering by joining `console_sessions` with `console_run_links`. A 0026 trigger pair keeps bundle-admitted runs and console-linked runs mutually exclusive. The options: (a) a generic engine `run_owners`/admission table holding an opaque principal plus an opaque lineage kind, with the console link becoming one kind; (b) a consumer-supplied authorization predicate called inside the transaction; (c) move all authorization out of the store into the service layer, so the store takes an already-authorized run id. The same decision covers the `console_session_id_` fields on engine request types and `interactions.session_id → agent_sessions`.
 3. **Cross-side atomic composition (ADR).** Centurion's console admission inserts `workflow_runs`, `workflow_events` and `run_resource_budgets` rows with raw SQL in its own transaction, which ADR-0011 requires to be atomic. Agent completion `UPDATE`s `activities.result_json` (ADR-0015). The engine must either (a) expose a transaction/unit-of-work handle with transaction-scoped engine operations (`create_run_in(tx, …)`, `checkpoint_activity_result(tx, …)`), or (b) declare its schema a public, versioned contract for consumer writes (not recommended).
 4. **Schema ownership and versioning (plan open decision 4 / G6).** Choose between a separate version table and a prefix. Choose whether consumer SQL may read core tables and reference them by FK: 28 Centurion methods read core tables, and 7 Centurion tables hold FKs to `workflow_runs`/`activities`. Decide where the 0026 `console_run_links` trigger moves. Core and Centurion migrations interleave (0001-3, 0009-10, 0023-28 are core).
-5. **Shared SQLite layer and `etc` replacement.** Either the engine exports a small `centurion.engine.store.sqlite` partition (`statement`, `writer_transaction`, bind/read helpers, `error`), or Centurion copies the ~35 shared helpers. Also decide whether the shared `error_code` enum stays one type for both sides. `etc` usage is tiny: one import, one alias (§5).
+5. **Shared SQLite layer and utility-library replacement.** Either the engine exports a small `centurion.engine.store.sqlite` partition (`statement`, `writer_transaction`, bind/read helpers, `error`), or Centurion copies the ~35 shared helpers. Also decide whether the shared `error_code` enum stays one type for both sides. The utility library's use is tiny: one import, one alias (§5).
 6. **Consumer built-ins (ADR).** `store.cppm` imports `centurion.identity` only to define Centurion's built-in workflow ids (fake-echo, interactive.chat.turn v1-v3, workflow-agent v1-v2), and `store.cpp` reconciles those definitions at startup (`ensure_*`, called from `runtime/engine.cpp:2312-2320`). The proposal: move them to Centurion, and give the engine a generic idempotent `reconcile_builtin(definition)` or a composition-time built-in list (§2.5).
 
 
@@ -649,7 +649,7 @@ Each helper's side is the set of repository classes that reach it transitively. 
 | # | where | what | resolution | ADR |
 |---|---|---|---|---|
 | X19 | store.cppm:53-90 (forward declarations of all 14 repositories, and `database` friends with all of them plus `migrator`). store.cpp:1356 `database::impl{sqlite3* connection}` | Centurion repositories get the raw connection through `friend` | The engine exports a supported way to get at the connection: a `transaction`/`connection` handle or `database::native_handle()` for consumers. Centurion repositories stop being friends | D3/D5 |
-| X20 | store.cppm:25-43 `error_code` (store and migration codes) and `using error = etc::basic_error<error_code>` | One error enum for both sides | The engine defines `centurion::engine::store::error` with the same `code()`/`message()` surface (§5). Centurion aliases it or defines its own | D5 |
+| X20 | store.cppm:25-43 `error_code` (store and migration codes) and `using error = utility::basic_error<error_code>` | One error enum for both sides | The engine defines `centurion::engine::store::error` with the same `code()`/`message()` surface (§5). Centurion aliases it or defines its own | D5 |
 | X21 | `rpc_request_identity` 321-328, `rpc_failure_outcome` 331-334 used in engine signatures: `workflow_repository::create_run(…, optional<rpc_request_identity>, optional<rpc_failure_outcome> deterministic_failure, optional<new_bundle_admission>)` (store.cppm:944). `run_control_request::rpc_request_` 628. `interaction_answer_request::rpc_request_` (753). `bundle_repository::fail_request/replay_start`. `bundle_run_admission::rpc_request_id_` 462 | Centurion's RPC ledger identity is part of the engine API | Replace it with an engine `idempotency_key` (opaque `scope` = principal, `key`, `operation_digest`) or a callback. `rpc_success_outcome`, `rpc_request_admission`, `rpc_mutation` and `rpc_request_repository` (337-372) stay in Centurion | **ADR (D1)** |
 | X22 | `run_control_request::console_session_id_` 622. `interaction_page_request::principal_/console_session_id_` (736-737). `interaction_answer_request::console_session_id_` (745) | Centurion console concepts appear in engine request types | Rename to an opaque `lineage_ref`, or remove under D2-c | **ADR (D2)** |
 | X23 | Centurion wire names hardcoded in engine code: store.cpp:3616, 3623, 10246-10250, 11592-11593, 11612, 11679 | `centurion.v1.*Response` and `centurion.store.InteractionAnswer*` are stored as `rpc_requests.response_type` | The caller passes the response type, or it becomes an engine outcome enum under D1-a | D1 |
@@ -745,18 +745,20 @@ Counts come from grep. "core SQL" and "non-core SQL" mean raw SQL statements in 
 
 Plan P2's engine test set: `store_tests` and `activity_repository_tests` port as they are. `activity_effect_record_tests` needs only the migration path changed. `activity_contract_tests` and the migration round trips in `run_control_repository_tests` and `workflow_bundle_tests` must be rewritten for the engine series, because they revert by Centurion version numbers. `run_control`, `interaction` and `workflow_bundle` tests need their console seeding and ledger assertions replaced once D1 and D2 are decided. The console-arm control and interaction-paging cases may move to Centurion. `workflow_repository_tests` loses its built-in cases (D6). Outside `tests/store`, 50+ test files import `centurion.store` (daemon, extension, host, runtime, workflow, lua, activity…) [verified: grep]. They belong to P3-P5, not P2.
 
-## 5. Imports and `etc` usage
+## 5. Imports and utility-library usage
+
+In this section `utility` stands for the module prefix of a private utility library that Centurion used and the engine does not.
 
 | file | imports | notes |
 |---|---|---|
-| store.cppm | `import etc.error;` (12), `import centurion.identity;` (13), `import std;` (14) | `etc` appears exactly **once** in use: `export using error = etc::basic_error<error_code>;` (43). `identity` is used only for the built-in ids (§2.5) |
+| store.cppm | `import utility.error;` (12), `import centurion.identity;` (13), `import std;` (14) | the utility library appears exactly **once** in use: `export using error = utility::basic_error<error_code>;` (43). `identity` is used only for the built-in ids (§2.5) |
 | store.cpp | global module fragment `#include <sqlite3.h>` (12), `import centurion.crypto;` (16), `import std;` (17) | `crypto::sha256_hex` ×56 (canonical digests: definition, spec, bundle, checkpoint), `crypto::sha384` ×1 (SQLx-compatible migration checksum) [verified] |
-| CMakeLists.txt | `PUBLIC etc::error`. `PRIVATE centurion::crypto centurion::identity centurion::options centurion::warnings SQLite::SQLite3` | – |
+| CMakeLists.txt | `PUBLIC utility::error`. `PRIVATE centurion::crypto centurion::identity centurion::options centurion::warnings SQLite::SQLite3` | – |
 
-`error` usage. The vendored `etc::basic_error` (vendor/etc/v0.2.0/src/error/error.cppm:30-55) is a struct holding `{code, message, source_location}` with `code()`, `message()` and `location()`. Store usage:
+`error` usage. The vendored `utility::basic_error` (the utility library's error.cppm:30-55) is a struct holding `{code, message, source_location}` with `code()`, `message()` and `location()`. Store usage:
 - `error(error_code::…, msg)` constructions: **908** in store.cpp, 1 in store.cppm.
 - `error_code::` mentions: 942 (conflict 275, invalid_data 192, sqlite 187, closed 157, not_found 58, invalid_state 52, migration codes 17, others 4).
 - `std::expected<…, error>`: 258 in store.cpp, 104 in store.cppm.
 - `.code()`/`->code()`: 5. `.message()`/`->message()`: 3. `location()`: 0 [verified].
 
-A drop-in local `class error { error_code code_; std::string message_; std::source_location loc_; … }` with the same constructor and accessors replaces `etc` with **zero call-site edits**: change one line in store.cppm and the CMake link.
+A drop-in local `class error { error_code code_; std::string message_; std::source_location loc_; … }` with the same constructor and accessors replaces the utility library with **zero call-site edits**: change one line in store.cppm and the CMake link.

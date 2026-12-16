@@ -275,7 +275,7 @@ TEST_CASE("the client's daemon paths and defaults are the transport's (ADR-0026)
 
 TEST_CASE("start_or_join joins a daemon that serves, starting nothing, and checks it is compatible (ADR-0026)",
           "[client][on-demand]") {
-  auto served   = served_daemon{transport::serve_options{.server_ = "mediavault 3.2.0"}};
+  auto served   = served_daemon{transport::serve_options{.server_ = "libraryapp 3.2.0"}};
   auto database = served.directory_ / "engine.db";
   // A command that can't run proves nothing was started.
   auto options            = client::start_options{.database_ = database, .command_ = {"/no/such/daemon", "serve"}};
@@ -283,22 +283,22 @@ TEST_CASE("start_or_join joins a daemon that serves, starting nothing, and check
 
   auto joined = client::start_or_join(options);
   REQUIRE(joined.has_value());
-  CHECK(joined->welcome().server_ == "mediavault 3.2.0");
+  CHECK(joined->welcome().server_ == "libraryapp 3.2.0");
   CHECK(joined->welcome().principal_ == "app");
   CHECK_FALSE(std::filesystem::exists(client::daemon_log(database)));
 
-  options.server_    = "mediavault 3.2.0";
+  options.server_    = "libraryapp 3.2.0";
   options.contracts_ = joined->welcome().contracts_;
   CHECK(client::start_or_join(options).has_value());
 
-  options.server_   = "mediavault 3.3.0";
+  options.server_   = "libraryapp 3.3.0";
   auto other_server = client::start_or_join(options);
   REQUIRE_FALSE(other_server.has_value());
   CHECK(other_server.error().code() == client::error_code::conflict);
-  CHECK(other_server.error().message().find(R"(is "mediavault 3.2.0", not "mediavault 3.3.0")") != std::string::npos);
+  CHECK(other_server.error().message().find(R"(is "libraryapp 3.2.0", not "libraryapp 3.3.0")") != std::string::npos);
   CHECK(other_server.error().message().find("serve stop --database") != std::string::npos);
 
-  options.server_      = "mediavault 3.2.0";
+  options.server_      = "libraryapp 3.2.0";
   options.contracts_   = std::string(64, '0');
   auto other_contracts = client::start_or_join(options);
   REQUIRE_FALSE(other_contracts.has_value());

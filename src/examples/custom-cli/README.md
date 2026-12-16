@@ -1,11 +1,10 @@
 # custom-cli
 
 A consumer's own command line, built from some of the engine's command
-families and two commands of its own ([ADR-0037](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0037-commands-as-etcli-cpp-trees.md)).
+families and two commands of its own (ADR-0037).
 It composes `db`, `bundle` and `run` under its own defaults and adds `tally`,
 which counts the runs the principal owns, and `run latest`, a command of its own
-in the engine's `run` group
-([ADR-0038](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0038-a-consumer-adds-commands-to-a-family.md)).
+in the engine's `run` group (ADR-0038).
 It has no `script`, `definition`, `interaction` or `serve` command: they are
 not in its tree, so its help does not list them and its parser rejects them.
 

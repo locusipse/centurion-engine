@@ -91,7 +91,8 @@ auto fits_64_bits(std::string_view token) -> bool {
 // One lexical pass over the text, outside string literals, before Glaze reads it:
 //
 // - nesting deeper than max_depth is refused before Glaze recurses into it;
-// - an integer outside the 64-bit range is refused, as etc.json's strict default did, instead of silently becoming a
+// - an integer outside the 64-bit range is refused, as the earlier private JSON module's strict default did, instead of silently
+// becoming a
 //   double;
 // - a number written with an exponent but no fraction (`1e2`) gets `.0` before its exponent, so it reads as
 //   floating, as every number with a fraction or exponent does. Glaze would otherwise read an integral value as an
