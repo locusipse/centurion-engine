@@ -1,7 +1,7 @@
 # capacity-lanes
 
 Many runs sharing activity types that may run only so many attempts at
-once, like media-vault's lanes (gallery enumeration 2, thumbnails 2,
+once, like a media library's lanes (gallery enumeration 2, thumbnails 2,
 analysis 1). This is shape S14 in
 [docs/use-cases.md](../../../docs/use-cases.md).
 
@@ -37,7 +37,7 @@ The tests in [lanes.t.cpp](lanes.t.cpp) show each:
 ## A lane is a queue
 
 A claim skips a type while this process already runs as many attempts of it
-as its limit allows ([ADR-0017](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0017-claim-only-what-a-lane-can-take.md)).
+as its limit allows (ADR-0017).
 The skipped activities stay pending, oldest first, and are claimed as slots
 free up; other types are claimed meanwhile. Two tests pin it:
 

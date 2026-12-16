@@ -36,7 +36,7 @@ constexpr auto run_id = std::string_view{"01a248f8-b455-7ae6-9b02-f01a5a8a1e7d"}
 } // namespace
 
 TEST_CASE("client messages encode to the golden frames", "[wire]") {
-  CHECK(encoded(wire::hello{.protocols_ = {1}, .client_ = "mediavault/3.2", .scope_ = "app"}) == golden("hello.json"));
+  CHECK(encoded(wire::hello{.protocols_ = {1}, .client_ = "libraryapp/3.2", .scope_ = "app"}) == golden("hello.json"));
   CHECK(encoded(wire::request{
             .id_ = 7, .op_ = "run.follow", .args_json_ = std::format(R"({{ "run_id": "{}", "after_sequence": 3 }})", run_id)}) ==
         golden("request.json"));
@@ -49,7 +49,7 @@ TEST_CASE("server messages encode to the golden frames", "[wire]") {
                               .principal_ = "unix:501:app",
                               .ops_       = {"run.get", "run.list", "run.follow", "activity.pending"},
                               .limits_    = {},
-                              .server_    = "mediavault 3.2.0",
+                              .server_    = "libraryapp 3.2.0",
                               .contracts_ = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}) ==
         golden("welcome.json"));
   CHECK(encoded(wire::response{.id_ = 7, .outcome_ = R"({"runs":[],"next":null})"}) == golden("response-result.json"));
@@ -100,7 +100,7 @@ TEST_CASE("decoded messages carry their fields", "[wire]") {
 TEST_CASE("a welcome names its server and contracts, and one from an older daemon decodes without them", "[wire]") {
   auto current = wire::parse_server_message(golden("welcome.json"));
   REQUIRE(current.has_value());
-  CHECK(std::get<wire::welcome>(*current).server_ == "mediavault 3.2.0");
+  CHECK(std::get<wire::welcome>(*current).server_ == "libraryapp 3.2.0");
   CHECK(std::get<wire::welcome>(*current).contracts_ == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
   auto older = wire::parse_server_message(R"({"type":"welcome","protocol":1,"engine":"0.1.0","principal":"app","ops":[]})");
   REQUIRE(older.has_value());

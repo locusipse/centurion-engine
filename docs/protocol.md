@@ -1,7 +1,7 @@
 # The daemon protocol
 
 The contract between the engine daemon and its callers
-([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md)). Callers in any language
+(ADR-0014). Callers in any language
 implement it from this page. The golden frames in
 [`src/libs/wire/testdata/golden/`](../src/libs/wire/testdata/golden/) pin the
 encoding, and a client should check itself against them.
@@ -42,7 +42,7 @@ one UTF-8 JSON object.
 The first client frame must be `hello`:
 
 ```json
-{"type":"hello","protocols":[1],"client":"mediavault/3.2","scope":"app"}
+{"type":"hello","protocols":[1],"client":"libraryapp/3.2","scope":"app"}
 ```
 
 | Field | Required | Meaning |
@@ -54,11 +54,11 @@ The first client frame must be `hello`:
 The daemon answers with the highest version both speak:
 
 ```json
-{"type":"welcome","protocol":1,"engine":"0.1.0","principal":"app","ops":["bundle.list","bundle.get","run.start_bundle","run.start_script","run.get","run.list","run.follow","run.pause","run.resume","run.cancel","run.signal","interaction.list","interaction.answer","activity.pending","run.effects","daemon.status","daemon.stop","daemon.hold","daemon.release"],"limits":{"max_frame_bytes":8388608,"max_in_flight":64},"server":"mediavault 3.2.0","contracts":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+{"type":"welcome","protocol":1,"engine":"0.1.0","principal":"app","ops":["bundle.list","bundle.get","run.start_bundle","run.start_script","run.get","run.list","run.follow","run.pause","run.resume","run.cancel","run.signal","interaction.list","interaction.answer","activity.pending","run.effects","daemon.status","daemon.stop","daemon.hold","daemon.release"],"limits":{"max_frame_bytes":8388608,"max_in_flight":64},"server":"libraryapp 3.2.0","contracts":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
 ```
 
 `server` and `contracts` were added within protocol 1
-([ADR-0026](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0026-on-demand-daemon-and-idle-retirement.md#joining-a-compatible-daemon)),
+(ADR-0026),
 so a daemon from before them sends neither:
 
 | Field | Meaning |
@@ -84,7 +84,7 @@ principal from the handshake.
 
 **The principal** is the scope in `hello`, for a peer with the daemon's own
 uid, the only uid it admits
-([ADR-0027](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0027-own-uid-callers-are-principals-by-scope.md)). So scope
+(ADR-0027). So scope
 `alice` is the same owner as `centurion-workflow --principal alice`, and
 `bundle.json` authorizes it by that name. It comes from the socket's peer
 credentials and `hello`, never from a request. A principal sees
@@ -129,11 +129,11 @@ A client reads a code it doesn't know as `internal`.
 
 A daemon started with `serve --idle-exit <cooldown>` retires once it has been
 idle for the whole cooldown
-([ADR-0026](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0026-on-demand-daemon-and-idle-retirement.md)).
+(ADR-0026).
 It is idle when nothing it serves is runnable, claimed or running, no
 durable timer is armed (`workflow.sleep`, a retry backoff), and no request
 is in flight. A consumer's open stream counts as a request in flight
-([ADR-0098](https://github.com/locusipse/products/blob/main/centurion/adrs/0098-consumer-operations-on-the-daemon.md),
+(ADR-0098,
 decision 7). Runs parked on an interaction, a signal or a resume don't keep
 it up, nor do connections, open follows and a worker's waiting
 `activity.claim`. A daemon whose only work is a long sleep stays up until
@@ -161,7 +161,7 @@ state and whatever holds there are.
 ## Starting a daemon on demand
 
 A client may start the daemon itself when none serves the database
-([ADR-0026](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0026-on-demand-daemon-and-idle-retirement.md#starting-on-demand)).
+(ADR-0026).
 `client::start_or_join` in `centurion.engine.client` does it this way, and
 a client in another language follows the same steps:
 
@@ -202,7 +202,7 @@ holds on, and releases the hold when destroyed.
   `unsupported` to every caller, whatever its scope, before any store work.
   A consumer that does this serves its own operations as the route to them
   ([Consumer operations](#consumer-operations);
-  [ADR-0099](https://github.com/locusipse/products/blob/main/centurion/adrs/0099-a-daemon-may-withhold-direct-actions.md)).
+  ADR-0099).
   Within one uid this is a route rule, not an authority: a process that opens
   the database itself still answers and signals.
 - Anything else is protocol 2, offered alongside 1 for at least one release.
@@ -304,7 +304,7 @@ run's activities, and name no run.
 
 Result: `{"calls": [<call>…]}`, the run's capability calls from its
 [effect log](cli.md#the-effect-log)
-([ADR-0032](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0032-the-effect-log.md)), oldest first. A run the principal
+(ADR-0032), oldest first. A run the principal
 doesn't own is `not_found`, as for `run.get`. A call has `id`,
 `activity_id`, `attempt_id`, `position`, `capability`,
 `capability_version`, `implementation`, `rule`, `state`, `capture`,
@@ -335,7 +335,7 @@ doesn't own is `not_found`.
 ### Mutations
 
 Every mutation takes a `request_key`, 1 to 128 bytes, and goes through the
-engine's request ledger ([ADR-0002](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0002-engine-owned-request-idempotency.md)):
+engine's request ledger (ADR-0002):
 a retry with the same principal, key and request returns the first outcome,
 and the same key with a different request is `conflict`. A refusal is
 recorded too, and a retry gets the same refusal.
@@ -368,8 +368,8 @@ contract refuses is `invalid`, and one over the input byte ceiling is
 | `name` | yes | the definition's name: the run's definition is `script:<name>` |
 | `source` | yes | the Lua source |
 | `engine_version` | no | the host surface, such as `lua-5.5-v9`; without it, the daemon's default |
-| `modules` | no | an object from module name to Lua source: the script's own modules, on `lua-5.5-v10` and later ([ADR-0029](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0029-lua-modules-frozen-with-the-run.md)); the daemon adds its host modules |
-| `grants` | no | the run's [capability grants](cli.md#capabilities-and-grants): an array of `{"capability": NAME, "limits": {…}}` ([ADR-0030](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0030-capabilities-and-grants-on-the-run.md)) |
+| `modules` | no | an object from module name to Lua source: the script's own modules, on `lua-5.5-v10` and later (ADR-0029); the daemon adds its host modules |
+| `grants` | no | the run's [capability grants](cli.md#capabilities-and-grants): an array of `{"capability": NAME, "limits": {…}}` (ADR-0030) |
 | `input`, `request_key`, `budget`, `auto_resume`, `effects` | | as for `run.start_bundle` |
 
 Result: `{"run": <run>}`. The principal owns the run. A script with the same
@@ -395,8 +395,8 @@ control applies to the run as the daemon reads it just before.
 ### `run.signal`
 
 Sends a signal to a run's inbox
-([ADR-0022](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0022-signals.md),
-[ADR-0097](https://github.com/locusipse/products/blob/main/centurion/adrs/0097-run-signal-on-the-daemon.md)).
+(ADR-0022,
+ADR-0097).
 
 | Arg | Required | Meaning |
 |---|---|---|
@@ -445,8 +445,8 @@ principal doesn't own is refused. An answer whose run has moved past
 ### Remote workers
 
 A worker in another process serves activity contracts over the socket
-([ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0014-shared-engine-daemon.md#remote-activity-workers),
-[ADR-0028](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0028-remote-workers-through-proxy-handlers.md)). The daemon
+(ADR-0014,
+ADR-0028). The daemon
 accepts the contracts named in its `--remote-contracts` file
 ([CLI](cli.md#commands)); without one, these operations are `unsupported` and
 `welcome` doesn't list them. Each contract is a proxy inside the daemon: the
@@ -506,7 +506,7 @@ is `fenced`. A worker heartbeats within every `lease_ms`.
 | `terminal` | no | for `evidence`: whether it proves the effect's final outcome |
 
 Publishes a durable record for the attempt
-([ADR-0019](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0019-intent-gates-dispatch.md)) and answers once it has
+(ADR-0019) and answers once it has
 committed, `{"repeated"}`. An intent comes first: it is what lets recovery
 know that an effect never started. An attempt admits one operation, so a
 second intent under another key, or a key republished with other content, is
@@ -537,7 +537,7 @@ answer in flight when the connection closes is lost with it.
 ### The daemon's own operations
 
 `daemon.status`, `daemon.stop`, `daemon.hold` and `daemon.release`
-([ADR-0026](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0026-on-demand-daemon-and-idle-retirement.md))
+(ADR-0026)
 are answered from the daemon's state, not the store, and take no request
 key. A read-only socket serves `daemon.status` only; the other three are
 `unsupported` there. Stopping and holding spend the owner's resources, so
@@ -610,7 +610,7 @@ takes no hold.
 
 A program that embeds the daemon may serve operations of its own beside the
 engine's
-([ADR-0098](https://github.com/locusipse/products/blob/main/centurion/adrs/0098-consumer-operations-on-the-daemon.md)).
+(ADR-0098).
 It registers them in `serve_options::operations_` before `server::start`;
 a client finds them in `welcome.ops`, after the engine's operations, in the
 order registered. What each one takes and answers is the consumer's to
