@@ -250,7 +250,7 @@ auto interaction_repository::answer(const interaction_answer_request& request)
                            : code == error_code::conflict     ? "conflict"
                            : code == error_code::invalid_data ? "invalid_argument"
                                                               : "failed_precondition";
-    if (auto failed = fail_engine_request(connection, ledger->row_id, {.error_code_ = wire_code, .error_message_ = message},
+    if (auto failed = fail_engine_request(connection, ledger->row_id_, {.error_code_ = wire_code, .error_message_ = message},
                                           request.answered_at_);
         !failed)
       return std::unexpected(std::move(failed.error()));
@@ -258,26 +258,26 @@ auto interaction_repository::answer(const interaction_answer_request& request)
       return std::unexpected(std::move(committed.error()));
     return std::unexpected(error(code, std::move(message)));
   };
-  if (!*target && ledger->replay_failure) {
+  if (!*target && ledger->replay_failure_) {
     if (auto committed = transaction.commit("commit unauthorized interaction answer failure replay"); !committed)
       return std::unexpected(std::move(committed.error()));
     return std::unexpected(error(error_code::not_found, "interaction does not exist"));
   }
   if (!*target)
     return finish_failure(error_code::not_found, "interaction does not exist");
-  if (ledger->replay_failure) {
-    auto failure = std::move(*ledger->replay_failure);
+  if (ledger->replay_failure_) {
+    auto failure = std::move(*ledger->replay_failure_);
     if (auto committed = transaction.commit("commit interaction answer failure replay"); !committed)
       return std::unexpected(std::move(committed.error()));
     return std::unexpected(std::move(failure));
   }
-  if (ledger->replay_ref) {
-    if (*ledger->replay_ref != (**target).id_)
+  if (ledger->replay_ref_) {
+    if (*ledger->replay_ref_ != (**target).id_)
       return std::unexpected(error(error_code::conflict, "interaction answer replay references another target"));
-    if (!ledger->replay_kind || !(**target).terminal_event_sequence_)
+    if (!ledger->replay_kind_ || !(**target).terminal_event_sequence_)
       return std::unexpected(error(error_code::sqlite, "interaction answer replay outcome is malformed"));
-    const bool achieved = *ledger->replay_kind == "achieved";
-    if (!achieved && *ledger->replay_kind != "answered")
+    const bool achieved = *ledger->replay_kind_ == "achieved";
+    if (!achieved && *ledger->replay_kind_ != "answered")
       return std::unexpected(error(error_code::sqlite, "interaction answer replay kind is invalid"));
     if (auto committed = transaction.commit("commit interaction answer replay"); !committed)
       return std::unexpected(std::move(committed.error()));
@@ -296,7 +296,7 @@ auto interaction_repository::answer(const interaction_answer_request& request)
       return finish_failure(error_code::conflict, "interaction already has a different answer");
     if (!(**target).terminal_event_sequence_)
       return std::unexpected(error(error_code::sqlite, "answered interaction lacks its event sequence"));
-    if (auto completed = complete_engine_request(connection, ledger->row_id, (**target).id_, "achieved", request.answered_at_);
+    if (auto completed = complete_engine_request(connection, ledger->row_id_, (**target).id_, "achieved", request.answered_at_);
         !completed)
       return std::unexpected(std::move(completed.error()));
     if (auto committed = transaction.commit("commit achieved interaction answer"); !committed)
@@ -361,7 +361,7 @@ WHERE id = ?2 AND status = 'waiting_user' AND control_intent IS NULL
       sqlite3_bind_int64(update_run.get(), 3, *sequence) != SQLITE_OK || sqlite3_step(update_run.get()) != SQLITE_DONE ||
       sqlite3_changes(connection) != 1)
     return std::unexpected(error(error_code::conflict, "workflow run changed during interaction answer"));
-  if (auto completed = complete_engine_request(connection, ledger->row_id, (**target).id_, "answered", request.answered_at_);
+  if (auto completed = complete_engine_request(connection, ledger->row_id_, (**target).id_, "answered", request.answered_at_);
       !completed)
     return std::unexpected(std::move(completed.error()));
   if (auto committed = transaction.commit("commit interaction answer"); !committed)

@@ -39,10 +39,10 @@ auto document(std::string const& text) -> json::document {
 
 // How often each toy capability was really called.
 struct counts {
-  std::atomic_int lookups{};
-  std::atomic_int ticks{};
-  std::atomic_int flaky{};
-  std::atomic_int sends{};
+  std::atomic_int lookups_{};
+  std::atomic_int ticks_{};
+  std::atomic_int flaky_{};
+  std::atomic_int sends_{};
 };
 
 // `kv.lookup` (once): `{"value": "secret-<key>"}` for a key the grant allows, recorded redacted.
@@ -58,7 +58,7 @@ public:
   }
   auto call(cap::capability_context, json::value input, json::value limits)
       -> centurion::engine::async::task<cap::call_outcome> override {
-    ++_counts->lookups;
+    ++_counts->lookups_;
     auto key     = input.at_key("key").value().get<std::string>().value();
     auto allowed = false;
     for (auto const listed : limits.at_key("keys").value().get_array().value()) {
@@ -85,7 +85,7 @@ public:
     return _descriptor;
   }
   auto call(cap::capability_context, json::value, json::value) -> centurion::engine::async::task<cap::call_outcome> override {
-    auto const n    = ++_counts->ticks;
+    auto const n    = ++_counts->ticks_;
     auto       text = std::format(R"({{"n":{}}})", n);
     co_return cap::capability_result{.value_ = document(text), .recorded_ = document(text)};
   }
@@ -103,7 +103,7 @@ public:
     return _descriptor;
   }
   auto call(cap::capability_context, json::value, json::value) -> centurion::engine::async::task<cap::call_outcome> override {
-    if (++_counts->flaky == 1) {
+    if (++_counts->flaky_ == 1) {
       co_return std::unexpected(cap::capability_failure{.code_ = "busy", .message_ = "try again", .retryable_ = true});
     }
     co_return cap::capability_result{.value_ = document("{}"), .recorded_ = document("{}")};
@@ -122,7 +122,7 @@ public:
     return _descriptor;
   }
   auto call(cap::capability_context, json::value, json::value) -> centurion::engine::async::task<cap::call_outcome> override {
-    auto const k = ++_counts->sends;
+    auto const k = ++_counts->sends_;
     if (k == 1) {
       throw std::runtime_error("the connection dropped");
     }
@@ -184,8 +184,8 @@ auto job_descriptor() -> ext::activity_descriptor {
 
 // A runtime serving `test.job@1`, a Lua activity with @p source, over the four toy capabilities.
 struct harness {
-  std::shared_ptr<counts>    seen = std::make_shared<counts>();
-  std::optional<rt::runtime> host;
+  std::shared_ptr<counts>    seen_ = std::make_shared<counts>();
+  std::optional<rt::runtime> host_;
 
   explicit harness(std::string source, std::uint64_t instructions = 0) {
     auto registry = std::make_shared<ext::registry>();
@@ -194,16 +194,16 @@ struct harness {
     auto opened = rt::runtime::open(
         rt::runtime_options{.database_     = {.path_ = ":memory:"},
                             .extensions_   = registry,
-                            .capabilities_ = {std::make_shared<kv_lookup>(seen), std::make_shared<tick>(seen),
-                                              std::make_shared<flaky>(seen), std::make_shared<mail_send>(seen)}});
+                            .capabilities_ = {std::make_shared<kv_lookup>(seen_), std::make_shared<tick>(seen_),
+                                              std::make_shared<flaky>(seen_), std::make_shared<mail_send>(seen_)}});
     REQUIRE(opened.has_value());
-    host.emplace(std::move(*opened));
+    host_.emplace(std::move(*opened));
   }
 
   // Starts a run whose workflow calls the activity once, with up to three attempts, and waits for it.
   auto run(rt::run_effects effects = {}) -> sc::wait_report {
     auto started = rt::start_script_run(
-        *host,
+        *host_,
         rt::script_start{.source_         = R"lua(return workflow.complete(workflow.activity("go", "test.job@1",
   '{"key":"a"}', { retry = { max_attempts = 3, initial_ms = 10, jitter = false } })))lua",
                          .name_           = "job",
@@ -212,7 +212,7 @@ struct harness {
                          .grants_  = {grant("kv.lookup", R"({"keys":["a"]})"), grant("tick"), grant("flaky"), grant("mail.send")},
                          .effects_ = effects});
     REQUIRE(started.has_value());
-    auto settled = host->run_until_settled(started->id_, std::chrono::seconds{20});
+    auto settled = host_->run_until_settled(started->id_, std::chrono::seconds{20});
     REQUIRE(settled.has_value());
     REQUIRE(settled->run_.has_value());
     return *settled;
@@ -220,7 +220,7 @@ struct harness {
 
   auto rows(std::string_view sql) -> std::vector<std::string> {
     sqlite3_stmt* query = nullptr;
-    REQUIRE(sqlite3_prepare_v2(host->database().native_handle(), std::string{sql}.c_str(), -1, &query, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_prepare_v2(host_->database().native_handle(), std::string{sql}.c_str(), -1, &query, nullptr) == SQLITE_OK);
     auto out = std::vector<std::string>{};
     while (sqlite3_step(query) == SQLITE_ROW) {
       auto const* text = sqlite3_column_text(query, 0);
@@ -245,11 +245,11 @@ namespace {
 
 // A runtime serving `test.job@1`, a Lua activity that calls `witness` once, and a directory of bundles to install.
 struct provenance_harness {
-  std::shared_ptr<witness> witnessed = std::make_shared<witness>();
-  std::filesystem::path    directory =
+  std::shared_ptr<witness> witnessed_ = std::make_shared<witness>();
+  std::filesystem::path    directory_ =
       std::filesystem::temp_directory_path() /
       std::format("centurion-provenance-{}", std::chrono::steady_clock::now().time_since_epoch().count());
-  std::optional<rt::runtime> host;
+  std::optional<rt::runtime> host_;
 
   provenance_harness() {
     auto registry = std::make_shared<ext::registry>();
@@ -257,10 +257,10 @@ struct provenance_harness {
                 .has_value());
     REQUIRE(registry->authorize("test.job@1", {}).has_value());
     auto opened = rt::runtime::open(
-        rt::runtime_options{.database_ = {.path_ = ":memory:"}, .extensions_ = registry, .capabilities_ = {witnessed}});
+        rt::runtime_options{.database_ = {.path_ = ":memory:"}, .extensions_ = registry, .capabilities_ = {witnessed_}});
     REQUIRE(opened.has_value());
-    host.emplace(std::move(*opened));
-    std::filesystem::create_directories(directory);
+    host_.emplace(std::move(*opened));
+    std::filesystem::create_directories(directory_);
   }
 
   provenance_harness(provenance_harness const&)                    = delete;
@@ -268,12 +268,12 @@ struct provenance_harness {
 
   ~provenance_harness() {
     std::error_code ignored;
-    std::filesystem::remove_all(directory, ignored);
+    std::filesystem::remove_all(directory_, ignored);
   }
 
   auto write(std::string const& relative, std::string_view text) const -> void {
-    std::filesystem::create_directories((directory / relative).parent_path());
-    std::ofstream(directory / relative, std::ios::binary) << text;
+    std::filesystem::create_directories((directory_ / relative).parent_path());
+    std::ofstream(directory_ / relative, std::ios::binary) << text;
   }
 
   auto bundle(std::string_view name, std::string_view main, bool granted) const -> void {
@@ -286,7 +286,7 @@ struct provenance_harness {
   }
 
   auto settle(std::string const& run_id) -> st::workflow_run {
-    auto settled = host->run_until_settled(run_id, std::chrono::seconds{20});
+    auto settled = host_->run_until_settled(run_id, std::chrono::seconds{20});
     REQUIRE(settled.has_value());
     REQUIRE(settled->run_.has_value());
     INFO(settled->run_->error_json_.value_or(""));
@@ -296,8 +296,9 @@ struct provenance_harness {
 
   auto started_run_id(std::string_view command_key) -> std::string {
     sqlite3_stmt* query = nullptr;
-    REQUIRE(sqlite3_prepare_v2(host->database().native_handle(), "SELECT id FROM workflow_runs WHERE started_by_command_key = ?1",
-                               -1, &query, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_prepare_v2(host_->database().native_handle(),
+                               "SELECT id FROM workflow_runs WHERE started_by_command_key = ?1", -1, &query,
+                               nullptr) == SQLITE_OK);
     REQUIRE(sqlite3_bind_text(query, 1, std::string{command_key}.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK);
     REQUIRE(sqlite3_step(query) == SQLITE_ROW);
     auto id = std::string{reinterpret_cast<char const*>(sqlite3_column_text(query, 0))};
@@ -306,7 +307,7 @@ struct provenance_harness {
   }
 
   auto definition_of(st::workflow_run const& run) -> st::workflow_definition {
-    auto found = host->workflows().definition(run.definition_id_);
+    auto found = host_->workflows().definition(run.definition_id_);
     REQUIRE(found.has_value());
     REQUIRE(found->has_value());
     return **found;
@@ -325,14 +326,14 @@ TEST_CASE("a capability learns the run's root and the definition it executes", "
               R"lua(workflow.activity("go", "test.job@1", "{}") workflow.child("one", "leaf", "{}") workflow.complete("{}"))lua",
               true);
   REQUIRE(rt::install_bundles(
-              test.host->bundles(), test.directory, [&test] { return test.host->new_identifier(); }, rt::utc_now())
+              test.host_->bundles(), test.directory_, [&test] { return test.host_->new_identifier(); }, rt::utc_now())
               .has_value());
 
   auto bundled =
-      rt::start_bundle_run(*test.host, rt::bundle_start{.name_ = "tree", .principal_ = "local", .request_key_ = "one"});
+      rt::start_bundle_run(*test.host_, rt::bundle_start{.name_ = "tree", .principal_ = "local", .request_key_ = "one"});
   REQUIRE(bundled.has_value());
   auto const tree = test.settle(bundled->id_);
-  auto const seen = test.witnessed->contexts();
+  auto const seen = test.witnessed_->contexts();
   REQUIRE(seen.size() == 2);
 
   // The bundle's own call: its run is the root, and its definition came from an installed file.
@@ -363,14 +364,14 @@ TEST_CASE("a capability learns the run's root and the definition it executes", "
   CHECK(seen[1].granted_by_.name_ == "tree");
 
   // A script is a generated definition, and a root of its own.
-  auto scripted = rt::start_script_run(*test.host, rt::script_start{.source_         = std::string{call_job},
-                                                                    .name_           = "probe",
-                                                                    .engine_version_ = "lua-5.5-v11",
-                                                                    .principal_      = "local",
-                                                                    .grants_         = {grant("witness")}});
+  auto scripted = rt::start_script_run(*test.host_, rt::script_start{.source_         = std::string{call_job},
+                                                                     .name_           = "probe",
+                                                                     .engine_version_ = "lua-5.5-v11",
+                                                                     .principal_      = "local",
+                                                                     .grants_         = {grant("witness")}});
   REQUIRE(scripted.has_value());
   auto const script = test.settle(scripted->id_);
-  auto const after  = test.witnessed->contexts();
+  auto const after  = test.witnessed_->contexts();
   REQUIRE(after.size() == 3);
   CHECK(after[2].run_id_ == script.id_);
   CHECK(after[2].root_run_id_ == script.id_);
@@ -384,14 +385,14 @@ TEST_CASE("a capability learns the run's root and the definition it executes", "
   test.bundle("launcher", R"lua(workflow.start("later", "leaf", "{}", { grants = { "witness" } }) workflow.complete("{}"))lua",
               true);
   REQUIRE(rt::install_bundles(
-              test.host->bundles(), test.directory, [&test] { return test.host->new_identifier(); }, rt::utc_now())
+              test.host_->bundles(), test.directory_, [&test] { return test.host_->new_identifier(); }, rt::utc_now())
               .has_value());
   auto launched =
-      rt::start_bundle_run(*test.host, rt::bundle_start{.name_ = "launcher", .principal_ = "local", .request_key_ = "two"});
+      rt::start_bundle_run(*test.host_, rt::bundle_start{.name_ = "launcher", .principal_ = "local", .request_key_ = "two"});
   REQUIRE(launched.has_value());
   auto const launcher = test.settle(launched->id_);
   auto const later    = test.settle(test.started_run_id("later"));
-  auto const detached = test.witnessed->contexts();
+  auto const detached = test.witnessed_->contexts();
   REQUIRE(detached.size() == 4);
   CHECK(later.id_ != launcher.id_);
   CHECK(detached[3].run_id_ == later.id_);
@@ -412,7 +413,7 @@ TEST_CASE("an installed definition reached from a script still reports the scrip
   test.bundle("leaf", call_job, false);
   test.bundle("relay", R"lua(workflow.start("hop", "leaf", "{}", { grants = { "witness" } }) workflow.complete("{}"))lua", false);
   REQUIRE(rt::install_bundles(
-              test.host->bundles(), test.directory, [&test] { return test.host->new_identifier(); }, rt::utc_now())
+              test.host_->bundles(), test.directory_, [&test] { return test.host_->new_identifier(); }, rt::utc_now())
               .has_value());
 
   auto const source = std::string{
@@ -421,18 +422,18 @@ workflow.child("kid", "leaf", "{}")
 workflow.start("detached", "leaf", "{}", { grants = { "witness" } })
 workflow.start("relayed", "relay", "{}", { grants = { "witness" } })
 workflow.complete("{}"))lua"};
-  auto scripted = rt::start_script_run(*test.host, rt::script_start{.source_         = source,
-                                                                    .name_           = "chooser",
-                                                                    .engine_version_ = "lua-5.5-v11",
-                                                                    .principal_      = "local",
-                                                                    .grants_         = {grant("witness")}});
+  auto scripted = rt::start_script_run(*test.host_, rt::script_start{.source_         = source,
+                                                                     .name_           = "chooser",
+                                                                     .engine_version_ = "lua-5.5-v11",
+                                                                     .principal_      = "local",
+                                                                     .grants_         = {grant("witness")}});
   REQUIRE(scripted.has_value());
   auto const script = test.settle(scripted->id_);
   test.settle(test.started_run_id("detached"));
   auto const relayed = test.settle(test.started_run_id("relayed"));
   auto const hop     = test.settle(test.started_run_id("hop"));
 
-  auto const seen = test.witnessed->contexts();
+  auto const seen = test.witnessed_->contexts();
   REQUIRE(seen.size() == 3);
   auto const script_id = test.definition_of(script).id_;
   for (auto const& call : seen) {
@@ -450,25 +451,25 @@ workflow.complete("{}"))lua"};
   // A run continued as new carries its root's id and grants, and its own definition's identity.
   auto const leaf_definition = seen[0].caller_.definition_id_;
   auto       continuation =
-      test.host->workflows().create_run(st::new_workflow_run{.id_                    = test.host->new_identifier(),
-                                                             .definition_id_         = leaf_definition,
-                                                             .parent_run_id_         = std::nullopt,
-                                                             .root_run_id_           = std::nullopt,
-                                                             .continued_from_run_id_ = script.id_,
-                                                             .history_generation_    = script.history_generation_ + 1,
-                                                             .parent_command_key_    = std::nullopt,
-                                                             .input_json_            = "{}",
-                                                             .policy_snapshot_json_  = script.policy_snapshot_json_,
-                                                             .budget_snapshot_json_  = script.budget_snapshot_json_,
-                                                             .auto_resume_           = true,
-                                                             .event_id_              = test.host->new_identifier(),
-                                                             .correlation_id_        = script.id_,
-                                                             .started_payload_json_  = R"({"schema_version":1})",
-                                                             .created_at_            = rt::utc_now()});
+      test.host_->workflows().create_run(st::new_workflow_run{.id_                    = test.host_->new_identifier(),
+                                                              .definition_id_         = leaf_definition,
+                                                              .parent_run_id_         = std::nullopt,
+                                                              .root_run_id_           = std::nullopt,
+                                                              .continued_from_run_id_ = script.id_,
+                                                              .history_generation_    = script.history_generation_ + 1,
+                                                              .parent_command_key_    = std::nullopt,
+                                                              .input_json_            = "{}",
+                                                              .policy_snapshot_json_  = script.policy_snapshot_json_,
+                                                              .budget_snapshot_json_  = script.budget_snapshot_json_,
+                                                              .auto_resume_           = true,
+                                                              .event_id_              = test.host_->new_identifier(),
+                                                              .correlation_id_        = script.id_,
+                                                              .started_payload_json_  = R"({"schema_version":1})",
+                                                              .created_at_            = rt::utc_now()});
   REQUIRE(continuation.has_value());
   CHECK(continuation->root_run_id_ == script.id_);
   test.settle(continuation->id_);
-  auto const after = test.witnessed->contexts();
+  auto const after = test.witnessed_->contexts();
   REQUIRE(after.size() == 4);
   CHECK(after[3].run_id_ == continuation->id_);
   CHECK(after[3].root_run_id_ == script.id_);
@@ -515,9 +516,9 @@ return { value = got.value, first = first.n, fresh = fresh.n })lua");
   CHECK(result.contains(R"("value":"secret-a")"));
   CHECK(result.contains(R"("first":1)"));
   CHECK(result.contains(R"("fresh":3)"));
-  CHECK(test.seen->lookups == 1);
-  CHECK(test.seen->ticks == 3);
-  CHECK(test.seen->flaky == 2);
+  CHECK(test.seen_->lookups_ == 1);
+  CHECK(test.seen_->ticks_ == 3);
+  CHECK(test.seen_->flaky_ == 2);
   CHECK(test.calls() == std::vector<std::string>{"1:0:kv.lookup:finished", "1:1:tick:finished", "1:2:tick:finished",
                                                  "1:3:flaky:failed", "2:0:kv.lookup:memoized", "2:1:tick:memoized",
                                                  "2:2:tick:finished", "2:3:flaky:finished"});
@@ -537,7 +538,7 @@ TEST_CASE("an unclear once call without a check parks the activity for its run's
   CHECK(test.rows("SELECT status FROM activities") == std::vector<std::string>{"reconciliation_required"});
   CHECK(test.rows("SELECT json_extract(error_json, '$.code') FROM activities") == std::vector<std::string>{"outcome_unclear"});
   // Sent at most once: the second attempt didn't call it.
-  CHECK(test.seen->sends == 1);
+  CHECK(test.seen_->sends_ == 1);
   CHECK(test.calls() == std::vector<std::string>{"1:0:mail.send:started"});
   CHECK(test.rows("SELECT count(*) FROM activity_park_deadlines") == std::vector<std::string>{"0"});
 }
@@ -551,7 +552,7 @@ TEST_CASE("a check settles an unclear once call: happened returns its value, not
     INFO(done.run_->error_json_.value_or(""));
     REQUIRE(done.run_->status_ == st::run_status::completed);
     CHECK(done.run_->result_json_ == std::optional<std::string>{R"({"id":"checked"})"});
-    CHECK(test.seen->sends == 1);
+    CHECK(test.seen_->sends_ == 1);
     CHECK(test.calls() == std::vector<std::string>{"1:0:mail.send:started", "2:0:mail.send:finished"});
     CHECK(test.rows("SELECT output_json FROM capability_calls WHERE state = 'finished'") ==
           std::vector<std::string>{R"({"id":"checked"})"});
@@ -563,7 +564,7 @@ TEST_CASE("a check settles an unclear once call: happened returns its value, not
     INFO(done.run_->error_json_.value_or(""));
     REQUIRE(done.run_->status_ == st::run_status::completed);
     CHECK(done.run_->result_json_ == std::optional<std::string>{R"({"id":"m-2"})"});
-    CHECK(test.seen->sends == 2);
+    CHECK(test.seen_->sends_ == 2);
   }
 }
 
@@ -573,7 +574,7 @@ TEST_CASE("an unclear once call fails when the call or the run says so, or when 
     auto const done = test.run();
     CHECK(done.run_->status_ == st::run_status::failed);
     CHECK(done.run_->error_json_.value_or("").contains("effect_outcome_unknown"));
-    CHECK(test.seen->sends == 1);
+    CHECK(test.seen_->sends_ == 1);
   }
   SECTION("the run says fail") {
     harness    test(R"lua(return capability.call("mail.send", { to = "x" }))lua");
@@ -630,7 +631,7 @@ TEST_CASE("a Lua activity's code is pinned at its first attempt", "[runtime][lua
   harness test(R"lua(return { ok = true })lua");
   REQUIRE(test.run().run_->status_ == st::run_status::completed);
   auto const activity = test.rows("SELECT id FROM activities").at(0);
-  auto const pinned   = test.host->effects().pin_lua_code(
+  auto const pinned   = test.host_->effects().pin_lua_code(
       activity, st::lua_activity_code{.surface_ = "lua-5.5-activity-v1", .source_ = "return 2", .modules_ = {}},
       std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()));
   REQUIRE(pinned.has_value());

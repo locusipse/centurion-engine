@@ -300,7 +300,7 @@ auto workflow_repository::send_signal(const signal_request& request) -> std::exp
     return std::unexpected(std::move(authorized.error()));
   const auto finish_failure = [&](error_code code, std::string_view wire,
                                   std::string message) -> std::expected<signal_send_result, error> {
-    if (auto failed = fail_engine_request(connection, ledger->row_id,
+    if (auto failed = fail_engine_request(connection, ledger->row_id_,
                                           {.error_code_ = std::string(wire), .error_message_ = message}, request.sent_at_);
         !failed)
       return std::unexpected(std::move(failed.error()));
@@ -308,33 +308,33 @@ auto workflow_repository::send_signal(const signal_request& request) -> std::exp
       return std::unexpected(std::move(committed.error()));
     return std::unexpected(error(code, std::move(message)));
   };
-  if (!*authorized && ledger->replay_failure) {
+  if (!*authorized && ledger->replay_failure_) {
     if (auto committed = transaction.commit("commit unauthorized signal failure replay"); !committed)
       return std::unexpected(std::move(committed.error()));
     return std::unexpected(error(error_code::not_found, "workflow run does not exist"));
   }
   if (!*authorized)
     return finish_failure(error_code::not_found, "not_found", "workflow run does not exist");
-  if (ledger->replay_failure) {
-    auto failure = std::move(*ledger->replay_failure);
+  if (ledger->replay_failure_) {
+    auto failure = std::move(*ledger->replay_failure_);
     if (auto committed = transaction.commit("commit signal failure replay"); !committed)
       return std::unexpected(std::move(committed.error()));
     return std::unexpected(std::move(failure));
   }
-  if (ledger->replay_ref) {
+  if (ledger->replay_ref_) {
     statement prior;
     if (auto prepared = prior.prepare(connection, "SELECT ordinal FROM workflow_signals WHERE id = ?1 AND run_id = ?2");
         !prepared)
       return std::unexpected(std::move(prepared.error()));
-    if (auto bound = bind_text(connection, prior.get(), 1, *ledger->replay_ref, "bind replayed signal"); !bound)
+    if (auto bound = bind_text(connection, prior.get(), 1, *ledger->replay_ref_, "bind replayed signal"); !bound)
       return std::unexpected(std::move(bound.error()));
     if (auto bound = bind_text(connection, prior.get(), 2, request.run_id_, "bind replayed signal run"); !bound)
       return std::unexpected(std::move(bound.error()));
     if (sqlite3_step(prior.get()) != SQLITE_ROW)
       return std::unexpected(error(error_code::conflict, "signal replay references another target"));
-    signal_send_result replayed{.signal_id_ = *ledger->replay_ref,
+    signal_send_result replayed{.signal_id_ = *ledger->replay_ref_,
                                 .ordinal_   = static_cast<std::uint64_t>(sqlite3_column_int64(prior.get(), 0)),
-                                .delivered_ = ledger->replay_kind == std::optional<std::string>{"delivered"},
+                                .delivered_ = ledger->replay_kind_ == std::optional<std::string>{"delivered"},
                                 .replayed_  = true};
     if (auto committed = transaction.commit("commit signal replay"); !committed)
       return std::unexpected(std::move(committed.error()));
@@ -413,7 +413,7 @@ VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)
     }
   }
   if (auto completed = complete_engine_request(
-          connection, ledger->row_id, request.signal_id_,
+          connection, ledger->row_id_, request.signal_id_,
           woke ? std::optional<std::string_view>{"delivered"} : std::optional<std::string_view>{"queued"}, request.sent_at_);
       !completed)
     return std::unexpected(std::move(completed.error()));

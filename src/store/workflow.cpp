@@ -301,23 +301,23 @@ auto workflow_repository::create_run(const new_workflow_run& request, std::optio
     }
     if (*existing) {
       auto const& recorded = **existing;
-      if (recorded.operation != operation || recorded.operation_digest != idempotency->operation_digest_) {
+      if (recorded.operation_ != operation || recorded.operation_digest_ != idempotency->operation_digest_) {
         return std::unexpected(error(error_code::conflict, "request key was already used for a different operation"));
       }
-      if (recorded.status == "failed") {
-        if (!recorded.error_code || !recorded.error_message) {
+      if (recorded.status_ == "failed") {
+        if (!recorded.error_code_ || !recorded.error_message_) {
           return std::unexpected(error(error_code::sqlite, "recorded request refusal is malformed"));
         }
         if (auto committed = transaction.commit("commit request refusal replay"); !committed) {
           return std::unexpected(std::move(committed.error()));
         }
         return std::unexpected(
-            error(error_code::invalid_state, std::format("{}\n{}", *recorded.error_code, *recorded.error_message)));
+            error(error_code::invalid_state, std::format("{}\n{}", *recorded.error_code_, *recorded.error_message_)));
       }
-      if (recorded.status != "completed" || !recorded.outcome_ref) {
+      if (recorded.status_ != "completed" || !recorded.outcome_ref_) {
         return std::unexpected(error(error_code::invalid_state, "recorded request outcome is not replayable"));
       }
-      auto replayed = initial_run_projection(connection, *recorded.outcome_ref);
+      auto replayed = initial_run_projection(connection, *recorded.outcome_ref_);
       if (!replayed) {
         return std::unexpected(std::move(replayed.error()));
       }

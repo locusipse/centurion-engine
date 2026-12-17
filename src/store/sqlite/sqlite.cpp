@@ -15,23 +15,23 @@ namespace centurion::engine::store::sqlite {
 namespace {
 
 struct loaded_migration {
-  std::int64_t              version;
-  std::string               description;
-  std::string               up_sql;
-  std::string               down_sql;
-  std::array<std::byte, 48> checksum;
+  std::int64_t              version_;
+  std::string               description_;
+  std::string               up_sql_;
+  std::string               down_sql_;
+  std::array<std::byte, 48> checksum_;
 };
 
 struct applied_migration {
-  std::int64_t           version;
-  bool                   success;
-  std::vector<std::byte> checksum;
+  std::int64_t           version_;
+  bool                   success_;
+  std::vector<std::byte> checksum_;
 };
 
 struct parsed_filename {
-  std::int64_t version;
-  std::string  description;
-  bool         is_up;
+  std::int64_t version_;
+  std::string  description_;
+  bool         is_up_;
 };
 
 auto read_file(std::filesystem::path const& path) -> std::expected<std::string, error> {
@@ -73,9 +73,9 @@ auto parse_filename(std::string_view filename) -> std::expected<parsed_filename,
     return std::unexpected(error(error_code::invalid_migration, std::format("migration {} has an invalid version", filename)));
   }
   return parsed_filename{
-      .version     = version,
-      .description = std::string{filename.substr(separator + 1U, filename.size() - separator - 1U - suffix.size())},
-      .is_up       = is_up,
+      .version_     = version,
+      .description_ = std::string{filename.substr(separator + 1U, filename.size() - separator - 1U - suffix.size())},
+      .is_up_       = is_up,
   };
 }
 
@@ -148,34 +148,34 @@ auto read_applied(sqlite3* connection, std::string_view table) -> std::expected<
       return std::unexpected(error(error_code::sqlite, std::format("{} contains a null checksum", table)));
     }
     applied.push_back(applied_migration{
-        .version  = sqlite3_column_int64(query.get(), 0),
-        .success  = sqlite3_column_int(query.get(), 1) != 0,
-        .checksum = std::vector<std::byte>(checksum, checksum + checksum_size),
+        .version_  = sqlite3_column_int64(query.get(), 0),
+        .success_  = sqlite3_column_int(query.get(), 1) != 0,
+        .checksum_ = std::vector<std::byte>(checksum, checksum + checksum_size),
     });
   }
   return applied;
 }
 
 auto find_migration(std::vector<loaded_migration> const& migrations, std::int64_t version) -> loaded_migration const* {
-  auto const iterator = std::ranges::find(migrations, version, &loaded_migration::version);
+  auto const iterator = std::ranges::find(migrations, version, &loaded_migration::version_);
   return iterator == migrations.end() ? nullptr : std::addressof(*iterator);
 }
 
 auto validate_applied(std::vector<loaded_migration> const& migrations, std::vector<applied_migration> const& applied)
     -> std::expected<void, error> {
   for (auto const& record : applied) {
-    if (!record.success) {
+    if (!record.success_) {
       return std::unexpected(
-          error(error_code::dirty_migration, std::format("migration {} is recorded as partially applied", record.version)));
+          error(error_code::dirty_migration, std::format("migration {} is recorded as partially applied", record.version_)));
     }
-    auto const* migration = find_migration(migrations, record.version);
+    auto const* migration = find_migration(migrations, record.version_);
     if (migration == nullptr) {
       return std::unexpected(
-          error(error_code::missing_migration, std::format("applied migration {} is missing from the source", record.version)));
+          error(error_code::missing_migration, std::format("applied migration {} is missing from the source", record.version_)));
     }
-    if (record.checksum.size() != migration->checksum.size() || !std::ranges::equal(record.checksum, migration->checksum)) {
+    if (record.checksum_.size() != migration->checksum_.size() || !std::ranges::equal(record.checksum_, migration->checksum_)) {
       return std::unexpected(error(error_code::checksum_mismatch,
-                                   std::format("applied migration {} has a different SHA-384 checksum", record.version)));
+                                   std::format("applied migration {} has a different SHA-384 checksum", record.version_)));
     }
   }
   return {};
@@ -192,9 +192,9 @@ auto record_applied(sqlite3* connection, std::string_view table, loaded_migratio
     return prepared;
   }
   auto* value = insert.get();
-  if (sqlite3_bind_int64(value, 1, migration.version) != SQLITE_OK ||
-      sqlite3_bind_text(value, 2, migration.description.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK ||
-      sqlite3_bind_blob(value, 3, migration.checksum.data(), static_cast<int>(migration.checksum.size()), SQLITE_TRANSIENT) !=
+  if (sqlite3_bind_int64(value, 1, migration.version_) != SQLITE_OK ||
+      sqlite3_bind_text(value, 2, migration.description_.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK ||
+      sqlite3_bind_blob(value, 3, migration.checksum_.data(), static_cast<int>(migration.checksum_.size()), SQLITE_TRANSIENT) !=
           SQLITE_OK) {
     return std::unexpected(sqlite_error(connection, "bind migration version"));
   }
@@ -249,10 +249,11 @@ auto apply_one(sqlite3* connection, std::string_view table, loaded_migration con
     rollback(connection);
     return result;
   };
-  if (auto result = execute_sql(connection, migration.up_sql, std::format("execute migration {}", migration.version)); !result) {
+  if (auto result = execute_sql(connection, migration.up_sql_, std::format("execute migration {}", migration.version_));
+      !result) {
     return fail(std::move(result));
   }
-  if (auto result = finalize_migration_foreign_keys(connection, std::format("migration {}", migration.version)); !result) {
+  if (auto result = finalize_migration_foreign_keys(connection, std::format("migration {}", migration.version_)); !result) {
     return fail(std::move(result));
   }
   if (auto result = record_applied(connection, table, migration); !result) {
@@ -261,7 +262,7 @@ auto apply_one(sqlite3* connection, std::string_view table, loaded_migration con
   if (auto result = execute_sql(connection, "COMMIT", "commit migration transaction"); !result) {
     return fail(std::move(result));
   }
-  return update_execution_time(connection, table, migration.version,
+  return update_execution_time(connection, table, migration.version_,
                                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started));
 }
 
@@ -273,17 +274,19 @@ auto revert_one(sqlite3* connection, std::string_view table, loaded_migration co
     rollback(connection);
     return result;
   };
-  if (auto result = execute_sql(connection, migration.down_sql, std::format("revert migration {}", migration.version)); !result) {
+  if (auto result = execute_sql(connection, migration.down_sql_, std::format("revert migration {}", migration.version_));
+      !result) {
     return fail(std::move(result));
   }
-  if (auto result = finalize_migration_foreign_keys(connection, std::format("migration {} revert", migration.version)); !result) {
+  if (auto result = finalize_migration_foreign_keys(connection, std::format("migration {} revert", migration.version_));
+      !result) {
     return fail(std::move(result));
   }
   statement remove;
   if (auto prepared = remove.prepare(connection, std::format("DELETE FROM {} WHERE version = ?1", table)); !prepared) {
     return fail(std::move(prepared));
   }
-  if (sqlite3_bind_int64(remove.get(), 1, migration.version) != SQLITE_OK || sqlite3_step(remove.get()) != SQLITE_DONE) {
+  if (sqlite3_bind_int64(remove.get(), 1, migration.version_) != SQLITE_OK || sqlite3_step(remove.get()) != SQLITE_DONE) {
     return fail(std::unexpected(sqlite_error(connection, "delete migration version")));
   }
   if (auto result = execute_sql(connection, "COMMIT", "commit revert transaction"); !result) {
@@ -294,9 +297,9 @@ auto revert_one(sqlite3* connection, std::string_view table, loaded_migration co
 
 // A loaded script pair, before sequencing.
 struct script_pair {
-  std::string                description;
-  std::optional<std::string> up_sql;
-  std::optional<std::string> down_sql;
+  std::string                description_;
+  std::optional<std::string> up_sql_;
+  std::optional<std::string> down_sql_;
 };
 
 auto add_script(std::map<std::int64_t, script_pair>& pairs, std::string_view filename, std::string sql)
@@ -305,16 +308,16 @@ auto add_script(std::map<std::int64_t, script_pair>& pairs, std::string_view fil
   if (!parsed) {
     return std::unexpected(std::move(parsed.error()));
   }
-  auto& pair = pairs[parsed->version];
-  if (!pair.description.empty() && pair.description != parsed->description) {
+  auto& pair = pairs[parsed->version_];
+  if (!pair.description_.empty() && pair.description_ != parsed->description_) {
     return std::unexpected(
-        error(error_code::invalid_migration, std::format("migration {} uses different up/down descriptions", parsed->version)));
+        error(error_code::invalid_migration, std::format("migration {} uses different up/down descriptions", parsed->version_)));
   }
-  pair.description = std::move(parsed->description);
-  auto& direction  = parsed->is_up ? pair.up_sql : pair.down_sql;
+  pair.description_ = std::move(parsed->description_);
+  auto& direction   = parsed->is_up_ ? pair.up_sql_ : pair.down_sql_;
   if (direction) {
     return std::unexpected(
-        error(error_code::invalid_migration, std::format("migration {} has duplicate files", parsed->version)));
+        error(error_code::invalid_migration, std::format("migration {} has duplicate files", parsed->version_)));
   }
   direction = std::move(sql);
   return {};
@@ -328,23 +331,23 @@ auto sequence(std::map<std::int64_t, script_pair>& pairs) -> std::expected<std::
       return std::unexpected(
           error(error_code::sequence_gap, std::format("expected migration version {}, found {}", expected_version, version)));
     }
-    if (!pair.up_sql || !pair.down_sql) {
+    if (!pair.up_sql_ || !pair.down_sql_) {
       return std::unexpected(
           error(error_code::invalid_migration, std::format("migration {} must have matching up and down files", version)));
     }
-    if (pair.up_sql->starts_with("-- no-transaction") || pair.down_sql->starts_with("-- no-transaction")) {
+    if (pair.up_sql_->starts_with("-- no-transaction") || pair.down_sql_->starts_with("-- no-transaction")) {
       return std::unexpected(
           error(error_code::invalid_migration, std::format("migration {} opts out of required transactions", version)));
     }
-    auto description = pair.description;
+    auto description = pair.description_;
     std::ranges::replace(description, '_', ' ');
-    auto const checksum = crypto::sha384(*pair.up_sql);
+    auto const checksum = crypto::sha384(*pair.up_sql_);
     migrations.push_back(loaded_migration{
-        .version     = version,
-        .description = std::move(description),
-        .up_sql      = std::move(*pair.up_sql),
-        .down_sql    = std::move(*pair.down_sql),
-        .checksum    = checksum,
+        .version_     = version,
+        .description_ = std::move(description),
+        .up_sql_      = std::move(*pair.up_sql_),
+        .down_sql_    = std::move(*pair.down_sql_),
+        .checksum_    = checksum,
     });
     ++expected_version;
   }
@@ -701,16 +704,16 @@ auto writer_transaction::nested() const noexcept -> bool {
 
 /// @cond internal
 struct database::impl {
-  sqlite3*              connection{};
-  std::filesystem::path path;
+  sqlite3*              connection_{};
+  std::filesystem::path path_;
 
   impl()                               = default;
   impl(impl const&)                    = delete;
   auto operator=(impl const&) -> impl& = delete;
   ~impl() {
-    if (connection != nullptr) {
-      forget_connection(connection);
-      sqlite3_close_v2(connection);
+    if (connection_ != nullptr) {
+      forget_connection(connection_);
+      sqlite3_close_v2(connection_);
     }
   }
 };
@@ -731,57 +734,57 @@ auto database::open(options configuration) -> std::expected<database, error> {
     return std::unexpected(error(error_code::invalid_configuration, "busy timeout must fit a non-negative SQLite integer"));
   }
 
-  auto implementation  = std::make_unique<impl>();
-  implementation->path = std::move(configuration.path_);
-  auto const path_text = implementation->path.string();
-  auto       flags     = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_URI;
+  auto implementation   = std::make_unique<impl>();
+  implementation->path_ = std::move(configuration.path_);
+  auto const path_text  = implementation->path_.string();
+  auto       flags      = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_URI;
   if (configuration.create_) {
     flags |= SQLITE_OPEN_CREATE;
   }
-  if (sqlite3_open_v2(path_text.c_str(), &implementation->connection, flags, nullptr) != SQLITE_OK) {
-    return std::unexpected(sqlite_error(implementation->connection, std::format("open database {}", path_text)));
+  if (sqlite3_open_v2(path_text.c_str(), &implementation->connection_, flags, nullptr) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(implementation->connection_, std::format("open database {}", path_text)));
   }
 
-  sqlite3_extended_result_codes(implementation->connection, 1);
-  if (sqlite3_busy_timeout(implementation->connection, static_cast<int>(configuration.busy_timeout_.count())) != SQLITE_OK) {
-    return std::unexpected(sqlite_error(implementation->connection, "configure busy timeout"));
+  sqlite3_extended_result_codes(implementation->connection_, 1);
+  if (sqlite3_busy_timeout(implementation->connection_, static_cast<int>(configuration.busy_timeout_.count())) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(implementation->connection_, "configure busy timeout"));
   }
-  if (auto result = execute_sql(implementation->connection, "PRAGMA foreign_keys = ON", "enable foreign keys"); !result) {
+  if (auto result = execute_sql(implementation->connection_, "PRAGMA foreign_keys = ON", "enable foreign keys"); !result) {
     return std::unexpected(std::move(result.error()));
   }
-  if (auto result = configure_journal(implementation->connection); !result) {
+  if (auto result = configure_journal(implementation->connection_); !result) {
     return std::unexpected(std::move(result.error()));
   }
   auto const* synchronous =
       configuration.durability_ == durability::full ? "PRAGMA synchronous = FULL" : "PRAGMA synchronous = NORMAL";
-  if (auto result = execute_sql(implementation->connection, synchronous, "configure synchronous durability"); !result) {
+  if (auto result = execute_sql(implementation->connection_, synchronous, "configure synchronous durability"); !result) {
     return std::unexpected(std::move(result.error()));
   }
   return database(std::move(implementation));
 }
 
 auto database::is_open() const noexcept -> bool {
-  return _impl != nullptr && _impl->connection != nullptr;
+  return _impl != nullptr && _impl->connection_ != nullptr;
 }
 
 auto database::path() const noexcept -> std::filesystem::path const& {
   static std::filesystem::path const empty_path;
-  return _impl == nullptr ? empty_path : _impl->path;
+  return _impl == nullptr ? empty_path : _impl->path_;
 }
 
 auto database::native_handle() const noexcept -> sqlite3* {
-  return _impl == nullptr ? nullptr : _impl->connection;
+  return _impl == nullptr ? nullptr : _impl->connection_;
 }
 
 auto database::close() -> std::expected<void, error> {
   if (!is_open()) {
     return {};
   }
-  forget_connection(_impl->connection);
-  if (sqlite3_close(_impl->connection) != SQLITE_OK) {
-    return std::unexpected(sqlite_error(_impl->connection, "close database"));
+  forget_connection(_impl->connection_);
+  if (sqlite3_close(_impl->connection_) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(_impl->connection_, "close database"));
   }
-  _impl->connection = nullptr;
+  _impl->connection_ = nullptr;
   return {};
 }
 
@@ -790,9 +793,9 @@ auto database::close() -> std::expected<void, error> {
 
 /// @cond internal
 struct migrator::impl {
-  std::filesystem::path         source;
-  std::string                   table;
-  std::vector<loaded_migration> migrations;
+  std::filesystem::path         source_;
+  std::string                   table_;
+  std::vector<loaded_migration> migrations_;
 };
 /// @endcond
 
@@ -875,23 +878,23 @@ auto migrator::run(database& target) const -> std::expected<std::size_t, error> 
     return std::unexpected(error(error_code::closed, "cannot migrate a closed database"));
   }
   auto* connection = target.native_handle();
-  if (auto result = ensure_version_table(connection, _impl->table); !result) {
+  if (auto result = ensure_version_table(connection, _impl->table_); !result) {
     return std::unexpected(std::move(result.error()));
   }
-  auto applied = read_applied(connection, _impl->table);
+  auto applied = read_applied(connection, _impl->table_);
   if (!applied) {
     return std::unexpected(std::move(applied.error()));
   }
-  if (auto result = validate_applied(_impl->migrations, *applied); !result) {
+  if (auto result = validate_applied(_impl->migrations_, *applied); !result) {
     return std::unexpected(std::move(result.error()));
   }
 
   std::size_t applied_count = 0;
-  for (auto const& migration : _impl->migrations) {
-    if (std::ranges::find(*applied, migration.version, &applied_migration::version) != applied->end()) {
+  for (auto const& migration : _impl->migrations_) {
+    if (std::ranges::find(*applied, migration.version_, &applied_migration::version_) != applied->end()) {
       continue;
     }
-    if (auto result = apply_one(connection, _impl->table, migration); !result) {
+    if (auto result = apply_one(connection, _impl->table_, migration); !result) {
       return std::unexpected(std::move(result.error()));
     }
     ++applied_count;
@@ -904,26 +907,26 @@ auto migrator::revert(database& target) const -> std::expected<std::optional<std
     return std::unexpected(error(error_code::closed, "cannot migrate a closed database"));
   }
   auto* connection = target.native_handle();
-  if (auto result = ensure_version_table(connection, _impl->table); !result) {
+  if (auto result = ensure_version_table(connection, _impl->table_); !result) {
     return std::unexpected(std::move(result.error()));
   }
-  auto applied = read_applied(connection, _impl->table);
+  auto applied = read_applied(connection, _impl->table_);
   if (!applied) {
     return std::unexpected(std::move(applied.error()));
   }
-  if (auto result = validate_applied(_impl->migrations, *applied); !result) {
+  if (auto result = validate_applied(_impl->migrations_, *applied); !result) {
     return std::unexpected(std::move(result.error()));
   }
   if (applied->empty()) {
     return std::optional<std::int64_t>{};
   }
 
-  auto const  version   = applied->back().version;
-  auto const* migration = find_migration(_impl->migrations, version);
+  auto const  version   = applied->back().version_;
+  auto const* migration = find_migration(_impl->migrations_, version);
   if (migration == nullptr) {
     return std::unexpected(error(error_code::missing_migration, std::format("cannot revert missing migration {}", version)));
   }
-  if (auto result = revert_one(connection, _impl->table, *migration); !result) {
+  if (auto result = revert_one(connection, _impl->table_, *migration); !result) {
     return std::unexpected(std::move(result.error()));
   }
   return std::optional<std::int64_t>{version};
@@ -934,24 +937,24 @@ auto migrator::status(database& target) const -> std::expected<std::vector<migra
     return std::unexpected(error(error_code::closed, "cannot inspect a closed database"));
   }
   auto* connection = target.native_handle();
-  if (auto result = ensure_version_table(connection, _impl->table); !result) {
+  if (auto result = ensure_version_table(connection, _impl->table_); !result) {
     return std::unexpected(std::move(result.error()));
   }
-  auto applied = read_applied(connection, _impl->table);
+  auto applied = read_applied(connection, _impl->table_);
   if (!applied) {
     return std::unexpected(std::move(applied.error()));
   }
-  if (auto result = validate_applied(_impl->migrations, *applied); !result) {
+  if (auto result = validate_applied(_impl->migrations_, *applied); !result) {
     return std::unexpected(std::move(result.error()));
   }
 
   std::vector<migration_status> statuses;
-  statuses.reserve(_impl->migrations.size());
-  for (auto const& migration : _impl->migrations) {
+  statuses.reserve(_impl->migrations_.size());
+  for (auto const& migration : _impl->migrations_) {
     statuses.push_back(migration_status{
-        .version_     = migration.version,
-        .description_ = migration.description,
-        .applied_     = std::ranges::find(*applied, migration.version, &applied_migration::version) != applied->end(),
+        .version_     = migration.version_,
+        .description_ = migration.description_,
+        .applied_     = std::ranges::find(*applied, migration.version_, &applied_migration::version_) != applied->end(),
     });
   }
   return statuses;
@@ -959,11 +962,11 @@ auto migrator::status(database& target) const -> std::expected<std::vector<migra
 
 auto migrator::source() const noexcept -> std::filesystem::path const& {
   static std::filesystem::path const empty_path;
-  return _impl == nullptr ? empty_path : _impl->source;
+  return _impl == nullptr ? empty_path : _impl->source_;
 }
 
 auto migrator::table() const noexcept -> std::string_view {
-  return _impl == nullptr ? std::string_view{} : std::string_view{_impl->table};
+  return _impl == nullptr ? std::string_view{} : std::string_view{_impl->table_};
 }
 
 } // namespace centurion::engine::store::sqlite

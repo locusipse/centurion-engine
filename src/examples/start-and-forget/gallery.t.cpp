@@ -16,12 +16,12 @@ namespace rt      = centurion::engine::runtime;
 namespace st      = centurion::engine::store;
 
 struct fixture {
-  example::support::scratch_directory       space{"start-and-forget"};
-  std::filesystem::path                     database = space.path() / "engine.db";
-  centurion::engine::async::thread_executor executor;
-  rt::runtime                               host;
+  example::support::scratch_directory       space_{"start-and-forget"};
+  std::filesystem::path                     database_ = space_.path() / "engine.db";
+  centurion::engine::async::thread_executor executor_;
+  rt::runtime                               host_;
 
-  fixture() : host(open(database, executor)) {
+  fixture() : host_(open(database_, executor_)) {
   }
 
   static auto open(std::filesystem::path const& database, centurion::engine::async::executor& on) -> rt::runtime {
@@ -39,28 +39,28 @@ struct fixture {
 TEST_CASE("start-and-forget completes the ingest and leaves the warm-up to run on its own", "[example][start_and_forget]") {
   auto test   = fixture{};
   auto ingest = rt::start_bundle_run(
-      test.host, {.name_ = "ingest", .input_json_ = R"({"gallery":"summer"})", .principal_ = "local", .request_key_ = "one"});
+      test.host_, {.name_ = "ingest", .input_json_ = R"({"gallery":"summer"})", .principal_ = "local", .request_key_ = "one"});
   REQUIRE(ingest.has_value());
-  REQUIRE(test.host.start().has_value()); // after the start: one scheduler for both runs
-  auto const ingested = example::support::settle(test.host, ingest->id_);
+  REQUIRE(test.host_.start().has_value()); // after the start: one scheduler for both runs
+  auto const ingested = example::support::settle(test.host_, ingest->id_);
   REQUIRE(ingested.has_value());
   CHECK(ingested->status_ == st::run_status::completed);
   REQUIRE(ingested->result_json_.has_value());
   auto const warmup_run = example::support::member<std::string>(*ingested->result_json_, "warmup_run");
   REQUIRE(warmup_run.has_value());
 
-  auto const warmed = example::support::settle(test.host, *warmup_run);
+  auto const warmed = example::support::settle(test.host_, *warmup_run);
   REQUIRE(warmed.has_value());
   CHECK(warmed->status_ == st::run_status::completed);
   CHECK(warmed->result_json_ == R"({"gallery":"summer","warmed":3})");
-  CHECK(test.host.stop().has_value());
+  CHECK(test.host_.stop().has_value());
 }
 
 TEST_CASE("start-and-forget starts one warm-up per parent, however often it is asked", "[example][start_and_forget]") {
   auto       test   = fixture{};
-  auto const first  = example::start_and_forget::start_warmup(test.database, "parent-1", "summer");
-  auto const second = example::start_and_forget::start_warmup(test.database, "parent-1", "summer");
-  auto const other  = example::start_and_forget::start_warmup(test.database, "parent-2", "summer");
+  auto const first  = example::start_and_forget::start_warmup(test.database_, "parent-1", "summer");
+  auto const second = example::start_and_forget::start_warmup(test.database_, "parent-1", "summer");
+  auto const other  = example::start_and_forget::start_warmup(test.database_, "parent-2", "summer");
   REQUIRE(first.has_value());
   REQUIRE(second.has_value());
   REQUIRE(other.has_value());

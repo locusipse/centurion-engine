@@ -33,8 +33,8 @@ auto run_control_repository::control(const run_control_request& request) -> std:
   auto ledger = admit_engine_request(connection, request.request_, "run.control", request.requested_at_, true);
   if (!ledger)
     return std::unexpected(std::move(ledger.error()));
-  if (ledger->replay_ref) {
-    auto replay = replay_control_outcome(*_database, connection, ledger->row_id);
+  if (ledger->replay_ref_) {
+    auto replay = replay_control_outcome(*_database, connection, ledger->row_id_);
     if (!replay)
       return std::unexpected(std::move(replay.error()));
     if (auto committed = transaction.commit("commit run control replay"); !committed)
@@ -46,7 +46,7 @@ auto run_control_repository::control(const run_control_request& request) -> std:
                            : code == error_code::conflict     ? "conflict"
                            : code == error_code::invalid_data ? "invalid_argument"
                                                               : "failed_precondition";
-    if (auto failed = fail_engine_request(connection, ledger->row_id, {.error_code_ = wire_code, .error_message_ = message},
+    if (auto failed = fail_engine_request(connection, ledger->row_id_, {.error_code_ = wire_code, .error_message_ = message},
                                           request.requested_at_);
         !failed)
       return std::unexpected(std::move(failed.error()));
@@ -64,7 +64,7 @@ auto run_control_repository::control(const run_control_request& request) -> std:
     return std::unexpected(std::move(tree.error()));
   if (tree->empty())
     return finish_failure(error_code::not_found, "workflow run does not exist");
-  auto& root = tree->front().run;
+  auto& root = tree->front().run_;
   if (root.last_event_sequence_ != request.expected_event_sequence_)
     return finish_failure(error_code::conflict, "workflow run event sequence changed");
 
@@ -166,7 +166,7 @@ FROM workflow_events WHERE run_id = ?1 ORDER BY sequence DESC LIMIT 1
       return finish_failure(error_code::invalid_state, "workflow run cannot accept pause intent");
     std::set<std::string> blocked;
     for (auto& entry : *tree) {
-      auto& run = entry.run;
+      auto& run = entry.run_;
       if ((run.parent_run_id_ && blocked.contains(*run.parent_run_id_)) || is_terminal(run.status_) || run.control_intent_) {
         blocked.insert(run.id_);
         continue;
@@ -218,7 +218,7 @@ LIMIT 1
     if (sqlite3_step(unresolved.get()) == SQLITE_ROW)
       return finish_failure(error_code::invalid_state, "workflow pause lineage has unresolved reconciliation");
     for (auto iterator = tree->rbegin(); iterator != tree->rend(); ++iterator) {
-      auto& run = iterator->run;
+      auto& run = iterator->run_;
       if (run.control_intent_ != run_control_intent::pause || run.control_origin_run_id_ != root.id_)
         continue;
       if (run.status_ != run_status::paused)
@@ -297,7 +297,7 @@ WHERE id = ?2 AND status = 'paused' AND control_intent = 'pause'
     }
   } else if (!achieved_state && request.operation_ == run_control_operation::cancel) {
     for (auto& entry : *tree) {
-      auto& run = entry.run;
+      auto& run = entry.run_;
       if (is_terminal(run.status_))
         continue;
       statement update;
@@ -541,9 +541,9 @@ WHERE id = ?3 AND status = 'pending'
                                            .replayed_                = false,
                                            .achieved_state_          = achieved_state,
                                            .quiesced_                = quiesced};
-  if (auto stored = store_control_outcome(connection, ledger->row_id, request.operation_, result); !stored)
+  if (auto stored = store_control_outcome(connection, ledger->row_id_, request.operation_, result); !stored)
     return std::unexpected(std::move(stored.error()));
-  if (auto completed = complete_engine_request(connection, ledger->row_id, request.run_id_, std::nullopt, request.requested_at_);
+  if (auto completed = complete_engine_request(connection, ledger->row_id_, request.run_id_, std::nullopt, request.requested_at_);
       !completed)
     return std::unexpected(std::move(completed.error()));
   if (auto committed = transaction.commit("commit run control"); !committed)
@@ -576,7 +576,7 @@ auto run_control_repository::quiesce(const run_quiescence_request& request) -> s
   std::map<std::string, std::uint64_t> high_watermarks;
   std::size_t                          quiesced = 0;
   for (auto iterator = tree->rbegin(); iterator != tree->rend(); ++iterator) {
-    auto& run = iterator->run;
+    auto& run = iterator->run_;
     if (run.control_intent_ != run_control_intent::pause || run.status_ == run_status::paused)
       continue;
     if (!request.evaluator_drained_run_ids_.contains(run.id_))

@@ -595,10 +595,10 @@ auto bundle_repository::fail_request(const request_identity& request, const requ
   if (!admitted) {
     return std::unexpected(std::move(admitted.error()));
   }
-  if (admitted->replay_ref) {
+  if (admitted->replay_ref_) {
     return std::unexpected(error(error_code::conflict, "request key already has a successful durable outcome"));
   }
-  if (auto failed = fail_engine_request(connection, admitted->row_id, failure, completed_at); !failed) {
+  if (auto failed = fail_engine_request(connection, admitted->row_id_, failure, completed_at); !failed) {
     return std::unexpected(std::move(failed.error()));
   }
   if (auto committed = transaction.commit("commit durable bundle admission failure"); !committed) {
@@ -626,13 +626,13 @@ auto bundle_repository::replay_start(const request_identity& request) const -> s
   }
   // Exactly the fence admission applies, so reading ahead of admission never
   // admits an identity admission itself would refuse.
-  if ((**recorded).operation != "bundle.start" || (**recorded).operation_digest != request.operation_digest_) {
+  if ((**recorded).operation_ != "bundle.start" || (**recorded).operation_digest_ != request.operation_digest_) {
     return std::unexpected(error(error_code::conflict, "request key was already used for a different operation"));
   }
-  if ((**recorded).status != "completed" || !(**recorded).outcome_ref) {
+  if ((**recorded).status_ != "completed" || !(**recorded).outcome_ref_) {
     return std::optional<std::string>{};
   }
-  return std::optional<std::string>(std::move(*(**recorded).outcome_ref));
+  return std::optional<std::string>(std::move(*(**recorded).outcome_ref_));
 }
 
 auto bundle_repository::admission(std::string_view run_id) const -> std::expected<std::optional<bundle_run_admission>, error> {

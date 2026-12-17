@@ -794,32 +794,32 @@ namespace {
 
 // One owned run driven through signals: sends, receives and settlement against a single database.
 struct signal_fixture {
-  centurion::engine::store::testing::memory_database workspace{"signals"};
-  centurion::engine::store::database                 database{open_database(workspace.database_path())};
-  centurion::engine::store::workflow_repository      workflows{database};
-  centurion::engine::store::activity_repository      activities{database};
-  std::string                                        run_id{"019a0000-0000-7000-8000-000000000010"};
-  std::uint64_t                                      next{0x700};
-  std::int64_t                                       clock{10};
+  centurion::engine::store::testing::memory_database workspace_{"signals"};
+  centurion::engine::store::database                 database_{open_database(workspace_.database_path())};
+  centurion::engine::store::workflow_repository      workflows_{database_};
+  centurion::engine::store::activity_repository      activities_{database_};
+  std::string                                        run_id_{"019a0000-0000-7000-8000-000000000010"};
+  std::uint64_t                                      next_{0x700};
+  std::int64_t                                       clock_{10};
 
   signal_fixture() {
-    REQUIRE(migrations().run(database).has_value());
-    REQUIRE(workflows.insert_definition(definition()).has_value());
-    REQUIRE(workflows.create_run(new_run(run_id, "019a0000-0000-7000-8000-000000000011")).has_value());
-    REQUIRE(workflows
-                .transition_run(transition(run_id, centurion::engine::store::run_status::pending, 1,
+    REQUIRE(migrations().run(database_).has_value());
+    REQUIRE(workflows_.insert_definition(definition()).has_value());
+    REQUIRE(workflows_.create_run(new_run(run_id_, "019a0000-0000-7000-8000-000000000011")).has_value());
+    REQUIRE(workflows_
+                .transition_run(transition(run_id_, centurion::engine::store::run_status::pending, 1,
                                            centurion::engine::store::run_status::runnable, id(), 2))
                 .has_value());
-    link_console(workspace.database_path(), run_id);
+    link_console(workspace_.database_path(), run_id_);
     run_again();
   }
 
   auto id() -> std::string {
-    return std::format("019a0000-0000-7000-8000-{:012x}", next++);
+    return std::format("019a0000-0000-7000-8000-{:012x}", next_++);
   }
 
   auto current() -> centurion::engine::store::workflow_run {
-    auto run = workflows.run(run_id);
+    auto run = workflows_.run(run_id_);
     REQUIRE(run.has_value());
     REQUIRE(run->has_value());
     return **run;
@@ -829,9 +829,9 @@ struct signal_fixture {
   auto run_again() -> void {
     auto const now = current();
     REQUIRE(now.status_ == centurion::engine::store::run_status::runnable);
-    REQUIRE(workflows
-                .transition_run(transition(run_id, centurion::engine::store::run_status::runnable, now.last_event_sequence_,
-                                           centurion::engine::store::run_status::running, id(), ++clock))
+    REQUIRE(workflows_
+                .transition_run(transition(run_id_, centurion::engine::store::run_status::runnable, now.last_event_sequence_,
+                                           centurion::engine::store::run_status::running, id(), ++clock_))
                 .has_value());
   }
 
@@ -839,35 +839,35 @@ struct signal_fixture {
       -> std::expected<centurion::engine::store::signal_send_result, centurion::engine::store::error> {
     auto request   = identity(std::move(key), 's', "SendSignal" + name + payload);
     request.scope_ = std::move(scope);
-    return workflows.send_signal({.lineage_ref_    = "019a0000-0000-7000-8000-000000000080",
-                                  .run_id_         = run_id,
-                                  .name_           = std::move(name),
-                                  .payload_json_   = std::move(payload),
-                                  .signal_id_      = id(),
-                                  .event_id_       = id(),
-                                  .correlation_id_ = "019a0000-0000-7000-8000-000000000090",
-                                  .sent_at_        = at(++clock),
-                                  .request_        = std::move(request)});
+    return workflows_.send_signal({.lineage_ref_    = "019a0000-0000-7000-8000-000000000080",
+                                   .run_id_         = run_id_,
+                                   .name_           = std::move(name),
+                                   .payload_json_   = std::move(payload),
+                                   .signal_id_      = id(),
+                                   .event_id_       = id(),
+                                   .correlation_id_ = "019a0000-0000-7000-8000-000000000090",
+                                   .sent_at_        = at(++clock_),
+                                   .request_        = std::move(request)});
   }
 
   auto receive(std::string key, std::string name, std::optional<std::int64_t> timeout_ms = std::nullopt)
       -> centurion::engine::store::workflow_run {
-    auto received = workflows.request_signal({.run_id_             = run_id,
-                                              .expected_sequence_  = current().last_event_sequence_,
-                                              .command_key_        = std::move(key),
-                                              .name_               = std::move(name),
-                                              .timeout_ms_         = timeout_ms,
-                                              .requested_event_id_ = id(),
-                                              .outcome_event_id_   = id(),
-                                              .correlation_id_     = "019a0000-0000-7000-8000-000000000090",
-                                              .created_at_         = at(++clock)});
+    auto received = workflows_.request_signal({.run_id_             = run_id_,
+                                               .expected_sequence_  = current().last_event_sequence_,
+                                               .command_key_        = std::move(key),
+                                               .name_               = std::move(name),
+                                               .timeout_ms_         = timeout_ms,
+                                               .requested_event_id_ = id(),
+                                               .outcome_event_id_   = id(),
+                                               .correlation_id_     = "019a0000-0000-7000-8000-000000000090",
+                                               .created_at_         = at(++clock_)});
     INFO((received ? std::string_view{} : received.error().message()));
     REQUIRE(received.has_value());
     return *received;
   }
 
   auto last_event() -> centurion::engine::store::workflow_event {
-    auto history = workflows.events(run_id);
+    auto history = workflows_.events(run_id_);
     REQUIRE(history.has_value());
     REQUIRE_FALSE(history->empty());
     return history->back();
@@ -909,7 +909,7 @@ TEST_CASE("signals queue outside history, receives consume the oldest, and a sen
   // Nothing left: the run waits, with no deadline, and a send delivers to it in the same transaction.
   CHECK(test.receive("third", "photos.added").status_ == run_status::waiting_signal);
   CHECK(test.last_event().event_type_ == "signal.requested");
-  CHECK(test.activities.next_deadline().value() == std::nullopt);
+  CHECK(test.activities_.next_deadline().value() == std::nullopt);
   auto third = test.send("webhook-3", "photos.added", R"({"n":3})");
   REQUIRE(third.has_value());
   CHECK(third->delivered_);
@@ -921,7 +921,7 @@ TEST_CASE("signals queue outside history, receives consume the oldest, and a sen
   REQUIRE(again.has_value());
   CHECK(again->replayed_);
   CHECK(again->signal_id_ == first->signal_id_);
-  auto const inbox = test.workflows.signals(test.run_id);
+  auto const inbox = test.workflows_.signals(test.run_id_);
   REQUIRE(inbox.has_value());
   REQUIRE(inbox->size() == 3U);
   CHECK(std::ranges::all_of(*inbox, &centurion::engine::store::workflow_signal::consumed_));
@@ -939,10 +939,10 @@ TEST_CASE("a receive polls with a zero timeout, times out at its deadline, and b
 
   auto const waiting = test.receive("wait", "nudge", 100);
   REQUIRE(waiting.status_ == run_status::waiting_signal);
-  auto const deadline = test.activities.next_deadline().value();
+  auto const deadline = test.activities_.next_deadline().value();
   REQUIRE(deadline.has_value());
-  CHECK(test.workflows.settle_signal_waits(*deadline - std::chrono::milliseconds{1}, test.ids()).value() == 0U);
-  CHECK(test.workflows.settle_signal_waits(*deadline, test.ids()).value() == 1U);
+  CHECK(test.workflows_.settle_signal_waits(*deadline - std::chrono::milliseconds{1}, test.ids()).value() == 0U);
+  CHECK(test.workflows_.settle_signal_waits(*deadline, test.ids()).value() == 1U);
   CHECK(test.current().status_ == run_status::runnable);
   CHECK(test.last_event().event_type_ == "signal.timed_out");
   CHECK(test.last_event().command_key_ == std::optional<std::string>{"wait"});
@@ -958,22 +958,22 @@ TEST_CASE("a receive polls with a zero timeout, times out at its deadline, and b
   CHECK(stranger.error().code() == error_code::not_found);
 
   // A full inbox refuses the next send.
-  execute(test.workspace.database_path(), std::format(R"sql(
+  execute(test.workspace_.database_path(), std::format(R"sql(
 with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000)
 insert into workflow_signals (id, run_id, ordinal, name, payload_json, payload_sha256, status, sent_at)
 select printf('019a0000-0000-7000-8000-%012x', 4096 + i), '{}', 100 + i, 'flood', '{{}}', '{}', 'pending', 1 from n;
 )sql",
-                                                      test.run_id, std::string(64, '0')));
+                                                       test.run_id_, std::string(64, '0')));
   auto full = test.send("full", "nudge", "{}");
   REQUIRE_FALSE(full.has_value());
   CHECK(full.error().code() == error_code::invalid_state);
 
   // An ended run takes no signals.
   test.run_again();
-  auto finish         = transition(test.run_id, run_status::running, test.current().last_event_sequence_, run_status::completed,
-                                   test.id(), ++test.clock);
+  auto finish         = transition(test.run_id_, run_status::running, test.current().last_event_sequence_, run_status::completed,
+                                   test.id(), ++test.clock_);
   finish.result_json_ = "{}";
-  REQUIRE(test.workflows.transition_run(finish).has_value());
+  REQUIRE(test.workflows_.transition_run(finish).has_value());
   auto ended = test.send("ended", "nudge", "{}");
   REQUIRE_FALSE(ended.has_value());
   CHECK(ended.error().code() == error_code::invalid_state);
@@ -984,7 +984,7 @@ TEST_CASE("a paused receive only fills the inbox, resume delivers what arrived, 
   using enum centurion::engine::store::run_control_operation;
   using centurion::engine::store::run_status;
   signal_fixture                                   test;
-  centurion::engine::store::run_control_repository controls(test.database);
+  centurion::engine::store::run_control_repository controls(test.database_);
 
   REQUIRE(test.receive("wait", "nudge").status_ == run_status::waiting_signal);
   auto paused =
@@ -992,10 +992,10 @@ TEST_CASE("a paused receive only fills the inbox, resume delivers what arrived, 
   INFO((paused ? std::string_view{} : paused.error().message()));
   REQUIRE(paused.has_value());
   REQUIRE(controls
-              .quiesce({.run_id_                    = test.run_id,
+              .quiesce({.run_id_                    = test.run_id_,
                         .correlation_id_            = "019a0000-0000-7000-8000-000000000090",
                         .quiesced_at_               = at(51),
-                        .evaluator_drained_run_ids_ = {test.run_id},
+                        .evaluator_drained_run_ids_ = {test.run_id_},
                         .event_factory_             = factory()})
               .has_value());
   REQUIRE(test.current().status_ == run_status::paused);
@@ -1003,7 +1003,7 @@ TEST_CASE("a paused receive only fills the inbox, resume delivers what arrived, 
   auto queued = test.send("while-paused", "nudge", R"({"late":true})");
   REQUIRE(queued.has_value());
   CHECK_FALSE(queued->delivered_);
-  CHECK(test.workflows.settle_signal_waits(at(60), test.ids()).value() == 0U);
+  CHECK(test.workflows_.settle_signal_waits(at(60), test.ids()).value() == 0U);
 
   auto resumed =
       controls.control(request(resume, test.current().last_event_sequence_, "019a0000-0000-7000-8000-0000000000c1", 'h', 61));
@@ -1011,7 +1011,7 @@ TEST_CASE("a paused receive only fills the inbox, resume delivers what arrived, 
   REQUIRE(resumed.has_value());
   CHECK(resumed->run_.status_ == run_status::waiting_signal);
   // The next pass delivers what arrived during the pause.
-  CHECK(test.workflows.settle_signal_waits(at(62), test.ids()).value() == 1U);
+  CHECK(test.workflows_.settle_signal_waits(at(62), test.ids()).value() == 1U);
   CHECK(test.current().status_ == run_status::runnable);
   CHECK(test.last_event().payload_json_.contains(R"("payload":{"late":true})"));
 
@@ -1021,7 +1021,7 @@ TEST_CASE("a paused receive only fills the inbox, resume delivers what arrived, 
       controls.control(request(cancel, test.current().last_event_sequence_, "019a0000-0000-7000-8000-0000000000c2", 'i', 70));
   INFO((cancelled ? std::string_view{} : cancelled.error().message()));
   REQUIRE(cancelled.has_value());
-  CHECK(scalar(test.workspace.database_path(),
+  CHECK(scalar(test.workspace_.database_path(),
                "select count(*) from workflow_signal_waits where command_key = 'later' and status = 'cancelled'") == 1);
-  CHECK(test.workflows.settle_signal_waits(at(5'000), test.ids()).value() == 0U);
+  CHECK(test.workflows_.settle_signal_waits(at(5'000), test.ids()).value() == 0U);
 }
