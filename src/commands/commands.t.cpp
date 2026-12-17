@@ -253,9 +253,10 @@ TEST_CASE("an exception a command lets out is an error on stderr and exit code 1
 
 namespace {
 
-// A consumer whose tree outgrows the default profile (40 nodes, 8 options of 80 characters): every family, and two
+// A consumer whose tree outgrows the default profile (40 nodes, 8 options, 32-byte names, 80-byte help): every family, and two
 // groups of its own with six commands, in a profile it chose.
-constexpr etcli::capacities roomy{.max_text_          = 96,
+constexpr etcli::capacities roomy{.max_name_          = 32,
+                                  .max_text_          = 96,
                                   .max_aliases_       = 1,
                                   .max_candidates_    = 4,
                                   .max_options_       = 10,
