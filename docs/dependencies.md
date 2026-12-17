@@ -20,7 +20,7 @@ installed. The policy is in the
 | [Abseil](https://github.com/abseil/abseil-cpp) | 20260817.0 (LTS) | RE2 only (its own CMake; only the targets RE2 links are built) | `f7e05179df39c45434cad433f5783840bb3788ef322976f9138bc6b72b3a107d` |
 | [Glaze](https://github.com/stephenberry/glaze) | 9.1.0 | `centurion.engine.json` (header-only, implementation unit only) | `55f8a675397c505f9bee6c160e1c26b0085868f185d04d7a7727531fdbff4bd4` |
 | [Quill](https://github.com/odygrd/quill) | 13.1.0 | `centurion.engine.log`'s default sink | `a08b93bafc7e712b28eb47e4a1ed9b60fc01ac7fad3ce269f1f100560a506a85` |
-| [etcli-cpp](https://github.com/locusipse/etcli-cpp) | 0.1.0 | `centurion.engine.commands` and every binary built on it: its modules `etcli` and `etcli.run`, as `etcli::etcli` and `etcli::run` (its own CMake; tests off) | `1be8faa6a18090481a4be7c7eae4ef1bae79453902205e3b9cd94aefff9d3b2f` |
+| [etcli-cpp](https://github.com/locusipse/etcli-cpp) | 0.2.0 | `centurion.engine.commands` and every binary built on it: its modules `etcli` and `etcli.run`, as `etcli::etcli` and `etcli::run` (its own CMake; tests off) | `22b04f747f2cb3b8f6e696b021629169751b7c15de70ec131f3c43e91fb1bffb` |
 | Catch2 | 3.16.1 | tests only (`BUILD_TESTING`, top-level builds) | `d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d` |
 
 Botan is used only through `centurion.engine.crypto`, which generates a
@@ -54,7 +54,7 @@ binary. Catch2 is test-only and is not installed.
 |---|---|---|
 | Abseil | `licenses/absl/LICENSE` | `vendor/absl/7ef2/LICENSE` |
 | Botan | `licenses/botan/license.txt` | `vendor/botan/d9ea/license.txt` |
-| etcli-cpp | `licenses/etcli/LICENSE` | `vendor/etcli/3b55/LICENSE` |
+| etcli-cpp | `licenses/etcli/LICENSE` | `vendor/etcli/0610/LICENSE` |
 | Glaze | `licenses/glaze/LICENSE` | `vendor/glaze/30c4/LICENSE` |
 | Quill | `licenses/quill/LICENSE` | `vendor/quill/254b/LICENSE` |
 | RE2 | `licenses/re2/LICENSE` | `vendor/re2/6a04/LICENSE` |
