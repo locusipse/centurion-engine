@@ -63,7 +63,7 @@ ctest --preset debug -L unit
 Sanitizers apply to first-party targets and their tests only
 (`CENTURION_ENGINE_SANITIZER`, see [cmake/targets.cmake](../cmake/targets.cmake)). The `asan` test
 preset also sets `ASAN_OPTIONS=detect_leaks=1`: leak detection is on by
-default on Linux but not on macOS, and leaks found only in Linux CI are
+default on Linux but not on macOS, and leaks found only on Linux are
 slower to fix.
 
 `make test` runs the unit cases and then `scripts/check-test-discovery.sh`,

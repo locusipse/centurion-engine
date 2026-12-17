@@ -820,6 +820,5 @@ consumer with an activity and a bundle is the
 ## Not yet
 
 What the CLI doesn't do yet (`run history --follow`, bundles embedded in a
-consumer's binary, both planned in the [extraction plan](extraction-plan.md#4-the-engine-cli))
-is listed with the rest of the engine's unbuilt work in
+consumer's binary) is listed with the rest of the engine's unbuilt work in
 [use cases](use-cases.md#not-supported-yet).

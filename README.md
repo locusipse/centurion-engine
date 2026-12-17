@@ -59,7 +59,7 @@ To build the engine into your own program, see
   frozen contract: name and version, schema digests, effect class and
   required capabilities.
 - **`centurion-workflow`**, a CLI over one SQLite file. It migrates the
-  database, installs bundles, starts and follows runs, controls them, and
+  database, installs bundles, starts runs and waits on them, controls them, and
   replays and exports their history ([CLI](docs/cli.md)). It reads any
   consumer's database too.
 - **Libraries** a consumer can reuse: errors, JSON, logging, async

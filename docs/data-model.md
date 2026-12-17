@@ -435,7 +435,7 @@ its optional `lineage_ref` selects the arm:
 flowchart TD
   request["Request: principal = request scope, optional lineage_ref"]
   request --> names{"Names a lineage_ref?"}
-  names -- yes --> with["Match owner rows with<br/>run_id, principal and that exact lineage_ref<br/>(e.g. Centurion's console arm)"]
+  names -- yes --> with["Match owner rows with<br/>run_id, principal and that exact lineage_ref<br/>(e.g. a consumer's session arm)"]
   names -- no --> without["Match owner rows with<br/>run_id, principal and no lineage_ref<br/>(e.g. a bundle admission)"]
   with --> found{"A row matches?"}
   without --> found
@@ -686,20 +686,21 @@ stateDiagram-v2
 
 A consumer's own tables live in the same file and may reference engine
 tables; engine tables never reference consumer tables. For
-example, Centurion's console links a run and records its owner in the same
-transaction:
+example, a consumer that runs workflows for its own sessions links a run to
+a session and records the run's owner in the same transaction (the table
+names are illustrative):
 
 ```mermaid
 erDiagram
-  workflow_runs ||--o{ console_run_links : "consumer table references"
+  workflow_runs ||--o{ session_run_links : "consumer table references"
   workflow_runs ||--o{ run_owners : "engine table"
-  console_run_links {
-    text run_id FK "Centurion's table"
-    text console_session_id
+  session_run_links {
+    text run_id FK "the consumer's table"
+    text session_id
   }
   run_owners {
     text run_id FK
-    text lineage_kind "console"
-    text lineage_ref "the console session"
+    text lineage_kind "session"
+    text lineage_ref "the session"
   }
 ```
