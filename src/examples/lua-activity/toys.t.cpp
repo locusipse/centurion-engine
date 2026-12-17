@@ -70,8 +70,8 @@ TEST_CASE("lua-activity's retry reuses what finished and calls the clock afresh"
   CHECK(states(done.calls_) == std::vector<std::string>{"clock.now finished", "kv.get finished", "kv.get failed",
                                                         "clock.now memoized", "kv.get memoized", "kv.get finished",
                                                         "clock.now finished"});
-  CHECK(done.seen_->clock == 2);
-  CHECK(done.seen_->kv == 3);
+  CHECK(done.seen_->clock_ == 2);
+  CHECK(done.seen_->kv_ == 3);
 }
 
 TEST_CASE("lua-activity fails when an album isn't found", "[example][lua_activity]") {
