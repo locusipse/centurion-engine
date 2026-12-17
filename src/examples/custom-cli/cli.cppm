@@ -25,7 +25,8 @@ export inline constexpr commands::tree_defaults defaults{.database_variable_ = "
 /// is smaller than the profile of `centurion-workflow` (40 commands, `commands::tree_capacities`), and its compiled tree and
 /// every handler's type are smaller with it. A consumer with more commands than the default holds chooses a larger one in the
 /// same way.
-export inline constexpr etcli::capacities capacities{.max_text_          = 80,
+export inline constexpr etcli::capacities capacities{.max_name_          = 32,
+                                                     .max_text_          = 80,
                                                      .max_aliases_       = 1,
                                                      .max_candidates_    = 4,
                                                      .max_options_       = 6,
