@@ -618,15 +618,16 @@ inline constexpr commands::tree_defaults defaults{.database_variable_ = "CUSTOM_
 
 A tree is a template argument, so its size is a compile-time bound, a
 capacity profile (`etcli::capacities`): the most commands, options and
-positionals per command, and characters of help text it holds. The families, the
-shared options and `global_options` are generic over it (`db_family<Caps>()`,
+positionals per command, and characters of names and of help text it holds.
+The families, the shared options and `global_options` are generic over it (`db_family<Caps>()`,
 `global_options<defaults, Caps>()`, `declare_for<Caps>`), and the default,
 `tree_capacities`, is the one `centurion-workflow` uses, so a call without
 `<Caps>` gives that profile. A binary chooses its own when its tree is larger
 or smaller than the default; this one needs fewer commands (24):
 
 ```cpp
-inline constexpr etcli::capacities capacities{.max_text_          = 80,
+inline constexpr etcli::capacities capacities{.max_name_          = 32,
+                                                     .max_text_          = 80,
                                                      .max_aliases_       = 1,
                                                      .max_candidates_    = 4,
                                                      .max_options_       = 6,
@@ -806,9 +807,12 @@ A command may be both a command and the group of longer ones (`serve` and
 call without a subcommand with a usage error (exit 2) from `commands::group`.
 etcli refuses a tree with a command path or an option name declared twice
 (`etcli::valid`), and its capacity profile bounds it. The default profile
-(`tree_capacities`) holds 40 commands, 8 options and 3 positionals for each, and
-80 characters of help text; the root and the seven families use 33 of the
-commands. A consumer that needs more room, such as a binary with ten commands
+(`tree_capacities`) holds 40 commands, 8 options and 3 positionals for each,
+names and values of 32 characters (`max_name_`: command, option and variable
+names, defaults, candidates) and 80 characters of help text (`max_text_`:
+summaries and descriptions); the root and the seven families use 33 of the
+commands. The two bounds are separate, so a long help text does not widen every
+name in the tree. A consumer that needs more room, such as a binary with ten commands
 of its own beside every family, declares a profile with the sizes it needs and
 passes it to `declare_for`, the families and `global_options`
 (`commands.t.cpp` composes every family with two groups of its own in a

@@ -255,7 +255,8 @@ namespace {
 
 // A consumer whose tree outgrows the default profile (40 nodes, 8 options of 80 characters): every family, and two
 // groups of its own with six commands, in a profile it chose.
-constexpr etcli::capacities roomy{.max_text_          = 96,
+constexpr etcli::capacities roomy{.max_name_          = 32,
+                                  .max_text_          = 96,
                                   .max_aliases_       = 1,
                                   .max_candidates_    = 4,
                                   .max_options_       = 10,
