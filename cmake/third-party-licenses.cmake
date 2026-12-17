@@ -23,7 +23,7 @@ set(CENTURION_ENGINE_VENDOR_DIR "${_ce_licenses_vendor}" CACHE INTERNAL "")
 set(CENTURION_ENGINE_THIRD_PARTY_NOTICES
   absl    absl/7ef2/LICENSE
   botan   botan/d9ea/license.txt
-  etcli   etcli/3b55/LICENSE
+  etcli   etcli/0610/LICENSE
   glaze   glaze/30c4/LICENSE
   quill   quill/254b/LICENSE
   re2     re2/6a04/LICENSE
