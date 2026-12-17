@@ -25,7 +25,8 @@ read from that checkout. Where this plan goes beyond the code, it says so.
   over from Centurion. See the [source layout](../README.md#source-layout).
 - **Names:** modules `centurion.engine.*`, CLI binary `centurion-workflow`.
 - **The CLI runs the engine in-process** against one SQLite file. There is no
-  daemon, no gRPC and no TUI in the engine.
+  daemon, no gRPC and no TUI in the engine. (Superseded for the daemon:
+  `centurion-workflow serve` is the engine's daemon.)
 - **Consumers extend it:** they link the core and CLI libraries, register
   their own activities (through the existing `centurion.extension` registry)
   and their own CLI commands, ship their own Lua bundles, and build their own
@@ -90,14 +91,14 @@ re2, BoringSSL).
 
 The engine needs: **sqlite, lua, Botan (minimised) + uuidv7, Catch2** (no libuv: see [dependencies](dependencies.md)),
 plus public replacements for what the utility library provides (JSON, logging, argument
-parsing; see [dependencies](dependencies.md#planned-packages)). It drops gRPC, protobuf,
+parsing; see [dependencies](dependencies.md#current-packages)). It drops gRPC, protobuf,
 abseil, BoringSSL, curl and FTXUI.
 
 The utility library is a private library of Centurion's that the engine no longer uses; in this history its modules are
 written `utility.<name>`. The engine used
 `utility.error`, `utility.json`, `utility.log` and (for the CLI) `utility.argpcli`.
 **Decided:** the engine replaces them with first-party modules over public
-packages ([dependencies](dependencies.md#planned-packages)), which also removes the
+packages ([dependencies](dependencies.md#current-packages)), which also removes the
 blocker for a public release.
 
 ## 3. The boundary in detail
@@ -287,7 +288,7 @@ P5 can run in parallel with P6. Nothing in impulsor waits on P5.
 - **Engine versions are frozen per definition.** New host functions (G1) go
   on a new engine version. Existing definitions keep theirs.
 
-## 8. Open decisions (for the owner)
+## 8. Decisions taken since
 
 Decided on 2026-11-29: replace
 the utility library with public libraries; module names `centurion.engine.*`; CLI binary
@@ -295,12 +296,12 @@ the utility library with public libraries; module names `centurion.engine.*`; CL
 
 Open when the plan was written, answered since:
 
-4. Consumer schema (G6): a migration series in the same file, or a sidecar
+1. Consumer schema (G6): a migration series in the same file, or a sidecar
    file? Answered: the engine keeps its own version table and a read-only
    schema subset for consumers (still to be defined),
    and a consumer may keep its own migrations in the same file
    ([schema](schema.md)).
-5. Multi-file bundles (G2): concatenate at build time (no engine change), or
+2. Multi-file bundles (G2): concatenate at build time (no engine change), or
    frozen multi-file bundles with a sandboxed `require`? Answered: bundles carry
    Lua modules, frozen with the definition, loaded with `require` on
    `lua-5.5-v10`.
@@ -335,7 +336,7 @@ the state of the repository at that date.
 | `scheduler` | domain | (new) the pass and when it runs; replaces the workflow and activity supervisors and takes run-control reconciliation from `runtime` | after P4 | built |
 | `runtime` | domain | minimal composition (plan 3.4): recovery, bundle loading and starts, and starting the scheduler | P4 | built |
 | `client` | domain | (new) the daemon's C++ client: connect, handshake, call an operation, follow a run, and serve activities as a remote worker ([protocol](protocol.md)) | after P4 | built |
-| `transport` | domain | (new) the daemon lock and the Unix-socket server: handshake, principals, reads, following, mutations posted to the scheduler's thread, and remote workers through proxy extensions ([protocol](protocol.md)) | after P4 | phase 3 worker operations built |
+| `transport` | domain | (new) the daemon lock and the Unix-socket server: handshake, principals, reads, following, mutations posted to the scheduler's thread, and remote workers through proxy extensions ([protocol](protocol.md)) | after P4 | built |
 | `cli` | lib | `utility.argpcli` (over CLI11): command trees, global options, help and usage | P4 | removed: the commands are etcli-cpp trees |
 | `commands` | domain | (new) the command families, one per domain, for any binary ([CLI](cli.md#layout)) | after P4 | built |
 | `centurion-workflow` | cmd | (new) the engine's binary: every command family with its own defaults ([CLI](cli.md)) | P4 | built |

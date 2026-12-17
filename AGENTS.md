@@ -27,8 +27,8 @@ from those documents.
 | How it is built: layers, module names, where code goes | [src/CMakeLists.txt](src/CMakeLists.txt) (build order and allowed domain edges), [cmake/architecture.cmake](cmake/architecture.cmake) (the layer check), [README.md](README.md#source-layout) |
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
-| The `src/libs/` modules, and how `error`, `json` and `log` differ from the private utility library they replaced | [docs/libs/README.md](docs/libs/README.md) |
-| Third-party packages and how to add one | [docs/dependencies.md](docs/dependencies.md) + [vendor/README.md](vendor/README.md) |
+| The `src/libs/` modules, and how `error`, `json` and `log` differ from the earlier internal library they replaced | [docs/libs/README.md](docs/libs/README.md) |
+| Third-party packages, how to add one, and the licence notices a release ships | [docs/dependencies.md](docs/dependencies.md) + [vendor/README.md](vendor/README.md) |
 | Tables, relationships and state machines (with diagrams) | [docs/data-model.md](docs/data-model.md) |
 | The engine schema's migrations, and what consumers may do with it | [docs/schema.md](docs/schema.md), [shared SQL migration rules](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |
 | The `centurion-workflow` commands, exit codes, help and errors, handler layout, the Lua host surfaces, and building another binary (the commands are [etcli-cpp](https://github.com/locusipse/etcli-cpp) trees; a consumer adds commands to a family's group) | [docs/cli.md](docs/cli.md), [src/examples/custom-cli/README.md](src/examples/custom-cli/README.md) |
@@ -57,8 +57,9 @@ docs.
 
 ## Rules
 
-- **Engine boundary.** The engine never learns the words model, prompt,
-  token or tool. The test: if an application with no AI in it could not use
+- **Engine boundary.** The engine never learns the concepts model, prompt,
+  token or tool (an interaction's prompt and a cancellation token are
+  ordinary words here). The test: if an application with no AI in it could not use
   a feature, the feature belongs in Centurion, not in the engine.
 - Named modules and `import std;` for first-party code. Modules are
   `centurion.engine.<name>`, namespaces `centurion::engine::<name>`.
@@ -76,7 +77,8 @@ docs.
   `vendor/` with `git add -f`. Never `find_package`, submodules or git
   sources. Never modify a vendored tree.
 - Tests live next to the code as `*.t.cpp` (Catch2). Integration scenarios
-  go in `integration_tests/<domain>/`.
+  will go in `integration_tests/<domain>/` once the first suite lands; none
+  exists yet.
 - **ADR first** for anything that changes the durability or replay model,
   the schema's invariants, the Lua host surface or sandbox (each new
   capability lands on a new engine version), the concurrency topology, the
@@ -85,23 +87,20 @@ docs.
 - Schema changes add a reversible migration pair under `migrations/` and
   update [docs/schema.md](docs/schema.md) and the diagrams in
   [docs/data-model.md](docs/data-model.md) in the same change.
-- Moving code from Centurion must not change behaviour: move its tests with
-  it and keep them green.
 - **Telemetry is emitted at a commit point, never from replay**: a span or
   metric point about a step is made from its event in the store and emitted
   after the transaction commits
   ([libraries](docs/libs/README.md#the-run-lifecycles-signals)). A change
-  that adds something worth watching adds its panel to the maintainers'
-  telemetry dashboards, which are kept outside this repository.
+  that adds something worth watching names the signal in its pull request;
+  the maintainers add it to their dashboards.
 
 ## Workflow
 
 - Name branches as [git.md](https://github.com/locusipse/project-standards/blob/main/general/git.md#branches) says. Never commit to
   `main`. Open a draft PR using [the template](.github/pull_request_template.md);
-  the owner reviews and merges.
-- A change the maintainers plan carries a change ID `P-<number>`: the branch
-  description starts `p-<number>-` and the pull request title starts
-  `P-<number> `. A contribution from outside needs no ID; open an issue
+  a maintainer reviews and merges.
+- Maintainers may prefix branch names and pull request titles with an
+  internal change ID; a contribution from outside needs none. Open an issue
   first for anything that touches the rules above.
 - Conventional commit subjects (`feat(store): …`). Every commit carries a
   DCO `Signed-off-by:` line (`git commit -s`).

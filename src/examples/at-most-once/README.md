@@ -46,4 +46,4 @@ that crash parks the send like an ambiguous one.
 
 A parked send stays parked: no later process sends it again. Today the only
 way out is to cancel the run; settling it from outside evidence (an operator
-saying "it was sent") is gap G9.
+saying "it was sent") is not built yet.

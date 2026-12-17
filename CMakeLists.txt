@@ -34,11 +34,20 @@ include(GNUInstallDirs)
 include(cmake/dependencies.cmake)
 include(cmake/architecture.cmake)
 include(cmake/targets.cmake)
+include(cmake/third-party-licenses.cmake)
 if(PROJECT_IS_TOP_LEVEL)
   include(cmake/lint.cmake)
 endif()
 
 add_subdirectory(src)
+
+# The release ships the vendored packages' notices with centurion-workflow:
+# cmake --install <build> --component third-party-licenses.
+option(CENTURION_ENGINE_INSTALL_LICENSES
+  "Install the vendored packages' licence notices (component third-party-licenses)" ${PROJECT_IS_TOP_LEVEL})
+if(CENTURION_ENGINE_INSTALL_LICENSES)
+  centurion_engine_install_third_party_licenses(third-party-licenses)
+endif()
 
 centurion_engine_check_architecture()
 centurion_engine_write_test_manifest()

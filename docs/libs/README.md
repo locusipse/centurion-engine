@@ -3,18 +3,18 @@
 The engine's `src/libs/` modules: facilities with no workflow concepts. Each
 module's interface (`*.cppm`) documents its API; this page covers what the
 interfaces don't: why a module exists and how it differs from what it
-replaced. The layers and the module map are in the [source layout](../../README.md#source-layout).
+replaced. `error`, `json` and `log` replaced an earlier internal library. The layers and the module map are in the [source layout](../../README.md#source-layout).
 
 ## `centurion.engine.error`
 
 `basic_error<Code>`: the one classified-error carrier every module aliases
 (`using error = error::basic_error<error_code>;`), carried in
-`std::expected`. Same surface as the earlier private error type (`code()`, `message()`,
+`std::expected`. Same surface as the earlier error type (`code()`, `message()`,
 `location()`), so moved code changed only its import.
 
 ## `centurion.engine.json`
 
-Replaces the earlier private JSON module for the parts the engine uses: `document::parse`,
+Replaces the earlier JSON module for the parts the engine uses: `document::parse`,
 `value` (`type`, `get<T>`, `get_object`, `get_array`, `at_pointer`,
 `at_key`), `object` and `array` iteration, and `writer`. Parsing goes
 through Glaze's generic DOM; Glaze stays in the implementation unit.
@@ -36,7 +36,7 @@ What it keeps from that module:
 
 Where it differs, deliberately:
 
-| | earlier private module (simdjson) | `centurion.engine.json` |
+| | earlier module (simdjson) | `centurion.engine.json` |
 |---|---|---|
 | Maximum nesting | 1024 | 256 (Glaze's limit) |
 | Duplicate keys | kept; lookups return the first | one entry; the last occurrence wins, as in JavaScript and Python |
@@ -47,7 +47,7 @@ The tests in `src/libs/json/json.t.cpp` are the contract.
 
 ## `centurion.engine.log`
 
-Replaces the earlier private logging module for the engine: `trace` to `critical`, a minimum level
+Replaces the earlier logging module for the engine: `trace` to `critical`, a minimum level
 (`info` by default), and a replaceable sink. A consumer calls `set_sink` to
 route engine records into its own logging; without one, records go to stderr
 through Quill's background thread, which starts on the first record the
