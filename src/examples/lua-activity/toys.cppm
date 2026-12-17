@@ -13,8 +13,8 @@ namespace centurion::engine::example::lua_activity {
 
 /// How often each capability was really called; a reused call isn't counted.
 export struct counters {
-  std::atomic_int clock{}; ///< `clock.now` calls.
-  std::atomic_int kv{};    ///< `kv.get` calls.
+  std::atomic_int clock_{}; ///< `clock.now` calls.
+  std::atomic_int kv_{};    ///< `kv.get` calls.
 };
 
 /// The two toy capabilities:

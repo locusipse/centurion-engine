@@ -44,7 +44,7 @@ public:
     return _descriptor;
   }
   auto call(cap::capability_context, json::value, json::value) -> async::task<cap::call_outcome> override {
-    co_return value_of(std::format(R"({{"ms":{}}})", 1000 * ++_seen->clock));
+    co_return value_of(std::format(R"({{"ms":{}}})", 1000 * ++_seen->clock_));
   }
 };
 
@@ -60,7 +60,7 @@ public:
     return _descriptor;
   }
   auto call(cap::capability_context, json::value input, json::value limits) -> async::task<cap::call_outcome> override {
-    auto const k = ++_seen->kv;
+    auto const k = ++_seen->kv_;
     if (_busy_once && k == 2) {
       co_return std::unexpected(cap::capability_failure{.code_ = "busy", .message_ = "the store is busy", .retryable_ = true});
     }
