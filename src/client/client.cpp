@@ -225,6 +225,27 @@ auto connection::call(std::string_view op, std::string_view args_json, std::chro
   }
 }
 
+auto connection::end_stream(std::uint64_t id) -> void {
+  if (!send(wire::cancel{.id_ = id})) {
+    return;
+  }
+  // The daemon ends a cancelled stream at once; events already on the way come first. A daemon that does not answer
+  // within the bound leaves the stream to the connection's close.
+  auto const deadline = std::chrono::steady_clock::now() + stream_end_wait;
+  while (true) {
+    auto message = receive(deadline);
+    if (!message || std::holds_alternative<wire::connection_error>(*message)) {
+      return;
+    }
+    if (auto const* ended = std::get_if<wire::stream_end>(&*message); ended != nullptr && ended->id_ == id) {
+      return;
+    }
+    if (auto const* answer = std::get_if<wire::response>(&*message); answer != nullptr && answer->id_ == id) {
+      return;
+    }
+  }
+}
+
 auto connection::follow(std::string_view run_id, std::uint64_t after_sequence, bool until_settled,
                         std::function<bool(std::string_view event_json)> const& on_event, std::chrono::milliseconds timeout)
     -> std::expected<follow_end, error> {
@@ -249,6 +270,11 @@ auto connection::follow(std::string_view run_id, std::uint64_t after_sequence, b
   while (true) {
     auto message = receive(std::chrono::steady_clock::now() + timeout);
     if (!message) {
+      // A follow that times out ends its stream on the daemon before it returns: a stream left open counts against
+      // the connection's open requests, and a caller that follows in slices would exhaust them.
+      if (message.error().code() == error_code::timeout) {
+        end_stream(id);
+      }
       return std::unexpected(message.error());
     }
     if (auto const* failed = std::get_if<wire::connection_error>(&*message)) {

@@ -51,6 +51,9 @@ export struct follow_end {
   std::uint64_t    cursor_{};                           ///< The last sequence received: where to resume.
 };
 
+/// How long a follow that timed out waits for the daemon to end its cancelled stream.
+export inline constexpr auto stream_end_wait = std::chrono::seconds{5};
+
 /// One connection to a daemon. Move-only; destruction closes it.
 export class connection {
   int                _descriptor{-1};
@@ -61,6 +64,8 @@ export class connection {
   explicit connection(int descriptor);
   auto send(wire::client_message const& message) -> std::expected<void, error>;
   auto receive(std::chrono::steady_clock::time_point deadline) -> std::expected<wire::server_message, error>;
+  /// Cancels the stream @p id and reads until the daemon ends it, at most `stream_end_wait`.
+  auto end_stream(std::uint64_t id) -> void;
 
 public:
   /// Connects to @p socket and handshakes.
@@ -100,7 +105,8 @@ public:
   /// @param after_sequence The cursor: events after this sequence.
   /// @param until_settled Whether the stream ends once the run is settled.
   /// @param on_event Called with each event's JSON; returning false cancels the stream.
-  /// @param timeout The longest wait for the next message.
+  /// @param timeout The longest wait for the next message. A follow that waits longer cancels its stream on the daemon
+  ///        before it returns `timeout`, so a caller may follow again on the same connection as often as it needs.
   /// @return How the stream ended and its cursor, or the daemon's refusal (`not_found` for a run this principal
   ///         doesn't own), or a connection error.
   auto follow(std::string_view run_id, std::uint64_t after_sequence, bool until_settled,
