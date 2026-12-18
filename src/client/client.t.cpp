@@ -373,3 +373,35 @@ TEST_CASE("a hold keeps the daemon held while it lives, and releases on destruct
   }
   CHECK(holds() == 0);
 }
+
+// A follow that times out ends its stream on the daemon before it returns. A long wait follows in slices, each one a
+// follow that may time out; a slice left open on the daemon would count against the connection's open requests until
+// the daemon refused every further request with resource_exhausted.
+TEST_CASE("a follow that times out cancels its stream, so slices never exhaust the open requests", "[client][follow]") {
+  auto       served = served_daemon{transport::serve_options{.max_in_flight_ = 4}};
+  auto const run    = served.start("owner");
+  auto       opened = client::connection::open(served.socket(), {.scope_ = "owner", .client_ = "client-test", .timeout_ = 5s});
+  REQUIRE(opened.has_value());
+
+  // Twice the connection's limit of slices, each over a run that waits on a signal and so never ends in the slice.
+  auto cursor = std::uint64_t{0};
+  for (auto slice = 0; slice < 8; ++slice) {
+    CAPTURE(slice);
+    auto ended = opened->follow(
+        run, cursor, true,
+        [&](std::string_view event) {
+          cursor = sequence_of(event);
+          return true;
+        },
+        50ms);
+    REQUIRE_FALSE(ended.has_value());
+    CHECK(ended.error().code() == client::error_code::timeout);
+  }
+  // The connection still answers, and a last follow sees the run to its end.
+  auto listed = opened->call("run.list");
+  REQUIRE(listed.has_value());
+  served.signal(run, "owner");
+  auto ended = opened->follow(run, cursor, true, [](std::string_view) { return true; });
+  REQUIRE(ended.has_value());
+  CHECK(ended->reason_ == wire::end_reason::terminal);
+}

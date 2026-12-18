@@ -102,7 +102,11 @@ After the handshake, every frame has a `type`:
 | `error` | daemon | `code`, `message`, `details` | a connection error; the daemon closes after it |
 
 Requests are multiplexed. A connection may have up to `max_in_flight` open at
-once, and responses may come back in any order.
+once, and responses may come back in any order. A stream stays open until its
+`end`: a client that stops waiting for one sends `cancel` and reads to its
+`end`, or the stream keeps counting against `max_in_flight`. The engine's
+client does this when a follow times out, so a `--wait` that follows a run in
+slices never runs out of requests however long the run takes.
 
 An `error`, in a response or as a frame, is
 `{"code", "message", "details"}`. `details` is an object. The codes are:
