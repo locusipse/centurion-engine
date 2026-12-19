@@ -642,9 +642,10 @@ auto bundle_repository::admission(std::string_view run_id) const -> std::expecte
   auto*     connection = _database->native_handle();
   statement query;
   if (auto prepared = query.prepare(connection, R"sql(
-SELECT run_id, bundle_id, principal, engine_request_id, admitted_at
-FROM bundle_run_admissions
-WHERE run_id = ?1
+SELECT a.run_id, a.bundle_id, a.principal, a.engine_request_id, a.admitted_at, r.request_key
+FROM bundle_run_admissions AS a
+JOIN engine_requests AS r ON r.id = a.engine_request_id
+WHERE a.run_id = ?1
 )sql");
       !prepared) {
     return std::unexpected(std::move(prepared.error()));
@@ -659,10 +660,11 @@ WHERE run_id = ?1
   if (step != SQLITE_ROW) {
     return std::unexpected(sqlite_error(connection, "read bundle run admission"));
   }
-  auto id        = required_text(query.get(), 0, "bundle_run_admissions.run_id");
-  auto bundle_id = required_text(query.get(), 1, "bundle_run_admissions.bundle_id");
-  auto principal = required_text(query.get(), 2, "bundle_run_admissions.principal");
-  if (!id || !bundle_id || !principal) {
+  auto id          = required_text(query.get(), 0, "bundle_run_admissions.run_id");
+  auto bundle_id   = required_text(query.get(), 1, "bundle_run_admissions.bundle_id");
+  auto principal   = required_text(query.get(), 2, "bundle_run_admissions.principal");
+  auto request_key = required_text(query.get(), 5, "engine_requests.request_key");
+  if (!id || !bundle_id || !principal || !request_key) {
     return std::unexpected(error(error_code::sqlite, "bundle run admission row is malformed"));
   }
   return std::optional<bundle_run_admission>{bundle_run_admission{
@@ -670,6 +672,7 @@ WHERE run_id = ?1
       .bundle_id_         = std::move(*bundle_id),
       .principal_         = std::move(*principal),
       .engine_request_id_ = sqlite3_column_int64(query.get(), 3),
+      .request_key_       = std::move(*request_key),
       .admitted_at_       = from_milliseconds(sqlite3_column_int64(query.get(), 4)),
   }};
 }

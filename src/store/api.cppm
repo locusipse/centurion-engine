@@ -2143,6 +2143,7 @@ export struct bundle_run_admission {
   std::string  bundle_id_;         /**< Frozen bundle that admitted the run. */
   std::string  principal_;         /**< Authenticated admitting principal. */
   std::int64_t engine_request_id_; /**< The engine request row it is fenced to. */
+  std::string  request_key_;       /**< The key the admitting start carried, under the principal's scope. */
   timestamp    admitted_at_;       /**< Admission commit time. */
 };
 
@@ -2367,8 +2368,8 @@ public:
   [[nodiscard]] auto replay_start(const request_identity& request) const -> std::expected<std::optional<std::string>, error>;
 
   /**
-   * @brief Read the bundle admission that authorized one run, when it has one.
-   * @param run_id Workflow run identifier.
+   * @brief Read the bundle admission that authorized one run, when it has one, with the request key its start used.
+   * @param run_id Workflow run identifier. A child run has no admission of its own: read its root's.
    * @return The admission, empty when the run was not bundle-admitted, or a classified store error.
    */
   [[nodiscard]] auto admission(std::string_view run_id) const -> std::expected<std::optional<bundle_run_admission>, error>;
