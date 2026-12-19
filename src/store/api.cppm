@@ -2143,6 +2143,7 @@ export struct bundle_run_admission {
   std::string  bundle_id_;         /**< Frozen bundle that admitted the run. */
   std::string  principal_;         /**< Authenticated admitting principal. */
   std::int64_t engine_request_id_; /**< The engine request row it is fenced to. */
+  std::string  request_key_;       /**< The key the admitting start carried, under the principal's scope. */
   timestamp    admitted_at_;       /**< Admission commit time. */
 };
 

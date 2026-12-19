@@ -700,6 +700,53 @@ TEST_CASE("a bundle start records its request, admission and owner, and replays"
   CHECK(console.error().code() == error_code::conflict);
 }
 
+TEST_CASE("a run's admission returns the request key its start carried", "[store][bundle][request]") {
+  centurion::engine::store::testing::memory_database workspace("bundle-admission-key");
+  auto                                               connection = open_database(workspace.database_path());
+  REQUIRE(load_migrations().run(connection).has_value());
+  centurion::engine::store::bundle_repository   bundles(connection);
+  centurion::engine::store::workflow_repository workflows(connection);
+  auto const                                    definition = reindex_definition();
+  REQUIRE(bundles.install(install_request(bundle_uuid(0x50), reindex_identity({"centurion:host:a"}), definition)).has_value());
+
+  // Two starts under different keys, so a read that returned some other row's key would be caught.
+  auto const first_identity  = ledger_identity("centurion:host:a", "key-K", 'a');
+  auto const second_identity = ledger_identity("centurion:host:a", "key-L", 'b');
+  auto       first           = plain_run(bundle_uuid(0x51), definition.id_, bundle_uuid(0x52), 5);
+  auto       second          = plain_run(bundle_uuid(0x53), definition.id_, bundle_uuid(0x54), 6);
+  for (auto const& [run, identity] : {std::pair{first, first_identity}, std::pair{second, second_identity}}) {
+    auto created = workflows.create_run(
+        run, identity, {}, std::nullopt,
+        centurion::engine::store::new_bundle_admission{.bundle_id_ = bundle_uuid(0x50), .principal_ = "centurion:host:a"});
+    INFO((created.has_value() ? std::string_view{} : created.error().message()));
+    REQUIRE(created.has_value());
+  }
+
+  auto admitted_first = bundles.admission(first.id_);
+  REQUIRE(admitted_first.has_value());
+  REQUIRE(admitted_first->has_value());
+  CHECK((**admitted_first).request_key_ == "key-K");
+  auto admitted_second = bundles.admission(second.id_);
+  REQUIRE(admitted_second.has_value());
+  REQUIRE(admitted_second->has_value());
+  CHECK((**admitted_second).request_key_ == "key-L");
+
+  // A replay of the same start reads the same key.
+  auto replayed = workflows.create_run(
+      first, first_identity, {}, std::nullopt,
+      centurion::engine::store::new_bundle_admission{.bundle_id_ = bundle_uuid(0x50), .principal_ = "centurion:host:a"});
+  REQUIRE(replayed.has_value());
+  auto after_replay = bundles.admission(first.id_);
+  REQUIRE(after_replay.has_value());
+  REQUIRE(after_replay->has_value());
+  CHECK((**after_replay).request_key_ == "key-K");
+
+  // A run with no admission still reads as absent.
+  auto unknown = bundles.admission(bundle_uuid(0x5f));
+  REQUIRE(unknown.has_value());
+  CHECK_FALSE(unknown->has_value());
+}
+
 TEST_CASE("a refused bundle start is recorded and replayed, and replay_start reports nothing", "[store][bundle][request]") {
   using centurion::engine::store::error_code;
   centurion::engine::store::testing::memory_database workspace("bundle-refusal");
