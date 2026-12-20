@@ -20,8 +20,11 @@ namespace centurion::engine::commands {
 /// The default capacity profile, which `centurion-workflow` uses. The root and the engine's families fill 33 of its 40
 /// nodes. A tree is a template argument and its size is part of every handler's type, so the default is as small as the
 /// families allow. A consumer whose tree is larger (more commands of its own, longer help text) declares a profile of its
-/// own and passes it to the families, `global_options` and `declare_for`: they are generic over it.
-export inline constexpr etcli::capacities tree_capacities{.max_text_          = 80,
+/// own and passes it to the families, `global_options` and `declare_for`: they are generic over it. `max_name_` bounds
+/// names and values (the longest here is the environment variable `CENTURION_WORKFLOW_DATABASE`, 27 characters) and
+/// `max_text_` bounds help text only.
+export inline constexpr etcli::capacities tree_capacities{.max_name_          = 32,
+                                                          .max_text_          = 80,
                                                           .max_aliases_       = 1,
                                                           .max_candidates_    = 4,
                                                           .max_options_       = 8,

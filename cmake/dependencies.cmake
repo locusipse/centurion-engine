@@ -232,9 +232,9 @@ endif()
 # `etcli::run`.
 CPMAddPackage(
   NAME etcli
-  VERSION 0.1.0
-  URL "https://github.com/locusipse/etcli-cpp/archive/refs/tags/v0.1.0.tar.gz"
-  URL_HASH "SHA256=1be8faa6a18090481a4be7c7eae4ef1bae79453902205e3b9cd94aefff9d3b2f"
+  VERSION 0.2.0
+  URL "https://github.com/locusipse/etcli-cpp/archive/refs/tags/v0.2.0.tar.gz"
+  URL_HASH "SHA256=22b04f747f2cb3b8f6e696b021629169751b7c15de70ec131f3c43e91fb1bffb"
   SYSTEM YES
   EXCLUDE_FROM_ALL YES
   OPTIONS
