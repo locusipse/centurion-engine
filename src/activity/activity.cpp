@@ -206,8 +206,10 @@ auto document_late_outcome(store::activity_repository& repository, const store::
   }
 }
 
-// Counts an attempt whose lease this worker could not end or renew, so it lasts until it expires and recovery takes the
-// activity back. Labelled by the activity's contract.
+// Counts an attempt whose lease is no longer this worker's: its renewal was refused because the lease expired, or a
+// recovery took the activity over and moved the lease's generation. A renewal that failed in the database (a busy
+// database) or a release that failed is not counted: the lease may still be the worker's, and it either renews on the
+// next beat or runs out. Labelled by the activity's contract.
 auto count_lease_lost(store::activity_repository& repository, const store::activity_claim& claim) -> void {
   if (!telemetry::installed()) {
     return;
@@ -571,7 +573,6 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
                                                         {"reason", "abandoned"},
                                                         {"error_code", store::code_name(released.error().code())},
                                                         log::field::local("error", released.error().message())});
-      count_lease_lost(*_repository, state->claim_);
     }
     co_return;
   }
@@ -601,7 +602,6 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
                                                           {"reason", "interrupted"},
                                                           {"error_code", store::code_name(released.error().code())},
                                                           log::field::local("error", released.error().message())});
-        count_lease_lost(*_repository, state->claim_);
       }
     }
     co_return;
@@ -804,7 +804,9 @@ auto activity_worker::heartbeat(std::shared_ptr<execution_state> state) -> async
     if (!renewed) {
       if (expected_control_fence(*_repository, state->claim_, renewed.error()))
         co_return;
-      count_lease_lost(*_repository, state->claim_);
+      if (renewed.error().code() == store::error_code::conflict) {
+        count_lease_lost(*_repository, state->claim_);
+      }
       throw store_failure("heartbeat activity", renewed.error());
     }
   }

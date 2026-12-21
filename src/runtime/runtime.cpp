@@ -198,7 +198,7 @@ auto settle_recovered_activities(store::activity_repository& activities, const s
 
 auto count_recovered(std::string_view kind, std::size_t count) -> void {
   if (count != 0U) {
-    telemetry::emit(telemetry::metric_point{.name_       = "engine.runs.recovered",
+    telemetry::emit(telemetry::metric_point{.name_       = "engine.activities.recovered",
                                             .unit_       = "{activity}",
                                             .instrument_ = telemetry::instrument::counter,
                                             .value_      = static_cast<double>(count),

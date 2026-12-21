@@ -271,7 +271,8 @@ auto current() -> std::shared_ptr<pipeline> {
 auto label_character(char letter, bool first) -> bool {
   auto const alphanumeric =
       (letter >= '0' && letter <= '9') || (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z');
-  return alphanumeric || (!first && (letter == '.' || letter == '_' || letter == '@' || letter == '/' || letter == '-'));
+  return alphanumeric ||
+         (!first && (letter == '.' || letter == '_' || letter == '@' || letter == '/' || letter == ':' || letter == '-'));
 }
 
 auto label_value_matches(std::string_view value) -> bool {

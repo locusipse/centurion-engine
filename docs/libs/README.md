@@ -100,11 +100,15 @@ returns at once and nothing is sent.
 - **Bounded labels.** A label whose values come from workflows or consumers
   (a definition, a contract, an error code) goes through
   `bounded_label(metric, label, value)`. A value is exported as it is when it
-  matches `^[A-Za-z0-9][A-Za-z0-9._@/-]{0,63}$` and its label of its metric
-  has held fewer than 64 distinct values for the life of the process; any
-  other value is exported as `other`, and each distinct value replaced adds
-  to `engine.telemetry.label_overflow{metric}`. A script run's definition
-  name has a colon, so it is `other` on a metric (spans keep the name).
+  matches `^[A-Za-z0-9][A-Za-z0-9._@/:-]{0,63}$` (so `script:<name>`, the
+  definition name of a script run, passes) and its label of its metric has
+  held fewer than 64 distinct values for the life of the process; any other
+  value is exported as `other`, and each distinct value replaced adds to
+  `engine.telemetry.label_overflow{metric}`. The run lifecycle admits its
+  values as its signals leave, after the transaction that holds them commits,
+  so a rolled-back transaction uses no slot. An error code that only a span or
+  a log record carries is guarded under the name of its signal, `engine.run`
+  or `engine.activity`, and `metric` then reports that name.
 - **Batching:** a signal's batch goes when 512 items wait or 1 s after its
   first item. Each signal queues at most 2,048 items; when full, the oldest
   is dropped and counted as the counter `engine.telemetry.dropped`. A send
@@ -190,9 +194,11 @@ restart cannot emit a step twice.
   claimed, the activity's creation or the previous attempt's retry time, to its
   claim; recorded when the attempt ends), `engine.activity.retries` (by
   `contract` and `error_code`), `engine.activity.lease_lost` (by `contract`: a
-  worker could not release or renew an attempt's lease, so the lease lasts until it
-  expires and recovery takes the activity back), `engine.signal.received` and
-  `engine.timer.fired` (by `definition`), `engine.runs.recovered` (activities
+  worker's renewal was refused because the lease was no longer its own, as
+  when it expired or another process's recovery took the activity over; a
+  renewal that failed inside the database, such as a busy one, and a lease
+  that could not be released are not counted), `engine.signal.received` and
+  `engine.timer.fired` (by `definition`), `engine.activities.recovered` (activities
   that startup or a pass's recovery found with an expired lease, by `kind`:
   `returned_to_pending` or `parked`), `engine.effects.pruned` (rows whose payloads
   pruning dropped),

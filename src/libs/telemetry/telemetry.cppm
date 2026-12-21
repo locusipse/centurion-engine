@@ -243,12 +243,13 @@ export inline constexpr std::size_t label_value_limit = 64;
 /// Returns the value a metric label may carry. A label whose values come from workflows or consumers (a definition, a
 /// contract, an error code) passes through here, so a series count cannot grow without bound.
 ///
-/// A value is exported as it is when it matches `^[A-Za-z0-9][A-Za-z0-9._@/-]{0,63}$` and its metric's label has fewer
+/// A value is exported as it is when it matches `^[A-Za-z0-9][A-Za-z0-9._@/:-]{0,63}$` and its metric's label has fewer
 /// than `label_value_limit` distinct values so far, counting this one, for the life of the process. The 65th distinct
 /// value and any later one, and a value that does not match, become `other`. Each distinct value replaced is counted
 /// once in `label_overflow_metric`, up to 1,024 distinct replaced values per label; beyond that every replacement is
 /// counted. Thread-safe.
-/// @param metric The metric's name, such as `engine.run.completed`.
+/// @param metric The metric's name, such as `engine.run.completed`; for a label only spans and logs carry, the name of the
+///        signal that carries it, such as `engine.run`, which `label_overflow_metric` then reports as given.
 /// @param label The label's name, such as `definition`.
 /// @param value The value.
 /// @return The value to export.

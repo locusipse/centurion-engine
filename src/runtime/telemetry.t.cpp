@@ -734,10 +734,10 @@ workflow.fail(json.encode({ code = "refresh_failed", message = "planted-failure-
   CHECK(counted_metric(metrics, "engine.run.completed", "outcome", "failed") == 1);
   CHECK(counted_metric(metrics, "engine.run.completed", "outcome", "completed") == 0);
   CHECK(counted_metric(metrics, "engine.run.duration", "outcome", "failed") == 1);
-  // A script run's definition name has a colon, which a label value may not: the label is `other`.
+  // A script run's definition name has a colon, which a label value may hold: the label keeps the name.
   CHECK(text_attribute(runs.front(), "definition") == "script:observed");
-  CHECK(counted_metric(metrics, "engine.signal.received", "definition", "other") == 1);
-  CHECK(counted_metric(metrics, "engine.timer.fired", "definition", "other") == 1);
+  CHECK(counted_metric(metrics, "engine.signal.received", "definition", "script:observed") == 1);
+  CHECK(counted_metric(metrics, "engine.timer.fired", "definition", "script:observed") == 1);
   for (auto const& point : metrics) {
     // The signal's name is on the log record and the span event, never on a metric.
     CHECK_FALSE(has_key(point.attributes_, "signal"));
@@ -923,8 +923,8 @@ auto hold_an_attempt(rt::runtime& host, host_parts& parts) -> std::string {
 
 TEST_CASE("activities recovered after a lease expires are counted by what recovery did with them",
           "[runtime][telemetry][recovery]") {
-  auto const directory = scratch_directory("recovered");
-  auto const path      = directory / "engine.db";
+  auto const         directory = scratch_directory("recovered");
+  auto const         path      = directory / "engine.db";
   installed_recorder recorder;
   host_parts         parts;
   {
@@ -943,7 +943,8 @@ TEST_CASE("activities recovered after a lease expires are counted by what recove
   CHECK(counted_sum(metrics, "engine.activities.recovered", "kind", "returned_to_pending") == 1.0);
   CHECK(counted_sum(metrics, "engine.activities.recovered", "kind", "parked") == 0.0);
   CHECK(std::ranges::none_of(metrics, [](auto const& point) { return point.name_ == "engine.runs.recovered"; }));
-  auto const counter = std::ranges::find_if(metrics, [](auto const& point) { return point.name_ == "engine.activities.recovered"; });
+  auto const counter =
+      std::ranges::find_if(metrics, [](auto const& point) { return point.name_ == "engine.activities.recovered"; });
   REQUIRE(counter != metrics.end());
   CHECK(counter->unit_ == "{activity}");
   CHECK(engine_boundary_holds(recorder));
@@ -954,8 +955,8 @@ TEST_CASE("activities recovered after a lease expires are counted by what recove
 
 TEST_CASE("a heartbeat refused because the lease is no longer the worker's counts as a lost lease, by contract",
           "[runtime][telemetry][lease]") {
-  auto const directory = scratch_directory("lease-lost");
-  auto const path      = directory / "engine.db";
+  auto const         directory = scratch_directory("lease-lost");
+  auto const         path      = directory / "engine.db";
   installed_recorder recorder;
   host_parts         parts;
   {
@@ -964,14 +965,16 @@ TEST_CASE("a heartbeat refused because the lease is no longer the worker's count
     // Another process took the activity over: the lease's generation moved, so the worker's next renewal is refused.
     execute_elsewhere(path, "UPDATE activities SET lease_generation = lease_generation + 1 WHERE status = 'running'");
     eventually([&] {
-      return std::ranges::any_of(recorder.metrics(), [](auto const& point) { return point.name_ == "engine.activity.lease_lost"; });
+      return std::ranges::any_of(recorder.metrics(),
+                                 [](auto const& point) { return point.name_ == "engine.activity.lease_lost"; });
     });
     parts.gate_->release_.store(true);
     static_cast<void>(host.stop());
   }
   auto const metrics = recorder.metrics();
   CHECK(counted_sum(metrics, "engine.activity.lease_lost", "contract", "test.linger@1") >= 1.0);
-  auto const counter = std::ranges::find_if(metrics, [](auto const& point) { return point.name_ == "engine.activity.lease_lost"; });
+  auto const counter =
+      std::ranges::find_if(metrics, [](auto const& point) { return point.name_ == "engine.activity.lease_lost"; });
   REQUIRE(counter != metrics.end());
   CHECK(counter->unit_ == "{lease}");
 
@@ -980,17 +983,16 @@ TEST_CASE("a heartbeat refused because the lease is no longer the worker's count
 }
 
 TEST_CASE("a renewal that fails for another reason than a lost lease is not counted as one", "[runtime][telemetry][lease]") {
-  auto const directory = scratch_directory("lease-busy");
-  auto const path      = directory / "engine.db";
+  auto const         directory = scratch_directory("lease-busy");
+  auto const         path      = directory / "engine.db";
   installed_recorder recorder;
   host_parts         parts;
   {
     auto host = parts.open_short_leases(path);
     static_cast<void>(hold_an_attempt(host, parts));
     // Every renewal now fails inside SQLite, as a busy database would make it, though the lease is still the worker's.
-    execute_elsewhere(path,
-                      "CREATE TRIGGER planted_renewal_failure BEFORE UPDATE OF heartbeat_at ON activity_attempts BEGIN "
-                      "SELECT RAISE(ABORT, 'planted'); END");
+    execute_elsewhere(path, "CREATE TRIGGER planted_renewal_failure BEFORE UPDATE OF heartbeat_at ON activity_attempts BEGIN "
+                            "SELECT RAISE(ABORT, 'planted'); END");
     // Several renewals are tried while the attempt is held; none is a lost lease.
     std::this_thread::sleep_for(std::chrono::milliseconds{500});
     parts.gate_->release_.store(true);

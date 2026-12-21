@@ -219,11 +219,6 @@ struct signals {
   std::vector<telemetry::log_record>   logs_;
 };
 
-// A bounded-name label value: a definition, a contract or an error code from a workflow or a consumer.
-auto bounded(std::string_view metric, std::string_view label, std::string_view value) -> std::string {
-  return telemetry::bounded_label(metric, label, value);
-}
-
 // Reads one value of a JSON document by SQLite's `json_extract`, as text; empty when the path is absent or not text.
 auto json_text(sqlite3* connection, std::string_view document, std::string_view path) -> std::optional<std::string> {
   statement query;
@@ -275,7 +270,7 @@ auto failure_code(sqlite3* connection, workflow_event const& event) -> std::opti
     return "cancelled";
   }
   auto code = json_text(connection, event.payload_json_, "$.error.code");
-  return bounded("engine.run", "error_code", code.value_or("workflow_failed"));
+  return code.value_or("workflow_failed");
 }
 
 // The signals a run received, as the events of its span: the name of each and when it arrived, the first 64.
@@ -355,16 +350,11 @@ auto observe_run_end(sqlite3* connection, workflow_event const& event, run_facts
   auto const children = count_one(connection, children_sql, event.run_id_);
   auto const outcome  = outcome_name(event.event_type_);
   auto const elapsed  = milliseconds_between(run.created_at_, event.created_at_);
-  auto const labels   = [&] {
-    return telemetry::attributes{text("definition", bounded("engine.run.completed", "definition", run.definition_)),
-                                 text("outcome", outcome)};
-  };
+  auto const labels   = [&] { return telemetry::attributes{text("definition", run.definition_), text("outcome", outcome)}; };
   out.spans_.push_back(run_span(connection, event, run, code, children));
   out.metrics_.push_back(counter("engine.run.completed", "{run}", labels(), event.created_at_));
-  out.metrics_.push_back(
-      histogram("engine.run.duration", "ms", elapsed,
-                {text("definition", bounded("engine.run.duration", "definition", run.definition_)), text("outcome", outcome)},
-                event.created_at_));
+  out.metrics_.push_back(histogram("engine.run.duration", "ms", elapsed,
+                                   {text("definition", run.definition_), text("outcome", outcome)}, event.created_at_));
   auto fields = run_fields(event, run);
   fields.push_back(text("outcome", outcome));
   if (code) {
@@ -379,9 +369,7 @@ auto observe_run_end(sqlite3* connection, workflow_event const& event, run_facts
 }
 
 auto observe_signal(sqlite3* connection, workflow_event const& event, run_facts const& run, signals& out) -> void {
-  out.metrics_.push_back(counter("engine.signal.received", "{signal}",
-                                 {text("definition", bounded("engine.signal.received", "definition", run.definition_))},
-                                 event.created_at_));
+  out.metrics_.push_back(counter("engine.signal.received", "{signal}", {text("definition", run.definition_)}, event.created_at_));
   auto fields = run_fields(event, run);
   fields.push_back(text("signal", json_text(connection, event.payload_json_, "$.name").value_or(std::string{})));
   out.logs_.push_back(log_of(telemetry::severity::info, "signal received", "engine.run", std::move(fields),
@@ -402,8 +390,7 @@ auto observe_attempt(sqlite3* connection, workflow_event const& event, run_facts
   auto const completed = attempt->status_ == "completed";
   auto const retrying  = event.event_type_ == "activity.retry_scheduled";
   auto const final     = !completed && !retrying;
-  auto const code      = attempt->error_class_ ? std::optional{bounded("engine.activity", "error_code", *attempt->error_class_)}
-                                               : std::optional<std::string>{};
+  auto const code      = attempt->error_class_ ? std::optional{*attempt->error_class_} : std::optional<std::string>{};
   auto const retry_in  = retrying && attempt->retry_after_at_
                              ? std::optional{static_cast<std::int64_t>(std::max(
                                    (*attempt->retry_after_at_ - event.created_at_).count(), std::chrono::milliseconds::rep{0}))}
@@ -437,21 +424,18 @@ auto observe_attempt(sqlite3* connection, workflow_event const& event, run_facts
     item.attributes_.push_back(integer("retry_in_ms", *retry_in));
   }
   out.spans_.push_back(std::move(item));
-  auto const contract_label = bounded("engine.activity.duration", "contract", contract);
   out.metrics_.push_back(histogram("engine.activity.duration", "ms",
                                    milliseconds_between(attempt->started_at_, event.created_at_),
-                                   {text("contract", contract_label), text("outcome", attempt->status_)}, event.created_at_));
+                                   {text("contract", contract), text("outcome", attempt->status_)}, event.created_at_));
   // From when the attempt could be claimed (the activity's creation, or the previous attempt's retry time) to its claim.
   auto const ready = attempt->ready_at_.value_or(attempt->activity_created_at_);
-  out.metrics_.push_back(
-      histogram("engine.activity.pickup_delay", "ms", std::max(milliseconds_between(ready, attempt->started_at_), 0.0),
-                {text("contract", bounded("engine.activity.pickup_delay", "contract", contract))}, event.created_at_));
+  out.metrics_.push_back(histogram("engine.activity.pickup_delay", "ms",
+                                   std::max(milliseconds_between(ready, attempt->started_at_), 0.0), {text("contract", contract)},
+                                   event.created_at_));
   if (retrying) {
-    out.metrics_.push_back(
-        counter("engine.activity.retries", "{retry}",
-                {text("contract", bounded("engine.activity.retries", "contract", contract)),
-                 text("error_code", bounded("engine.activity.retries", "error_code", code.value_or("unknown")))},
-                event.created_at_));
+    out.metrics_.push_back(counter("engine.activity.retries", "{retry}",
+                                   {text("contract", contract), text("error_code", code.value_or("unknown"))},
+                                   event.created_at_));
   }
   if (!completed && event.event_type_ != "activity.cancelled") {
     auto fields = telemetry::attributes{text("run_id", event.run_id_), text("activity_id", *event.activity_id_),
@@ -485,9 +469,9 @@ auto observe(sqlite3* connection, workflow_event const& event) -> signals {
   } else if (event.event_type_ == "workflow.running") {
     // Picked up: how long the run waited since the event that made it runnable.
     if (prior) {
-      out.metrics_.push_back(
-          histogram("engine.run.pickup_delay", "ms", milliseconds_between(prior->created_at_, event.created_at_),
-                    {text("definition", bounded("engine.run.pickup_delay", "definition", run->definition_))}, event.created_at_));
+      out.metrics_.push_back(histogram("engine.run.pickup_delay", "ms",
+                                       milliseconds_between(prior->created_at_, event.created_at_),
+                                       {text("definition", run->definition_)}, event.created_at_));
     }
   } else if (prior && prior->event_type_ == "workflow.running") {
     // The first event after a dispatch ends that evaluation: its outcome, or whatever took the run back.
@@ -505,7 +489,7 @@ auto observe(sqlite3* connection, workflow_event const& event) -> signals {
                         text("outcome", event.event_type_)},
         .links_      = {},
     });
-    auto const definition = bounded("engine.evaluation", "definition", run->definition_);
+    auto const& definition = run->definition_;
     out.metrics_.push_back(histogram("engine.evaluation.duration", "ms",
                                      milliseconds_between(prior->created_at_, event.created_at_),
                                      {text("definition", definition)}, event.created_at_));
@@ -516,9 +500,7 @@ auto observe(sqlite3* connection, workflow_event const& event) -> signals {
     observe_signal(connection, event, *run, out);
   }
   if (event.event_type_ == "timer.fired") {
-    out.metrics_.push_back(counter("engine.timer.fired", "{timer}",
-                                   {text("definition", bounded("engine.timer.fired", "definition", run->definition_))},
-                                   event.created_at_));
+    out.metrics_.push_back(counter("engine.timer.fired", "{timer}", {text("definition", run->definition_)}, event.created_at_));
   }
   if (std::ranges::contains(attempt_event_types, event.event_type_)) {
     observe_attempt(connection, event, *run, out);
@@ -527,6 +509,48 @@ auto observe(sqlite3* connection, workflow_event const& event) -> signals {
     observe_run_end(connection, event, *run, out);
   }
   return out;
+}
+
+// A string attribute's value, or none.
+auto log_text(telemetry::attributes const& attributes, std::string_view key) -> std::optional<std::string> {
+  for (auto const& attribute : attributes) {
+    if (attribute.key_ == key) {
+      if (auto const* value = std::get_if<std::string>(&attribute.value_)) {
+        return *value;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+// A label whose values come from workflows or consumers is bounded as the signals leave, once their transaction has
+// committed: a rolled-back transaction admits no value, so it uses no slot of a label's budget. A metric point's
+// `definition`, `contract` and `error_code` are guarded under the metric's name; an error code that only a span or a
+// log record carries is guarded under the name of the signal it belongs to, `engine.run` or `engine.activity`.
+auto guard_attributes(std::string_view metric, telemetry::attributes& attributes, std::span<std::string_view const> keys)
+    -> void {
+  for (auto& attribute : attributes) {
+    auto* held = std::get_if<std::string>(&attribute.value_);
+    if (held != nullptr && std::ranges::contains(keys, attribute.key_)) {
+      *held = telemetry::bounded_label(metric, attribute.key_, *held);
+    }
+  }
+}
+
+auto guard_labels(signals& made) -> void {
+  constexpr std::array metric_labels{std::string_view{"definition"}, std::string_view{"contract"},
+                                     std::string_view{"error_code"}};
+  constexpr std::array code_label{std::string_view{"error_code"}};
+  for (auto& item : made.spans_) {
+    guard_attributes(item.name_ == "run" ? "engine.run" : "engine.activity", item.attributes_, code_label);
+  }
+  for (auto& item : made.metrics_) {
+    guard_attributes(item.name_, item.attributes_, metric_labels);
+  }
+  for (auto& item : made.logs_) {
+    auto const component = log_text(item.attributes_, "component");
+    guard_attributes(component.value_or("engine.run"), item.attributes_, code_label);
+  }
 }
 
 } // namespace
@@ -562,6 +586,7 @@ auto observe_event(sqlite3* connection, workflow_event const& event) -> void {
     return;
   }
   sqlite::after_commit(connection, [made = std::move(made)]() mutable {
+    guard_labels(made);
     for (auto& item : made.spans_) {
       telemetry::emit(std::move(item));
     }

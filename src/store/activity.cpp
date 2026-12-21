@@ -1198,8 +1198,15 @@ WHERE id = ?3 AND status = 'running' AND lease_owner = ?4
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
   }
+  // A statement that fails (a busy database, a constraint) is a store error; only a lease that is no longer this
+  // worker's, which changes no row, is a conflict.
   if (sqlite3_bind_int64(update_activity.get(), 5, *generation) != SQLITE_OK ||
-      sqlite3_step(update_activity.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1) {
+      sqlite3_step(update_activity.get()) != SQLITE_DONE) {
+    auto failure = sqlite_error(connection, "renew activity lease");
+    rollback(connection);
+    return std::unexpected(std::move(failure));
+  }
+  if (sqlite3_changes(connection) != 1) {
     rollback(connection);
     return std::unexpected(error(error_code::conflict, "activity heartbeat has stale lease ownership"));
   }
@@ -1231,7 +1238,12 @@ WHERE id = ?2 AND activity_id = ?3 AND worker_id = ?4
     }
   }
   if (sqlite3_bind_int64(update_attempt.get(), 5, *generation) != SQLITE_OK ||
-      sqlite3_step(update_attempt.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1) {
+      sqlite3_step(update_attempt.get()) != SQLITE_DONE) {
+    auto failure = sqlite_error(connection, "renew attempt lease");
+    rollback(connection);
+    return std::unexpected(std::move(failure));
+  }
+  if (sqlite3_changes(connection) != 1) {
     rollback(connection);
     return std::unexpected(error(error_code::conflict, "activity attempt heartbeat has stale ownership"));
   }

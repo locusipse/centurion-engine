@@ -1750,14 +1750,16 @@ struct server::state {
   }
 
   // Remembers the root of the run a request names, read on a thread that may use a connection, so the I/O thread can
-  // put the request's span in the run's trace without reading the store. A run that does not exist, or one not
-  // remembered, leaves the request in a trace of its own. The memory is bounded: it starts over past 4,096 runs.
-  auto note_root(std::string_view args_json, store::workflow_repository& workflows) -> void {
-    if (!telemetry::installed()) {
+  // put the request's span in the run's trace without reading the store. Only a `run.*` request joins a run's trace, so
+  // any other operation reads nothing, and a run already remembered is not read again: a run's root never changes. A run
+  // that does not exist, or one not remembered, leaves the request in a trace of its own. The memory is bounded: it
+  // starts over past 4,096 runs.
+  auto note_root(std::string_view operation, std::string_view args_json, store::workflow_repository& workflows) -> void {
+    if (!operation.starts_with("run.") || !telemetry::installed()) {
       return;
     }
     auto const run_id = run_id_in(args_json);
-    if (run_id.empty()) {
+    if (run_id.empty() || has_root(run_id)) {
       return;
     }
     if (auto const run = workflows.run(run_id); run && *run) {
@@ -1767,6 +1769,11 @@ struct server::state {
       }
       trace_roots_.insert_or_assign(run_id, (**run).root_run_id_);
     }
+  }
+
+  auto has_root(std::string const& run_id) -> bool {
+    auto const guard = std::lock_guard{roots_mutex_};
+    return trace_roots_.contains(run_id);
   }
 
   auto root_of(std::string const& run_id) -> std::string {
@@ -2006,22 +2013,22 @@ struct server::state {
         ++writes_;
       }
       // On the scheduler's thread, between passes, in arrival order; a pass follows at once.
-      host_->post(
-          [this, id, request = message.id_, principal = to.principal_, args = message.args_json_, write = std::move(write)] {
-            auto outcome = std::expected<std::string, failure>{};
-            try {
-              outcome = write(*host_, principal, args);
-            } catch (std::exception const& thrown) {
-              outcome = std::unexpected(internal(thrown.what()));
-            }
-            note_root(args, host_->workflows());
-            deliver(answered(id, request, std::move(outcome)));
-            {
-              auto const guard = std::lock_guard{writes_mutex_};
-              --writes_;
-            }
-            writes_done_.notify_all();
-          });
+      host_->post([this, id, request = message.id_, operation = std::string{op}, principal = to.principal_,
+                   args = message.args_json_, write = std::move(write)] {
+        auto outcome = std::expected<std::string, failure>{};
+        try {
+          outcome = write(*host_, principal, args);
+        } catch (std::exception const& thrown) {
+          outcome = std::unexpected(internal(thrown.what()));
+        }
+        note_root(operation, args, host_->workflows());
+        deliver(answered(id, request, std::move(outcome)));
+        {
+          auto const guard = std::lock_guard{writes_mutex_};
+          --writes_;
+        }
+        writes_done_.notify_all();
+      });
       return;
     }
     using operation = std::expected<std::string, failure> (*)(reader&, std::string_view, std::string_view);
@@ -2045,14 +2052,15 @@ struct server::state {
       return;
     }
     to.open_.insert(message.id_);
-    post([this, id, request = message.id_, principal = to.principal_, args = message.args_json_, handler](reader& from) {
+    post([this, id, request = message.id_, operation = std::string{op}, principal = to.principal_, args = message.args_json_,
+          handler](reader& from) {
       auto outcome = std::expected<std::string, failure>{};
       try {
         outcome = handler(from, principal, args);
       } catch (std::exception const& thrown) {
         outcome = std::unexpected(internal(thrown.what()));
       }
-      note_root(args, from.workflows_);
+      note_root(operation, args, from.workflows_);
       deliver(answered(id, request, std::move(outcome)));
     });
   }
@@ -2498,7 +2506,7 @@ struct server::state {
           if (auto owned = owned_run(from, principal, run_id); !owned) {
             step = std::unexpected(owned.error());
           }
-          note_root(std::format(R"json({{"run_id":"{}"}})json", run_id), from.workflows_);
+          note_root("run.follow", std::format(R"json({{"run_id":"{}"}})json", run_id), from.workflows_);
         }
         if (step) {
           step = follow_once(from, run_id, cursor, until);
