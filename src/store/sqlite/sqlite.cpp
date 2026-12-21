@@ -12,6 +12,40 @@ import centurion.engine.telemetry;
 
 namespace centurion::engine::store::sqlite {
 
+auto code_name(error_code code) noexcept -> std::string_view {
+  switch (code) {
+  case error_code::invalid_configuration:
+    return "invalid_configuration";
+  case error_code::sqlite:
+    return "sqlite";
+  case error_code::io:
+    return "io";
+  case error_code::invalid_migration:
+    return "invalid_migration";
+  case error_code::sequence_gap:
+    return "sequence_gap";
+  case error_code::checksum_mismatch:
+    return "checksum_mismatch";
+  case error_code::missing_migration:
+    return "missing_migration";
+  case error_code::dirty_migration:
+    return "dirty_migration";
+  case error_code::closed:
+    return "closed";
+  case error_code::not_found:
+    return "not_found";
+  case error_code::already_exists:
+    return "already_exists";
+  case error_code::conflict:
+    return "conflict";
+  case error_code::invalid_state:
+    return "invalid_state";
+  case error_code::invalid_data:
+    return "invalid_data";
+  }
+  return "unknown";
+}
+
 namespace {
 
 struct loaded_migration {

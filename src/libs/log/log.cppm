@@ -46,9 +46,24 @@ export using field_value = std::variant<std::string_view, std::int64_t, bool>;
 
 /// One field of a record: a `snake_case` key and a value that identifies or measures, never a secret or text a user
 /// wrote. Its views must outlive the call that writes the record.
+///
+/// A field made by `local` is for a person reading the process's own output: the stderr sink prints it, and a sink that
+/// exports records elsewhere (such as the OTLP bridge) must drop it. A failure's message goes there, because it can
+/// hold a path or a statement; the failure's code goes in an ordinary field.
 export struct field {
-  std::string_view key_;   ///< The field's name, such as `run_id`.
-  field_value      value_; ///< Its value.
+  std::string_view key_;               ///< The field's name, such as `run_id`.
+  field_value      value_;             ///< Its value.
+  bool             local_only_{false}; ///< Whether only this process's own output may carry it.
+
+  /// Makes a field that stays in this process's own output.
+  /// @param key The name.
+  /// @param value The value; viewed, not copied.
+  /// @return The field.
+  [[nodiscard]] static auto local(std::string_view key, std::string_view value) noexcept -> field {
+    auto item        = field{key, value};
+    item.local_only_ = true;
+    return item;
+  }
 
   /// Makes a string field.
   /// @param key The name.

@@ -202,7 +202,8 @@ auto settle_recovered_activities(store::activity_repository& activities, const s
   auto settled_activities = extension::reconcile_recovered_activities(activities, identifiers, utc_now(), 64U);
   if (!settled_activities) {
     runtime_log.warn("parked activities not read for extension reconciliation",
-                     {{"error", settled_activities.error().message()}});
+                     {{"error_code", store::code_name(settled_activities.error().code())},
+                      log::field::local("error", settled_activities.error().message())});
   }
 }
 
@@ -518,8 +519,9 @@ struct internals {
     });
     if (!result) {
       // Said now, when it happens: `stop()` and a wait return it too, but only when a caller gets there.
-      runtime_log.error("scheduler stopped on an error: no run moves until it is started again",
-                        {{"error", result.error().message()}});
+      runtime_log.error(
+          "scheduler stopped on an error: no run moves until it is started again",
+          {{"error_code", scheduler::code_name(result.error().code())}, log::field::local("error", result.error().message())});
       std::scoped_lock lock(s.outcome_mutex_);
       s.scheduler_failure_ = std::format("scheduler: {}", result.error().message());
     }
@@ -547,7 +549,8 @@ struct internals {
     if (reason == busy_reason::none) {
       auto const armed = s.activities_->armed_timers();
       if (!armed) {
-        runtime_log.warn("armed timers not counted for the idle check", {{"error", armed.error().message()}});
+        runtime_log.warn("armed timers not counted for the idle check", {{"error_code", store::code_name(armed.error().code())},
+                                                                         log::field::local("error", armed.error().message())});
       }
       if (!armed || *armed != 0U) {
         reason = busy_reason::armed_timer;

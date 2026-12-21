@@ -464,3 +464,73 @@ TEST_CASE("with nothing installed, the log sink sends nothing", "[telemetry]") {
   centurion::engine::log::logger{"engine.test"}.warn("no pipeline");
   CHECK_FALSE(telemetry::installed());
 }
+
+TEST_CASE("a local-only log field reaches the sink beside the bridge and never the export", "[telemetry]") {
+  namespace logging = centurion::engine::log;
+  std::array const fields{logging::field{"error_code", "sqlite"}, logging::field::local("error", "no such table: /db/path"),
+                          logging::field{"run_id", "r-1"}};
+  auto const       record = logging::record{.level_     = logging::level::warn,
+                                            .message_   = "store failed",
+                                            .time_      = std::chrono::system_clock::now(),
+                                            .component_ = "engine.test",
+                                            .fields_    = fields,
+                                            .trace_     = std::nullopt};
+  CHECK(logging::stderr_text(record).contains("error=\"no such table: /db/path\""));
+
+  auto const item = telemetry::to_log_record(record);
+  REQUIRE(item.attributes_.size() == 3); // the component, the code and the run
+  CHECK(item.attributes_[1].key_ == "error_code");
+  CHECK(item.attributes_[2].key_ == "run_id");
+}
+
+TEST_CASE("label values: a matching value passes, the 65th distinct and a non-matching one become other and are counted",
+          "[telemetry][labels]") {
+  auto const recorded = std::make_shared<recording_exporter::log>();
+  auto const active   = std::make_shared<telemetry::pipeline>(std::make_unique<recording_exporter>(recorded));
+  telemetry::install(active);
+
+  constexpr auto metric = "engine.test.labels";
+  for (std::size_t index = 0; index < telemetry::label_value_limit; ++index) {
+    auto const value = std::format("definition-{}", index);
+    CHECK(telemetry::bounded_label(metric, "definition", value) == value);
+  }
+  // The 65th distinct value is folded; every value already admitted keeps passing.
+  CHECK(telemetry::bounded_label(metric, "definition", "one-too-many") == "other");
+  CHECK(telemetry::bounded_label(metric, "definition", "one-too-many") == "other");
+  CHECK(telemetry::bounded_label(metric, "definition", "definition-7") == "definition-7");
+  // Another label of the same metric, and another metric, have their own count.
+  CHECK(telemetry::bounded_label(metric, "contract", "one-too-many") == "one-too-many");
+  CHECK(telemetry::bounded_label("engine.test.other_metric", "definition", "one-too-many") == "one-too-many");
+
+  // A value that does not match is never exported: a path, a space, a first character outside the set, too long.
+  CHECK(telemetry::bounded_label("engine.test.shape", "definition", "/home/user/secret") == "other");
+  CHECK(telemetry::bounded_label("engine.test.shape", "definition", "has space") == "other");
+  CHECK(telemetry::bounded_label("engine.test.shape", "definition", "-leading") == "other");
+  CHECK(telemetry::bounded_label("engine.test.shape", "definition", "") == "other");
+  CHECK(telemetry::bounded_label("engine.test.shape", "definition", std::string(65, 'a')) == "other");
+  CHECK(telemetry::bounded_label("engine.test.shape", "definition", std::string(64, 'a')) == std::string(64, 'a'));
+  CHECK(telemetry::bounded_label("engine.test.shape", "definition", "a.b_c@d/e-f") == "a.b_c@d/e-f");
+
+  REQUIRE(active->flush(std::chrono::seconds{5}));
+  telemetry::install({});
+  active->shutdown();
+
+  auto overflow_for = [&](std::string_view name) {
+    auto                   total = 0.0;
+    std::scoped_lock const lock{recorded->mutex_};
+    for (auto const& batch : recorded->metrics_) {
+      for (auto const& point : batch) {
+        if (point.name_ == telemetry::label_overflow_metric && !point.attributes_.empty() &&
+            std::get<std::string>(point.attributes_.front().value_) == name) {
+          total += point.value_;
+        }
+      }
+    }
+    return total;
+  };
+  // "one-too-many" twice is one distinct dropped value.
+  CHECK(overflow_for(metric) == 1.0);
+  // Five distinct values that do not match: each counted once.
+  CHECK(overflow_for("engine.test.shape") == 5.0);
+  CHECK(overflow_for("engine.test.other_metric") == 0.0);
+}

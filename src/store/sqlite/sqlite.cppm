@@ -43,6 +43,12 @@ export enum class error_code {
 /// Classified error returned by the store.
 export using error = centurion::engine::error::basic_error<error_code>;
 
+/// Returns the stable name of @p code: its enumerator in lower-case words with underscores, such as `not_found`. A log
+/// record or a span carries this instead of the error's message, which can name a database path or a statement.
+/// @param code The classification.
+/// @return Its name.
+export [[nodiscard]] auto code_name(error_code code) noexcept -> std::string_view;
+
 /// Millisecond-resolution UTC time, stored as integer milliseconds since the epoch.
 export using timestamp = std::chrono::sys_time<std::chrono::milliseconds>;
 

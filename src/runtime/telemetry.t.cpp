@@ -433,7 +433,10 @@ TEST_CASE("a store failure's message, which can hold a path or SQL, stays on std
     CHECK_FALSE(mentions(record.attributes_, "planted"));
     CHECK_FALSE(record.body_.contains("planted"));
   }
-  // The same failure is still readable where an operator looks first.
+  // The record says what failed by its code, and the message stays on stderr, where an operator looks first.
+  CHECK(std::ranges::any_of(logs, [](telemetry::log_record const& record) {
+    return record.body_.starts_with("scheduler stopped on an error") && mentions(record.attributes_, "store");
+  }));
   std::scoped_lock const lock{stderr_lines->first};
   CHECK(stderr_lines->second.contains("planted/secret/path"));
 }

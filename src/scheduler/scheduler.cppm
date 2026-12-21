@@ -32,6 +32,12 @@ export enum class error_code {
 /// The scheduler's classified error.
 export using error = centurion::engine::error::basic_error<error_code>;
 
+/// Returns the stable name of @p code, such as `child_failed`. A log record carries it instead of the error's message,
+/// which can quote a store failure's path or statement.
+/// @param code The classification.
+/// @return Its name.
+export [[nodiscard]] auto code_name(error_code code) noexcept -> std::string_view;
+
 /// UTC wall-clock source for durable timestamps and deadlines.
 export using clock_source = std::function<store::timestamp()>;
 

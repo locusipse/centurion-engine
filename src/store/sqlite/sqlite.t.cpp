@@ -463,3 +463,13 @@ TEST_CASE("UTF-8 and UUIDv7 validation", "[sqlite][helpers]") {
   STATIC_CHECK_FALSE(sqlite::is_canonical_uuid_v7("01a2283b-86b0-4000-8000-000000000001"));
   STATIC_CHECK_FALSE(sqlite::is_canonical_uuid_v7("01a2283b-86b0-7000-c000-000000000001"));
 }
+
+TEST_CASE("every store error code has a stable lower-case name", "[sqlite][errors]") {
+  using centurion::engine::store::sqlite::code_name;
+  using centurion::engine::store::sqlite::error_code;
+  CHECK(code_name(error_code::invalid_configuration) == "invalid_configuration");
+  CHECK(code_name(error_code::sqlite) == "sqlite");
+  CHECK(code_name(error_code::not_found) == "not_found");
+  CHECK(code_name(error_code::conflict) == "conflict");
+  CHECK(code_name(error_code::invalid_data) == "invalid_data");
+}

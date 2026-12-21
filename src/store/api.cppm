@@ -20,6 +20,7 @@ export using sqlite::database;
 export using sqlite::database_connection_factory;
 export using sqlite::durability;
 export using sqlite::error;
+export using sqlite::code_name;
 export using sqlite::error_code;
 export using sqlite::migration_status;
 export using sqlite::migrator;

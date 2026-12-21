@@ -189,6 +189,14 @@ struct series {
   std::array<std::uint64_t, bucket_bounds.size() + 1> buckets_{};
 
   auto add(metric_point const& point) -> void {
+    if (instrument_ == instrument::gauge) {
+      // The last value wins; a point measured earlier than the one held does not replace it.
+      if (point.time_ >= last_) {
+        sum_ = point.value_;
+      }
+      last_ = std::max(last_, point.time_);
+      return;
+    }
     last_ = std::max(last_, point.time_);
     if (instrument_ != instrument::histogram) {
       sum_ += instrument_ == instrument::counter ? std::max(point.value_, 0.0) : point.value_;
@@ -410,16 +418,21 @@ class otlp_http_json final : public exporter {
     if (!first.unit_.empty()) {
       out.key("unit").value(std::string_view{first.unit_});
     }
-    out.key(first.instrument_ == instrument::histogram ? "histogram" : "sum").begin_object();
-    out.key("aggregationTemporality").value(2); // cumulative
-    if (first.instrument_ != instrument::histogram) {
+    auto const gauge = first.instrument_ == instrument::gauge;
+    out.key(gauge ? "gauge" : (first.instrument_ == instrument::histogram ? "histogram" : "sum")).begin_object();
+    if (!gauge) {
+      out.key("aggregationTemporality").value(2); // cumulative
+    }
+    if (first.instrument_ == instrument::counter || first.instrument_ == instrument::up_down_counter) {
       out.key("isMonotonic").value(first.instrument_ == instrument::counter);
     }
     out.key("dataPoints").begin_array();
     for (auto const* each : group) {
       out.begin_object();
       write_attributes(out, each->attributes_);
-      out.key("startTimeUnixNano").value(unix_nanos(each->start_));
+      if (!gauge) {
+        out.key("startTimeUnixNano").value(unix_nanos(each->start_));
+      }
       out.key("timeUnixNano").value(unix_nanos(each->last_));
       if (each->instrument_ == instrument::histogram) {
         out.key("count").value(std::to_string(each->count_));

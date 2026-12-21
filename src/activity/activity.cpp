@@ -200,7 +200,8 @@ auto document_late_outcome(store::activity_repository& repository, const store::
                                                              {"activity_id", claim.activity_.id_},
                                                              {"attempt_id", claim.attempt_.id_},
                                                              {"succeeded", succeeded},
-                                                             {"error", published.error().message()}});
+                                                             {"error_code", store::code_name(published.error().code())},
+                                                             log::field::local("error", published.error().message())});
   }
 }
 
@@ -545,7 +546,8 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
                                                         {"activity_id", state->claim_.activity_.id_},
                                                         {"attempt_id", state->claim_.attempt_.id_},
                                                         {"reason", "abandoned"},
-                                                        {"error", released.error().message()}});
+                                                        {"error_code", store::code_name(released.error().code())},
+                                                        log::field::local("error", released.error().message())});
     }
     co_return;
   }
@@ -573,7 +575,8 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
                                                           {"activity_id", state->claim_.activity_.id_},
                                                           {"attempt_id", state->claim_.attempt_.id_},
                                                           {"reason", "interrupted"},
-                                                          {"error", released.error().message()}});
+                                                          {"error_code", store::code_name(released.error().code())},
+                                                          log::field::local("error", released.error().message())});
       }
     }
     co_return;

@@ -8,6 +8,18 @@ import std;
 
 namespace centurion::engine::scheduler {
 
+auto code_name(error_code code) noexcept -> std::string_view {
+  switch (code) {
+  case error_code::invalid_configuration:
+    return "invalid_configuration";
+  case error_code::store:
+    return "store";
+  case error_code::child_failed:
+    return "child_failed";
+  }
+  return "unknown";
+}
+
 namespace {
 
 constexpr log::logger scheduler_log{"engine.scheduler"};

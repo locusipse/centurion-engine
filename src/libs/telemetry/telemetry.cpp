@@ -268,6 +268,35 @@ auto current() -> std::shared_ptr<pipeline> {
   return active_pipeline;
 }
 
+auto label_character(char letter, bool first) -> bool {
+  auto const alphanumeric =
+      (letter >= '0' && letter <= '9') || (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z');
+  return alphanumeric || (!first && (letter == '.' || letter == '_' || letter == '@' || letter == '/' || letter == '-'));
+}
+
+auto label_value_matches(std::string_view value) -> bool {
+  if (value.empty() || value.size() > 64) {
+    return false;
+  }
+  for (std::size_t index = 0; index < value.size(); ++index) {
+    if (!label_character(value[index], index == 0)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// What the guard remembers about one label of one metric.
+struct guarded_label {
+  std::set<std::string, std::less<>> admitted_;
+  std::unordered_set<std::size_t>    replaced_;
+};
+
+constexpr std::size_t replaced_memory = 1024;
+
+std::mutex                                        guard_mutex;
+std::map<std::string, guarded_label, std::less<>> guard_state;
+
 auto lowercase(std::string_view text) -> std::string {
   std::string result{text};
   std::ranges::transform(result, result.begin(), [](unsigned char letter) { return static_cast<char>(std::tolower(letter)); });
@@ -357,6 +386,34 @@ template <std::size_t Size> auto from_hex(std::string_view hex, std::array<std::
 
 } // namespace
 
+auto bounded_label(std::string_view metric, std::string_view label, std::string_view value) -> std::string {
+  auto const matches = label_value_matches(value);
+  auto       counted = false;
+  {
+    std::scoped_lock const lock{guard_mutex};
+    auto&                  held = guard_state[std::format("{}\n{}", metric, label)];
+    if (matches && (held.admitted_.contains(value) || held.admitted_.size() < label_value_limit)) {
+      held.admitted_.emplace(value);
+      return std::string{value};
+    }
+    auto const mark = std::hash<std::string_view>{}(value);
+    if (held.replaced_.size() < replaced_memory) {
+      counted = held.replaced_.insert(mark).second;
+    } else {
+      counted = true;
+    }
+  }
+  if (counted) {
+    emit(metric_point{.name_       = std::string{label_overflow_metric},
+                      .unit_       = "{value}",
+                      .instrument_ = instrument::counter,
+                      .value_      = 1.0,
+                      .attributes_ = {attribute{.key_ = "metric", .value_ = std::string{metric}}},
+                      .time_       = std::chrono::system_clock::now()});
+  }
+  return "other";
+}
+
 auto trace_id_of(std::string_view identity) -> trace_id {
   auto digits = std::string{};
   for (auto const character : identity) {
@@ -430,7 +487,10 @@ auto to_log_record(log::record const& entry) -> log_record {
     item.attributes_.push_back(attribute{.key_ = "component", .value_ = std::string{entry.component_}});
   }
   for (auto const& field : entry.fields_) {
-    item.attributes_.push_back(attribute_of(field));
+    // A local-only field, such as a failure's message, is for the process's own output and never leaves it.
+    if (!field.local_only_) {
+      item.attributes_.push_back(attribute_of(field));
+    }
   }
   if (entry.trace_) {
     item.trace_id_ = entry.trace_->trace_id_;

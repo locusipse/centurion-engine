@@ -530,12 +530,18 @@ auto return_interrupted_run(store::workflow_repository& repository, const store:
   };
   const auto refused = [&](std::string_view step, const store::error& failure) {
     if (failure.code() == store::error_code::conflict || failure.code() == store::error_code::invalid_state) {
-      run_log(claimed).info("run left as it is: it moved since it was read",
-                            {{"run_id", claimed.id_}, {"step", step}, {"reason", reason}, {"error", failure.message()}});
+      run_log(claimed).info("run left as it is: it moved since it was read", {{"run_id", claimed.id_},
+                                                                              {"step", step},
+                                                                              {"reason", reason},
+                                                                              {"error_code", store::code_name(failure.code())},
+                                                                              log::field::local("error", failure.message())});
       return;
     }
-    run_log(claimed).warn("run not handed back",
-                          {{"run_id", claimed.id_}, {"step", step}, {"reason", reason}, {"error", failure.message()}});
+    run_log(claimed).warn("run not handed back", {{"run_id", claimed.id_},
+                                                  {"step", step},
+                                                  {"reason", reason},
+                                                  {"error_code", store::code_name(failure.code())},
+                                                  log::field::local("error", failure.message())});
   };
   auto suspended = transition(
       claimed, store::run_status::suspended, "workflow.suspended",
