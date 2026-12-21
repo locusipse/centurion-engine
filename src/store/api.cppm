@@ -20,6 +20,7 @@ export using sqlite::database;
 export using sqlite::database_connection_factory;
 export using sqlite::durability;
 export using sqlite::error;
+export using sqlite::code_name;
 export using sqlite::error_code;
 export using sqlite::migration_status;
 export using sqlite::migrator;
@@ -1362,6 +1363,17 @@ export struct activity_recovery {
   std::size_t admitted_effects_{};      /**< Expired attempts that admitted an effect whose outcome is unknown. */
 };
 
+/** @brief How much work waits in the store, read in one statement so every count is from one snapshot. */
+export struct backlog {
+  std::size_t runs_pending_;       /**< Runs created or runnable, waiting for an evaluation. */
+  std::size_t runs_running_;       /**< Runs being evaluated now. */
+  std::size_t runs_waiting_;       /**< Runs waiting for an activity, a retry, a timer, a signal, a child or an answer. */
+  std::size_t runs_suspended_;     /**< Runs suspended after an interruption, or paused. */
+  std::size_t activities_pending_; /**< Activities waiting for a worker to claim them. */
+  std::size_t activities_parked_;  /**< Activities parked awaiting reconciliation. */
+  std::size_t timers_armed_;       /**< Timers a scheduler pass would fire when due; as `armed_timers` counts them. */
+};
+
 /**
  * @brief Classification of one published durable effect record.
  *
@@ -1671,6 +1683,14 @@ public:
    * @return The count.
    */
   [[nodiscard]] auto armed_timers() const -> std::expected<std::size_t, error>;
+
+  /**
+   * @brief Count what waits in the store: runs by kind of wait, pending and parked activities, and armed timers.
+   *
+   * One statement, so the counts come from one snapshot and two processes on one database read the same numbers.
+   * @return The counts, or a store error.
+   */
+  [[nodiscard]] auto backlog() const -> std::expected<store::backlog, error>;
 
   /**
    * @brief Read activities parked awaiting reconciliation, oldest first.

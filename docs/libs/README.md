@@ -57,11 +57,17 @@ default sink receives. Records below the minimum level are never built.
   [`log:record-shape`](https://github.com/locusipse/project-standards/blob/main/general/logging.md#logrecord-shape--a-log-record-carries-a-level-a-component-a-fixed-message-and-typed-fields)). A `log::logger` names a
   component, a dotted name such as `engine.workflow`, and writes records of
   a fixed message and typed fields: `logger.warn("activity lease not
-  released", {{"run_id", id}, {"error", failure.message()}})`. Field keys
+  released", {{"run_id", id}, {"error_code", store::code_name(failure.code())}})`. Field keys
   are `snake_case`; values are strings, integers or booleans that identify
   or measure, never a payload, an input, a result or text a user wrote. An
   identifier is a field named for it: `run_id`, `activity_id`,
   `attempt_id`.
+- **Local-only fields.** A failure's message can hold a database path or a
+  statement, so a record carries the failure's code, in a field that is
+  exported, and the message in a field made with `log::field::local`. The
+  stderr sink prints both; the bridge to OTLP drops the local one. A new
+  record never puts `error().message()` in an ordinary field; the
+  `code_name` functions of the store and the scheduler name an error's code.
 - **Trace context.** A record carries the trace and span ids of the span it
   is written inside: the context named on the logger (`logger.in(...)`,
   for code that may resume on another thread, such as a coroutine), or else
@@ -81,12 +87,28 @@ scheduler's end, the idle check).
 
 ## `centurion.engine.telemetry`
 
-Spans, metric points (counters, up-down counters, histograms) and log
+Spans, metric points (counters, up-down counters, histograms, gauges) and log
 records, a replaceable `exporter` that receives batches of each, and a
 `pipeline` that batches them on one background thread. Engine code calls
 `emit` unconditionally; with no pipeline installed, the default, `emit`
 returns at once and nothing is sent.
 
+- **Gauges** (`instrument::gauge`) are sampled levels: the latest point of a
+  series is its value, exported as an OTLP gauge. A level that goes up and
+  down with events is wrong when two processes share a database or one
+  restarts, so the runtime reads the backlog from the database instead.
+- **Bounded labels.** A label whose values come from workflows or consumers
+  (a definition, a contract, an error code) goes through
+  `bounded_label(metric, label, value)`. A value is exported as it is when it
+  matches `^[A-Za-z0-9][A-Za-z0-9._@/:-]{0,63}$` (so `script:<name>`, the
+  definition name of a script run, passes) and its label of its metric has
+  held fewer than 64 distinct values for the life of the process; any other
+  value is exported as `other`, and each distinct value replaced adds to
+  `engine.telemetry.label_overflow{metric}`. The run lifecycle admits its
+  values as its signals leave, after the transaction that holds them commits,
+  so a rolled-back transaction uses no slot. An error code that only a span or
+  a log record carries is guarded under the name of its signal, `engine.run`
+  or `engine.activity`, and `metric` then reports that name.
 - **Batching:** a signal's batch goes when 512 items wait or 1 s after its
   first item. Each signal queues at most 2,048 items; when full, the oldest
   is dropped and counted as the counter `engine.telemetry.dropped`. A send
@@ -117,7 +139,7 @@ returns at once and nothing is sent.
   the level as the severity (`trace` to `critical` are the severity numbers
   1, 5, 9, 13, 17 and 21, and the level's name is the severity text), the
   message as the body, the component as the attribute `component` followed
-  by the fields, and the record's trace and span ids. A host installs it with
+  by the fields (a local-only field is dropped), and the record's trace and span ids. A host installs it with
   `log::set_sink(telemetry::log_sink())` when it installs a pipeline.
 
 The tests in `src/libs/telemetry/` are the contract, against a fake collector
@@ -139,9 +161,15 @@ restart cannot emit a step twice.
   `span_id_of(run, sequence)`, the first 8 bytes of SHA-256 over the run id,
   a newline and the sequence. A run's own span has `span_id_of(run, 0)`: its
   evaluations, its attempts and its children name it as their parent before
-  it closes, so it cannot be keyed by its closing event.
+  it closes, so it cannot be keyed by its closing event. An attempt's span has
+  `span_id_of(attempt_id, 0)`, derived from the attempt's own id, so a
+  consumer can name it as the parent of spans for the work it does during the
+  attempt, which are emitted before the attempt ends.
 - **Spans.** `run`, from the run's creation to its terminal event
-  (`workflow.completed`, `.failed`, `.cancelled`, `.nondeterministic`); a
+  (`workflow.completed`, `.failed`, `.cancelled`, `.nondeterministic`), with
+  `error_code` (the failure's or cancellation's code, never its message),
+  `children` (runs it started) and one `signal.received` event per signal it
+  took, with the signal's name; a
   child run's is a child of its parent's `run` span in the root's trace, and
   a detached run's links to the run that started it. `evaluation`, from a
   `workflow.running` dispatch to the next event of the run that is not a
@@ -149,22 +177,59 @@ restart cannot emit a step twice.
   `outcome`. `activity.attempt`, from the attempt's start to the event that
   ends it (`activity.completed`, `.failed`, `.retry_scheduled`,
   `.reconciliation_required`, `.cancelled`), with the contract and its
-  version. `daemon.request`, from a request's arrival to its answer or its
-  stream's end, with `operation` and `error_code` (`ok` when it succeeded).
-- **Metrics** (milliseconds unless named): `engine.run.pickup_delay` (from
-  the event that made a run runnable to its dispatch),
-  `engine.evaluation.duration`, `engine.evaluation.events_replayed`
+  version, and, when it did not complete, `error_code`, `final` and, when a
+  retry is scheduled, `retry_in_ms`. `daemon.request`, from a request's
+  arrival to its answer or its stream's end, with `operation` and
+  `error_code` (`ok` when it succeeded); a request whose operation is
+  `run.*` and names a run that exists is in that run's trace, as a child of
+  its `run` span, and any other request has a trace of its own.
+- **Metrics** (milliseconds unless named; none carries a run or attempt id):
+  `engine.run.completed` (counter, by `definition` and `outcome`:
+  `completed`, `failed`, `cancelled` or `nondeterministic`) and
+  `engine.run.duration` (creation to the terminal event, same labels),
+  `engine.run.pickup_delay` (from the event that made a run runnable to its
+  dispatch), `engine.evaluation.duration`, `engine.evaluation.events_replayed`
   (events), `engine.activity.duration` (by `contract` and `outcome`),
+  `engine.activity.pickup_delay` (by `contract`: from when an attempt could be
+  claimed, the activity's creation or the previous attempt's retry time, to its
+  claim; recorded when the attempt ends), `engine.activity.retries` (by
+  `contract` and `error_code`), `engine.activity.lease_lost` (by `contract`: a
+  worker's renewal was refused because the lease was no longer its own, as
+  when it expired or another process's recovery took the activity over; a
+  renewal that failed inside the database, such as a busy one, and a lease
+  that could not be released are not counted), `engine.signal.received` and
+  `engine.timer.fired` (by `definition`), `engine.activities.recovered` (activities
+  that startup or a pass's recovery found with an expired lease, by `kind`:
+  `returned_to_pending` or `parked`), `engine.effects.pruned` (rows whose payloads
+  pruning dropped),
   `engine.store.transaction.duration` (by `outcome`, `commit` or
   `rollback`) and `engine.store.busy_wait` (how long beginning a transaction
   took), `engine.daemon.request.duration` (by `operation` and `error_code`),
-  `engine.daemon.connections` (up-down) and `engine.follow.lag` (events a
-  follow step was behind the run when it read).
+  `engine.daemon.connections` (up-down), `engine.follow.lag` (events a
+  follow step was behind the run when it read) and
+  `engine.telemetry.label_overflow` (by `metric`).
+- **Gauges**, sampled from the database by the runtime's scheduler thread on
+  its first pass and then every `gauge_interval_` (15 seconds), with one
+  statement: `engine.runs.active` (by `status`: `pending`, `running`,
+  `waiting`, `suspended`, which includes paused), `engine.activities.pending`,
+  `engine.activities.parked` and `engine.timers.armed`. Two processes on
+  one database report the same values, so a dashboard takes the maximum across
+  instances, not the sum.
+- **Log records**, emitted at the same commit points, with the run's trace and
+  span ids: `run started` and `run ended` (component `engine.run`; `run ended`
+  is `warn` unless the run completed, with `outcome`, `error_code`,
+  `duration_ms`, `events` and `children`), `signal received` (with the
+  signal's name), `activity attempt failed` (component `engine.activity`, with
+  `attempt`, `contract`, `error_code`, `retry_in_ms` and `final`; `warn`, or
+  `error` when final) and `effects pruned` (`runs`, `rows`, `bytes`). They go to
+  the pipeline directly, so a host that installed one exports them whatever
+  its log level.
 - **Attributes** carry ids, names, counts, outcomes and error codes, never a
-  run's input or result, a payload or an answer.
+  run's input or result, a payload, an answer or a failure's message. An
+  `error_code` is a short code: a workflow's own failure code (checked against
+  the label shape above) or an activity's error class.
 - **Not yet:** `capability.call` spans (the effect log's rows are not workflow
-  events, so they need their own commit point), and a `daemon.request` span's
-  link to the run it starts or acts on.
+  events, so they need their own commit point).
 
 ## `centurion.engine.wire`
 

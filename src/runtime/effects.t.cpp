@@ -13,6 +13,7 @@ import centurion.engine.extension;
 import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
+import centurion.engine.telemetry;
 import std;
 
 namespace {
@@ -23,6 +24,37 @@ namespace ext  = centurion::engine::extension;
 namespace json = centurion::engine::json;
 namespace rt   = centurion::engine::runtime;
 namespace st   = centurion::engine::store;
+
+// Keeps the metric points and log records a pipeline sends it.
+struct captured {
+  std::mutex                                              mutex_;
+  std::vector<centurion::engine::telemetry::metric_point> metrics_;
+  std::vector<centurion::engine::telemetry::log_record>   logs_;
+};
+
+class capturing_exporter final : public centurion::engine::telemetry::exporter {
+  std::shared_ptr<captured> _into;
+
+public:
+  explicit capturing_exporter(std::shared_ptr<captured> into) : _into(std::move(into)) {
+  }
+  auto export_spans(std::span<centurion::engine::telemetry::span const> /*batch*/,
+                    std::chrono::steady_clock::time_point /*deadline*/) -> bool override {
+    return true;
+  }
+  auto export_metrics(std::span<centurion::engine::telemetry::metric_point const> batch,
+                      std::chrono::steady_clock::time_point /*deadline*/) -> bool override {
+    std::scoped_lock const lock{_into->mutex_};
+    _into->metrics_.insert(_into->metrics_.end(), batch.begin(), batch.end());
+    return true;
+  }
+  auto export_logs(std::span<centurion::engine::telemetry::log_record const> batch,
+                   std::chrono::steady_clock::time_point /*deadline*/) -> bool override {
+    std::scoped_lock const lock{_into->mutex_};
+    _into->logs_.insert(_into->logs_.end(), batch.begin(), batch.end());
+    return true;
+  }
+};
 
 // `kv.lookup`: returns `{"value": "secret-<key>"}` for a key its grant's limits allow, and records the value redacted.
 class kv_lookup final : public cap::capability {
@@ -298,6 +330,44 @@ TEST_CASE("retention prunes settled payloads and keeps the rows", "[runtime][eff
   CHECK(calls[1].failure_json_.has_value()); // a failure is metadata, and stays
   CHECK(test.host_->effects().calls(kept.id_).value()[0].output_json_.has_value());
   CHECK(test.host_->effects().prune(later).value() == 0U);
+}
+
+TEST_CASE("pruning counts the rows it dropped and logs how many runs and bytes, only when it dropped some",
+          "[runtime][effects][telemetry]") {
+  namespace telemetry = centurion::engine::telemetry;
+  auto const recorded = std::make_shared<captured>();
+  auto const pipeline = std::make_shared<telemetry::pipeline>(std::make_unique<capturing_exporter>(recorded));
+  harness    test;
+  auto       pruned = test.run(rt::run_effects{.retention_ = std::chrono::milliseconds{1}});
+  telemetry::install(pipeline);
+  auto const later = rt::utc_now() + std::chrono::hours{1};
+  CHECK(test.host_->effects().prune(later).value() == 3U);
+  CHECK(test.host_->effects().prune(later).value() == 0U); // nothing left to drop: nothing to report
+  REQUIRE(pipeline->flush(std::chrono::seconds{5}));
+  telemetry::install({});
+  pipeline->shutdown();
+
+  std::scoped_lock const lock{recorded->mutex_};
+  auto const             counted = std::ranges::count_if(recorded->metrics_, [](auto const& point) {
+    return point.name_ == "engine.effects.pruned" && point.value_ == 3.0 && point.attributes_.empty();
+  });
+  CHECK(counted == 1);
+  REQUIRE(recorded->logs_.size() == 1U);
+  auto const& record = recorded->logs_.front();
+  CHECK(record.body_ == "effects pruned");
+  auto const number = [&](std::string_view key) -> std::optional<std::int64_t> {
+    for (auto const& attribute : record.attributes_) {
+      if (attribute.key_ == key) {
+        if (auto const* value = std::get_if<std::int64_t>(&attribute.value_)) {
+          return *value;
+        }
+      }
+    }
+    return std::nullopt;
+  };
+  CHECK(number("rows") == 3);
+  CHECK(number("runs") == 1);
+  CHECK(number("bytes").value_or(0) > 0);
 }
 
 TEST_CASE("recorded calls settle once and are never deleted; run settings are fixed", "[runtime][effects]") {

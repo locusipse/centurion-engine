@@ -413,3 +413,38 @@ TEST_CASE("a structured log record reaches the collector through the log sink, w
   CHECK(text_at(*logs, record + "/traceId") == "019800000000700080000000000000ab");
   CHECK(is_hex(text_at(*logs, record + "/spanId"), 16));
 }
+
+TEST_CASE("a gauge exports the latest value of its series, not a sum", "[telemetry][otlp]") {
+  fake_collector collector;
+  auto           target = telemetry::parse_endpoint(collector.url(), false);
+  REQUIRE(target);
+  auto             exporter = telemetry::make_otlp_http_json(telemetry::otlp_options{.endpoint_ = *target, .service_name_ = "t"});
+  auto const       now      = std::chrono::system_clock::now();
+  std::array const points{
+      telemetry::metric_point{.name_       = "engine.runs.active",
+                              .unit_       = "{run}",
+                              .instrument_ = telemetry::instrument::gauge,
+                              .value_      = 5.0,
+                              .attributes_ = {{"status", std::string{"running"}}},
+                              .time_       = now},
+      telemetry::metric_point{.name_       = "engine.runs.active",
+                              .unit_       = "{run}",
+                              .instrument_ = telemetry::instrument::gauge,
+                              .value_      = 2.0,
+                              .attributes_ = {{"status", std::string{"running"}}},
+                              .time_       = now + std::chrono::seconds{15}},
+  };
+  CHECK(exporter->export_metrics(points, std::chrono::steady_clock::now() + std::chrono::seconds{5}));
+  auto const requests = collector.wait_for(1);
+  REQUIRE(requests.size() == 1);
+  auto const body = json::document::parse(requests.front().body_);
+  REQUIRE(body);
+  auto const* const prefix = "/resourceMetrics/0/scopeMetrics/0/metrics/0";
+  CHECK(text_at(*body, std::format("{}/name", prefix)) == "engine.runs.active");
+  CHECK(size_at(*body, std::format("{}/gauge/dataPoints", prefix)) == 1);
+  auto const value = body->at_pointer(std::format("{}/gauge/dataPoints/0/asDouble", prefix));
+  REQUIRE(value);
+  CHECK(value->get<double>().value_or(0) == 2.0);
+  CHECK_FALSE(body->at_pointer(std::format("{}/sum", prefix)));
+  CHECK_FALSE(body->at_pointer(std::format("{}/gauge/aggregationTemporality", prefix)));
+}

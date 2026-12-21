@@ -62,6 +62,8 @@ auto insert_event(sqlite3* connection, const workflow_event& event) -> std::expe
 // With telemetry installed, makes the run lifecycle's spans and metrics from @p event, just appended on @p
 // connection, and queues them to be emitted once its transaction commits (telemetry.cpp).
 auto observe_event(sqlite3* connection, const workflow_event& event) -> void;
+// With telemetry installed and @p rows not zero, counts an effect log pruning and logs it, once the transaction commits.
+auto observe_pruned(sqlite3* connection, std::int64_t runs, std::int64_t rows, std::int64_t bytes) -> void;
 auto effect_name(activity_effect effect) noexcept -> std::string_view;
 auto parse_effect(std::string_view value) -> std::expected<activity_effect, error>;
 auto activity_status_name(activity_status status) noexcept -> std::string_view;

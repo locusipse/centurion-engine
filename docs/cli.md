@@ -470,6 +470,9 @@ then `log::set_sink(telemetry::log_sink())` to bridge its log records, and
 restores the default sink and shuts the returned pipeline down before it
 exits.
 
+What the engine exports, and what each signal means, is listed under
+[the run lifecycle's signals](libs/README.md#the-run-lifecycles-signals).
+
 ## Exit codes
 
 | Code | Meaning |

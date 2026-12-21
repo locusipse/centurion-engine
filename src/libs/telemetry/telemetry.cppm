@@ -66,6 +66,13 @@ export struct span_link {
   attributes attributes_{}; ///< What the link means.
 };
 
+/// A point in time inside a span, such as a signal that arrived.
+export struct span_event {
+  std::chrono::system_clock::time_point time_{};       ///< When it happened.
+  std::string                           name_{};       ///< What happened, such as `signal.received`.
+  attributes                            attributes_{}; ///< Its ids and names.
+};
+
 /// One finished span.
 export struct span {
   trace_id                              trace_id_{};                 ///< The trace it belongs to.
@@ -78,6 +85,7 @@ export struct span {
   span_status                           status_{span_status::unset}; ///< How it ended.
   attributes                            attributes_{};               ///< Ids, names, counts, outcomes, error codes.
   std::vector<span_link>                links_{};                    ///< Links to related spans.
+  std::vector<span_event>               events_{};                   ///< What happened inside it.
 };
 
 /// What a metric point measures, and so how points of one series combine.
@@ -85,6 +93,7 @@ export enum class instrument : std::uint8_t {
   counter,         ///< A monotonic sum: each point adds a non-negative amount.
   up_down_counter, ///< A sum that may go down: each point adds a signed amount.
   histogram,       ///< A distribution: each point is one measurement.
+  gauge,           ///< A sampled level: each point is the value now, and the latest point is the series' value.
 };
 
 /// One measurement of an instrument. Points with the same name and attributes form one series.
@@ -224,6 +233,27 @@ export auto emit(metric_point item) -> void;
 /// Hands a log record to the installed pipeline, if any.
 /// @param item The record.
 export auto emit(log_record item) -> void;
+
+/// The name of the counter that counts values `bounded_label` replaced, by `metric`.
+export inline constexpr std::string_view label_overflow_metric = "engine.telemetry.label_overflow";
+
+/// How many distinct values one label of one metric may export before `bounded_label` folds the rest into `other`.
+export inline constexpr std::size_t label_value_limit = 64;
+
+/// Returns the value a metric label may carry. A label whose values come from workflows or consumers (a definition, a
+/// contract, an error code) passes through here, so a series count cannot grow without bound.
+///
+/// A value is exported as it is when it matches `^[A-Za-z0-9][A-Za-z0-9._@/:-]{0,63}$` and its metric's label has fewer
+/// than `label_value_limit` distinct values so far, counting this one, for the life of the process. The 65th distinct
+/// value and any later one, and a value that does not match, become `other`. Each distinct value replaced is counted
+/// once in `label_overflow_metric`, up to 1,024 distinct replaced values per label; beyond that every replacement is
+/// counted. Thread-safe.
+/// @param metric The metric's name, such as `engine.run.completed`; for a label only spans and logs carry, the name of the
+///        signal that carries it, such as `engine.run`, which `label_overflow_metric` then reports as given.
+/// @param label The label's name, such as `definition`.
+/// @param value The value.
+/// @return The value to export.
+export [[nodiscard]] auto bounded_label(std::string_view metric, std::string_view label, std::string_view value) -> std::string;
 
 /// Returns the trace id a durable identity names: the 16 bytes of a UUID written as 32 hex digits (dashes ignored),
 /// such as a root run's UUIDv7, or the first 16 bytes of SHA-256 over @p identity when it is not one.

@@ -154,6 +154,9 @@ export struct runtime_options {
   std::vector<std::shared_ptr<capability::capability>> capabilities_{};
   /// Refuses grants a root run's start requests, or allows them; none allows every grant.
   grant_policy grant_policy_{};
+  /// How often the scheduler's thread samples the backlog gauges while telemetry is installed. The first sample
+  /// is taken after the first pass; a sample happens on a pass, so a quieter scheduler samples less often.
+  std::chrono::milliseconds gauge_interval_{std::chrono::seconds{15}};
 };
 
 /// Whether a run has stopped needing the engine: it is terminal, or waits on something outside it

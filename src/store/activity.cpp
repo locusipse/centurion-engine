@@ -1198,8 +1198,15 @@ WHERE id = ?3 AND status = 'running' AND lease_owner = ?4
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
   }
+  // A statement that fails (a busy database, a constraint) is a store error; only a lease that is no longer this
+  // worker's, which changes no row, is a conflict.
   if (sqlite3_bind_int64(update_activity.get(), 5, *generation) != SQLITE_OK ||
-      sqlite3_step(update_activity.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1) {
+      sqlite3_step(update_activity.get()) != SQLITE_DONE) {
+    auto failure = sqlite_error(connection, "renew activity lease");
+    rollback(connection);
+    return std::unexpected(std::move(failure));
+  }
+  if (sqlite3_changes(connection) != 1) {
     rollback(connection);
     return std::unexpected(error(error_code::conflict, "activity heartbeat has stale lease ownership"));
   }
@@ -1231,7 +1238,12 @@ WHERE id = ?2 AND activity_id = ?3 AND worker_id = ?4
     }
   }
   if (sqlite3_bind_int64(update_attempt.get(), 5, *generation) != SQLITE_OK ||
-      sqlite3_step(update_attempt.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1) {
+      sqlite3_step(update_attempt.get()) != SQLITE_DONE) {
+    auto failure = sqlite_error(connection, "renew attempt lease");
+    rollback(connection);
+    return std::unexpected(std::move(failure));
+  }
+  if (sqlite3_changes(connection) != 1) {
     rollback(connection);
     return std::unexpected(error(error_code::conflict, "activity attempt heartbeat has stale ownership"));
   }
@@ -3053,15 +3065,11 @@ SELECT min(deadline) FROM (
   return std::optional{from_milliseconds(sqlite3_column_int64(query.get(), 0))};
 }
 
-auto activity_repository::armed_timers() const -> std::expected<std::size_t, error> {
-  if (!_database->is_open()) {
-    return std::unexpected(error(error_code::closed, "cannot read timers from a closed database"));
-  }
-  auto*     connection = _database->native_handle();
-  statement query;
-  // The filters are `next_deadline`'s for the same timers, so a timer counted here is one a pass will fire.
-  if (auto prepared = query.prepare(connection, R"sql(
-SELECT
+namespace {
+
+// A count of the timers a pass would fire, as one scalar expression. The filters are `next_deadline`'s for the same
+// timers, so a timer counted here is one a pass will fire.
+constexpr std::string_view armed_timers_expression = R"sql(
   (SELECT count(*)
    FROM durable_timers
    WHERE status = 'pending'
@@ -3079,14 +3087,57 @@ SELECT
    INNER JOIN workflow_runs ON workflow_runs.id = durable_timers.run_id
    WHERE durable_timers.timer_type = 'workflow_sleep' AND durable_timers.status = 'pending'
      AND workflow_runs.status = 'waiting_timer' AND workflow_runs.control_intent IS NULL)
-)sql");
-      !prepared) {
+)sql";
+
+} // namespace
+
+auto activity_repository::armed_timers() const -> std::expected<std::size_t, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read timers from a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, std::format("SELECT {}", armed_timers_expression)); !prepared) {
     return std::unexpected(std::move(prepared.error()));
   }
   if (sqlite3_step(query.get()) != SQLITE_ROW) {
     return std::unexpected(sqlite_error(connection, "count the armed timers"));
   }
   return static_cast<std::size_t>(sqlite3_column_int64(query.get(), 0));
+}
+
+auto activity_repository::backlog() const -> std::expected<store::backlog, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read the backlog of a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, std::format(R"sql(
+SELECT
+  (SELECT count(*) FROM workflow_runs WHERE status IN ('pending', 'runnable')),
+  (SELECT count(*) FROM workflow_runs WHERE status = 'running'),
+  (SELECT count(*) FROM workflow_runs WHERE status IN
+     ('waiting_activity', 'waiting_retry', 'waiting_user', 'waiting_children', 'waiting_timer', 'waiting_signal')),
+  (SELECT count(*) FROM workflow_runs WHERE status IN ('suspended', 'paused')),
+  (SELECT count(*) FROM activities WHERE status = 'pending'),
+  (SELECT count(*) FROM activities WHERE status = 'reconciliation_required'),
+  {}
+)sql",
+                                                            armed_timers_expression));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (sqlite3_step(query.get()) != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "count the backlog"));
+  }
+  auto const count = [&](int column) { return static_cast<std::size_t>(sqlite3_column_int64(query.get(), column)); };
+  return store::backlog{.runs_pending_       = count(0),
+                        .runs_running_       = count(1),
+                        .runs_waiting_       = count(2),
+                        .runs_suspended_     = count(3),
+                        .activities_pending_ = count(4),
+                        .activities_parked_  = count(5),
+                        .timers_armed_       = count(6)};
 }
 
 auto activity_repository::recover_expired(timestamp now) -> std::expected<activity_recovery, error> {
