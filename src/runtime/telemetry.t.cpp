@@ -2,6 +2,7 @@
 // and its metrics are emitted once, when the event that closes each step commits, keyed by (run, sequence); a run
 // continued in a new process after a restart emits no step twice, and a replay emits nothing.
 #include <catch2/catch_test_macros.hpp>
+#include <sqlite3.h>
 
 import centurion.engine.activity;
 import centurion.engine.async;
@@ -26,6 +27,7 @@ struct recorded {
   std::mutex                           mutex_;
   std::vector<telemetry::span>         spans_;
   std::vector<telemetry::metric_point> metrics_;
+  std::vector<telemetry::log_record>   logs_;
 };
 
 class recording_exporter final : public telemetry::exporter {
@@ -45,8 +47,10 @@ public:
     _into->metrics_.insert(_into->metrics_.end(), batch.begin(), batch.end());
     return true;
   }
-  auto export_logs(std::span<telemetry::log_record const> /*batch*/, std::chrono::steady_clock::time_point /*deadline*/)
+  auto export_logs(std::span<telemetry::log_record const> batch, std::chrono::steady_clock::time_point /*deadline*/)
       -> bool override {
+    std::scoped_lock const lock{_into->mutex_};
+    _into->logs_.insert(_into->logs_.end(), batch.begin(), batch.end());
     return true;
   }
 };
@@ -78,6 +82,11 @@ public:
     REQUIRE(_pipeline->flush(std::chrono::seconds{5}));
     std::scoped_lock const lock{_recorded->mutex_};
     return _recorded->metrics_;
+  }
+  auto logs() -> std::vector<telemetry::log_record> {
+    REQUIRE(_pipeline->flush(std::chrono::seconds{5}));
+    std::scoped_lock const lock{_recorded->mutex_};
+    return _recorded->logs_;
   }
 };
 
@@ -379,4 +388,52 @@ TEST_CASE("an engine log record about a run names its component and run, and car
     CHECK(admitted->run_id_ == run_id);
     CHECK(admitted->trace_ == telemetry::run_trace(run_id, run_id));
   }
+}
+
+TEST_CASE("a store failure's message, which can hold a path or SQL, stays on stderr and out of the export",
+          "[runtime][telemetry][log][leak]") {
+  namespace logging      = centurion::engine::log;
+  constexpr auto planted = std::string_view{"planted/secret/path"};
+
+  installed_recorder recorder;
+  auto               stderr_lines = std::make_shared<std::pair<std::mutex, std::string>>();
+  logging::set_sink(telemetry::log_sink([stderr_lines](logging::record const& entry) {
+    std::scoped_lock const lock{stderr_lines->first};
+    stderr_lines->second += logging::stderr_text(entry);
+    stderr_lines->second += '\n';
+  }));
+  struct restore_sink {
+    restore_sink()                                       = default;
+    restore_sink(restore_sink const&)                    = delete;
+    auto operator=(restore_sink const&) -> restore_sink& = delete;
+    ~restore_sink() {
+      logging::set_sink({});
+    }
+  } const restore;
+
+  host_parts parts;
+  auto       host   = parts.open(":memory:");
+  auto const run_id = start(host, R"lua(return workflow.complete("done"))lua");
+  // A trigger on a table that does not exist makes every update of a run fail with SQLite's message, which names that
+  // table: the test's stand-in for a message that holds a database path or a statement.
+  char* message = nullptr;
+  REQUIRE(sqlite3_exec(host.database().native_handle(),
+                       std::format("CREATE TRIGGER planted_failure BEFORE UPDATE ON workflow_runs BEGIN "
+                                   "INSERT INTO \"{}\" VALUES (1); END",
+                                   planted)
+                           .c_str(),
+                       nullptr, nullptr, &message) == SQLITE_OK);
+  // The scheduler's first pass fails, which it reports and stops on; stopping the runtime then returns that failure.
+  REQUIRE(host.start().has_value());
+  std::this_thread::sleep_for(std::chrono::milliseconds{500});
+  static_cast<void>(host.stop());
+  auto const logs = recorder.logs();
+  REQUIRE_FALSE(logs.empty());
+  for (auto const& record : logs) {
+    CHECK_FALSE(mentions(record.attributes_, "planted"));
+    CHECK_FALSE(record.body_.contains("planted"));
+  }
+  // The same failure is still readable where an operator looks first.
+  std::scoped_lock const lock{stderr_lines->first};
+  CHECK(stderr_lines->second.contains("planted/secret/path"));
 }
