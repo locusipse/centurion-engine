@@ -39,7 +39,7 @@ public:
     return _descriptor;
   }
   // One capability, two implementations: the key `z` is answered by a stricter one.
-  [[nodiscard]] auto implementation_of(json::value input) const -> std::string {
+  [[nodiscard]] auto implementation_of(json::value input) const -> std::string override {
     return input.at_key("key").value().get<std::string>().value() == "z" ? "fake/strict" : _descriptor.implementation_;
   }
   auto call(cap::capability_context, json::value input, json::value limits)

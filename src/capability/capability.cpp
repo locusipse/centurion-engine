@@ -245,7 +245,7 @@ auto attempt_calls::call(std::string name, json::value input, call_options optio
       .position_           = position,
       .capability_         = name,
       .capability_version_ = descriptor.version_,
-      .implementation_     = descriptor.implementation_,
+      .implementation_     = admitted->implementation_->implementation_of(input),
       .rule_               = once             ? store::call_rule::once
                              : options.fresh_ ? store::call_rule::fresh
                                               : store::call_rule::run_again,
@@ -370,7 +370,7 @@ auto attempt_calls::record_checked(std::string name, json::value input, json::va
       .position_           = _next_position,
       .capability_         = name,
       .capability_version_ = descriptor.version_,
-      .implementation_     = descriptor.implementation_,
+      .implementation_     = admitted->implementation_->implementation_of(input),
       .rule_               = store::call_rule::once,
       .input_json_         = admitted->input_json_,
       .input_digest_       = crypto::sha256_hex(admitted->input_json_),
