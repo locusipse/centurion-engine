@@ -510,6 +510,9 @@ TEST_CASE("label values: a matching value passes, the 65th distinct and a non-ma
   CHECK(telemetry::bounded_label("engine.test.shape", "definition", std::string(65, 'a')) == "other");
   CHECK(telemetry::bounded_label("engine.test.shape", "definition", std::string(64, 'a')) == std::string(64, 'a'));
   CHECK(telemetry::bounded_label("engine.test.shape", "definition", "a.b_c@d/e-f") == "a.b_c@d/e-f");
+  // A script run's definition is `script:<name>`: the colon passes inside a value, never as its first character.
+  CHECK(telemetry::bounded_label("engine.test.shape", "definition", "script:observed") == "script:observed");
+  CHECK(telemetry::bounded_label("engine.test.shape", "definition", ":leading") == "other");
 
   REQUIRE(active->flush(std::chrono::seconds{5}));
   telemetry::install({});
@@ -530,7 +533,7 @@ TEST_CASE("label values: a matching value passes, the 65th distinct and a non-ma
   };
   // "one-too-many" twice is one distinct dropped value.
   CHECK(overflow_for(metric) == 1.0);
-  // Five distinct values that do not match: each counted once.
-  CHECK(overflow_for("engine.test.shape") == 5.0);
+  // Six distinct values that do not match: each counted once.
+  CHECK(overflow_for("engine.test.shape") == 6.0);
   CHECK(overflow_for("engine.test.other_metric") == 0.0);
 }

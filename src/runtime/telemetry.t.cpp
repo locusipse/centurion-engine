@@ -116,9 +116,38 @@ public:
   }
 };
 
+// What a lingering attempt and the test tell each other.
+struct linger_gate {
+  std::atomic<int>  started_{0};
+  std::atomic<bool> release_{false};
+};
+
+// Holds its attempt, renewing nothing itself, until the test releases it or the run's cancellation is requested.
+class linger final : public ext::activity_handler {
+  std::shared_ptr<linger_gate> _gate;
+
+public:
+  explicit linger(std::shared_ptr<linger_gate> gate) : _gate(std::move(gate)) {
+  }
+  auto execute(centurion::engine::async::task_scope& /*owned_work*/, act::activity_context context)
+      -> centurion::engine::async::task<act::execution_result> override {
+    _gate->started_.fetch_add(1);
+    while (!_gate->release_.load() && !context.cancellation_.stop_requested()) {
+      co_await centurion::engine::async::sleep_for(std::chrono::milliseconds{10});
+    }
+    co_return act::execution_result{.status_        = act::execution_status::succeeded,
+                                    .result_json_   = R"({"lingered":true})",
+                                    .error_class_   = {},
+                                    .error_message_ = {},
+                                    .error_json_    = std::nullopt,
+                                    .retry_after_   = std::nullopt};
+  }
+};
+
 struct host_parts {
   centurion::engine::async::thread_executor executor_;
   std::shared_ptr<ext::registry>            registry_ = std::make_shared<ext::registry>();
+  std::shared_ptr<linger_gate>              gate_     = std::make_shared<linger_gate>();
 
   host_parts() {
     REQUIRE(registry_
@@ -135,6 +164,30 @@ struct host_parts {
                     [] { return std::make_unique<flaky>(); }, executor_)
                 .has_value());
     REQUIRE(registry_->authorize("test.flaky@1", {}).has_value());
+    REQUIRE(registry_
+                ->register_extension(
+                    ext::activity_descriptor{.namespace_               = "test",
+                                             .name_                    = "linger",
+                                             .contract_version_        = 1,
+                                             .input_schema_digest_     = std::string(64, '0'),
+                                             .result_schema_digest_    = std::string(64, '0'),
+                                             .result_nullable_         = false,
+                                             .effect_                  = st::activity_effect::idempotent,
+                                             .required_capabilities_   = {},
+                                             .max_concurrent_attempts_ = 4},
+                    [gate = gate_] { return std::make_unique<linger>(gate); }, executor_)
+                .has_value());
+    REQUIRE(registry_->authorize("test.linger@1", {}).has_value());
+  }
+
+  // A host whose attempts' leases are short, so a renewal comes soon.
+  auto open_short_leases(std::filesystem::path path) -> rt::runtime {
+    auto host = rt::runtime::open(rt::runtime_options{.database_           = st::options{.path_ = std::move(path)},
+                                                      .extensions_         = registry_,
+                                                      .lease_duration_     = std::chrono::seconds{20},
+                                                      .heartbeat_interval_ = std::chrono::milliseconds{50}});
+    REQUIRE(host.has_value());
+    return std::move(*host);
   }
 
   auto open(std::filesystem::path path) -> rt::runtime {
@@ -294,6 +347,53 @@ auto log_with_body(std::vector<telemetry::log_record> const& logs, std::string_v
     }
   }
   return std::nullopt;
+}
+
+// Polls @p done until it holds, for at most 60 seconds; a slow machine is waited for, a missing signal fails after.
+template <typename Done> auto eventually(Done done) -> void {
+  auto const limit = std::chrono::steady_clock::now() + std::chrono::seconds{60};
+  while (!done() && std::chrono::steady_clock::now() < limit) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{10});
+  }
+  REQUIRE(done());
+}
+
+// Runs @p sql on a connection of its own to the database file at @p path, as another process would.
+auto execute_elsewhere(std::filesystem::path const& path, std::string const& sql) -> void {
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open(path.string().c_str(), &raw) == SQLITE_OK);
+  sqlite3_busy_timeout(raw, 5000);
+  char* message = nullptr;
+  auto  code    = sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, &message);
+  INFO((message != nullptr ? message : ""));
+  sqlite3_free(message);
+  sqlite3_close(raw);
+  REQUIRE(code == SQLITE_OK);
+}
+
+// The sum of the counter's points that carry @p label equal to @p value.
+auto counted_sum(std::vector<telemetry::metric_point> const& metrics, std::string_view name, std::string_view label,
+                 std::string_view value) -> double {
+  auto sum = 0.0;
+  for (auto const& point : metrics) {
+    if (point.name_ != name) {
+      continue;
+    }
+    for (auto const& attribute : point.attributes_) {
+      auto const* held = std::get_if<std::string>(&attribute.value_);
+      if (attribute.key_ == label && held != nullptr && *held == value) {
+        sum += point.value_;
+      }
+    }
+  }
+  return sum;
+}
+
+auto scratch_directory(std::string_view stem) -> std::filesystem::path {
+  auto const directory = std::filesystem::temp_directory_path() /
+                         std::format("centurion-engine-{}-{}", stem, std::chrono::steady_clock::now().time_since_epoch().count());
+  std::filesystem::create_directories(directory);
+  return directory;
 }
 
 } // namespace
@@ -586,7 +686,13 @@ TEST_CASE("a store failure's message, which can hold a path or SQL, stays on std
                        nullptr, nullptr, &message) == SQLITE_OK);
   // The scheduler's first pass fails, which it reports and stops on; stopping the runtime then returns that failure.
   REQUIRE(host.start().has_value());
-  std::this_thread::sleep_for(std::chrono::milliseconds{500});
+  // Wait for the failure's record, not for a time: the pass may be slow under load.
+  auto const reported = [&] {
+    return std::ranges::any_of(recorder.logs(), [](telemetry::log_record const& record) {
+      return record.body_.starts_with("scheduler stopped on an error");
+    });
+  };
+  eventually(reported);
   static_cast<void>(host.stop());
   auto const logs = recorder.logs();
   REQUIRE_FALSE(logs.empty());
@@ -767,7 +873,11 @@ TEST_CASE("the scheduler samples the backlog gauges from the database, and two r
       .database_ = st::options{.path_ = path}, .extensions_ = parts.registry_, .gauge_interval_ = std::chrono::milliseconds{20}});
   REQUIRE(host.has_value());
   REQUIRE(host->start().has_value());
-  std::this_thread::sleep_for(std::chrono::milliseconds{300});
+  eventually([&] {
+    return std::ranges::any_of(recorder.metrics(), [](telemetry::metric_point const& point) {
+      return point.name_ == "engine.timers.armed" && point.instrument_ == telemetry::instrument::gauge;
+    });
+  });
   REQUIRE(host->stop().has_value());
 
   auto const metrics = recorder.metrics();
@@ -795,6 +905,99 @@ TEST_CASE("the scheduler samples the backlog gauges from the database, and two r
   CHECK(latest("engine.activities.parked", "") == 0.0);
   CHECK(latest("engine.timers.armed", "") == 1.0);
   CHECK(engine_boundary_holds(recorder));
+
+  std::error_code ignored;
+  std::filesystem::remove_all(directory, ignored);
+}
+
+constexpr auto linger_script = R"lua(workflow.complete(workflow.activity("hold", "test.linger@1", "{}"))
+)lua";
+
+// Starts a run that holds one attempt and waits until a worker of @p host has it.
+auto hold_an_attempt(rt::runtime& host, host_parts& parts) -> std::string {
+  auto const run_id = start(host, linger_script);
+  REQUIRE(host.start().has_value());
+  eventually([&] { return parts.gate_->started_.load() >= 1; });
+  return run_id;
+}
+
+TEST_CASE("activities recovered after a lease expires are counted by what recovery did with them",
+          "[runtime][telemetry][recovery]") {
+  auto const directory = scratch_directory("recovered");
+  auto const path      = directory / "engine.db";
+  installed_recorder recorder;
+  host_parts         parts;
+  {
+    // The worker's lease is long and renewed rarely, so nothing here renews it: the test lets it expire.
+    auto host = parts.open(path);
+    static_cast<void>(hold_an_attempt(host, parts));
+    execute_elsewhere(path, "UPDATE activities SET lease_expires_at = 1 WHERE status = 'running'");
+
+    auto other = parts.open(path);
+    REQUIRE(other.recover().has_value());
+    parts.gate_->release_.store(true);
+    static_cast<void>(host.stop());
+  }
+  auto const metrics = recorder.metrics();
+  // One activity went back to pending, whichever pass found it; the counter's name and unit say what it counts.
+  CHECK(counted_sum(metrics, "engine.activities.recovered", "kind", "returned_to_pending") == 1.0);
+  CHECK(counted_sum(metrics, "engine.activities.recovered", "kind", "parked") == 0.0);
+  CHECK(std::ranges::none_of(metrics, [](auto const& point) { return point.name_ == "engine.runs.recovered"; }));
+  auto const counter = std::ranges::find_if(metrics, [](auto const& point) { return point.name_ == "engine.activities.recovered"; });
+  REQUIRE(counter != metrics.end());
+  CHECK(counter->unit_ == "{activity}");
+  CHECK(engine_boundary_holds(recorder));
+
+  std::error_code ignored;
+  std::filesystem::remove_all(directory, ignored);
+}
+
+TEST_CASE("a heartbeat refused because the lease is no longer the worker's counts as a lost lease, by contract",
+          "[runtime][telemetry][lease]") {
+  auto const directory = scratch_directory("lease-lost");
+  auto const path      = directory / "engine.db";
+  installed_recorder recorder;
+  host_parts         parts;
+  {
+    auto host = parts.open_short_leases(path);
+    static_cast<void>(hold_an_attempt(host, parts));
+    // Another process took the activity over: the lease's generation moved, so the worker's next renewal is refused.
+    execute_elsewhere(path, "UPDATE activities SET lease_generation = lease_generation + 1 WHERE status = 'running'");
+    eventually([&] {
+      return std::ranges::any_of(recorder.metrics(), [](auto const& point) { return point.name_ == "engine.activity.lease_lost"; });
+    });
+    parts.gate_->release_.store(true);
+    static_cast<void>(host.stop());
+  }
+  auto const metrics = recorder.metrics();
+  CHECK(counted_sum(metrics, "engine.activity.lease_lost", "contract", "test.linger@1") >= 1.0);
+  auto const counter = std::ranges::find_if(metrics, [](auto const& point) { return point.name_ == "engine.activity.lease_lost"; });
+  REQUIRE(counter != metrics.end());
+  CHECK(counter->unit_ == "{lease}");
+
+  std::error_code ignored;
+  std::filesystem::remove_all(directory, ignored);
+}
+
+TEST_CASE("a renewal that fails for another reason than a lost lease is not counted as one", "[runtime][telemetry][lease]") {
+  auto const directory = scratch_directory("lease-busy");
+  auto const path      = directory / "engine.db";
+  installed_recorder recorder;
+  host_parts         parts;
+  {
+    auto host = parts.open_short_leases(path);
+    static_cast<void>(hold_an_attempt(host, parts));
+    // Every renewal now fails inside SQLite, as a busy database would make it, though the lease is still the worker's.
+    execute_elsewhere(path,
+                      "CREATE TRIGGER planted_renewal_failure BEFORE UPDATE OF heartbeat_at ON activity_attempts BEGIN "
+                      "SELECT RAISE(ABORT, 'planted'); END");
+    // Several renewals are tried while the attempt is held; none is a lost lease.
+    std::this_thread::sleep_for(std::chrono::milliseconds{500});
+    parts.gate_->release_.store(true);
+    static_cast<void>(host.stop());
+  }
+  auto const metrics = recorder.metrics();
+  CHECK(std::ranges::none_of(metrics, [](auto const& point) { return point.name_ == "engine.activity.lease_lost"; }));
 
   std::error_code ignored;
   std::filesystem::remove_all(directory, ignored);
