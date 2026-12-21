@@ -14,6 +14,7 @@ import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.log;
 import centurion.engine.store;
+import centurion.engine.telemetry;
 import std;
 
 namespace centurion::engine::activity {
@@ -203,6 +204,28 @@ auto document_late_outcome(store::activity_repository& repository, const store::
                                                              {"error_code", store::code_name(published.error().code())},
                                                              log::field::local("error", published.error().message())});
   }
+}
+
+// Counts an attempt whose lease this worker could not end or renew, so it lasts until it expires and recovery takes the
+// activity back. Labelled by the activity's contract.
+auto count_lease_lost(store::activity_repository& repository, const store::activity_claim& claim) -> void {
+  if (!telemetry::installed()) {
+    return;
+  }
+  auto contract = claim.activity_.activity_type_;
+  if (claim.activity_.contract_id_) {
+    if (auto found = repository.find_contract(*claim.activity_.contract_id_); found && *found) {
+      contract = (**found).identity_.qualified_name_;
+    }
+  }
+  telemetry::emit(telemetry::metric_point{
+      .name_       = "engine.activity.lease_lost",
+      .unit_       = "{lease}",
+      .instrument_ = telemetry::instrument::counter,
+      .value_      = 1.0,
+      .attributes_ = {telemetry::attribute{
+          .key_ = "contract", .value_ = telemetry::bounded_label("engine.activity.lease_lost", "contract", contract)}},
+      .time_       = std::chrono::system_clock::now()});
 }
 
 auto expected_control_fence(store::activity_repository& repository, const store::activity_claim& claim,
@@ -548,6 +571,7 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
                                                         {"reason", "abandoned"},
                                                         {"error_code", store::code_name(released.error().code())},
                                                         log::field::local("error", released.error().message())});
+      count_lease_lost(*_repository, state->claim_);
     }
     co_return;
   }
@@ -577,6 +601,7 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
                                                           {"reason", "interrupted"},
                                                           {"error_code", store::code_name(released.error().code())},
                                                           log::field::local("error", released.error().message())});
+        count_lease_lost(*_repository, state->claim_);
       }
     }
     co_return;
@@ -779,6 +804,7 @@ auto activity_worker::heartbeat(std::shared_ptr<execution_state> state) -> async
     if (!renewed) {
       if (expected_control_fence(*_repository, state->claim_, renewed.error()))
         co_return;
+      count_lease_lost(*_repository, state->claim_);
       throw store_failure("heartbeat activity", renewed.error());
     }
   }

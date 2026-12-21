@@ -2138,9 +2138,11 @@ TEST_CASE("each daemon request ends a daemon.request span and its duration, by o
   auto recorded = std::make_shared<telemetry_record>();
   auto pipeline = std::make_shared<telemetry::pipeline>(std::make_unique<telemetry_recorder>(recorded));
   telemetry::install(pipeline);
+  auto served_run = std::string{};
   {
     auto       served = served_daemon{};
     auto const run    = served.start(waits_for_signal, principal("alice"));
+    served_run        = run;
     served.wait_until(run, store::run_status::waiting_signal);
     {
       auto alice = client{served.server_->socket()};
@@ -2148,6 +2150,7 @@ TEST_CASE("each daemon request ends a daemon.request span and its duration, by o
       REQUIRE(alice.call(1, "run.list").outcome_.has_value());
       auto const missing = alice.call(2, "run.get", R"({"run_id":"01a248f8-b455-7ae6-9b02-f01a5a8a1e7d"})");
       REQUIRE_FALSE(missing.outcome_.has_value());
+      REQUIRE(alice.call(4, "run.get", std::format(R"({{"run_id":"{}"}})", run)).outcome_.has_value());
       // A follow's span ends with its stream.
       alice.send(wire::request{.id_ = 3, .op_ = "run.follow", .args_json_ = std::format(R"({{"run_id":"{}"}})", run)});
       while (auto message = alice.next(1s)) {
@@ -2179,6 +2182,22 @@ TEST_CASE("each daemon request ends a daemon.request span and its duration, by o
   CHECK(attribute_text(got->attributes_, "error_code") == "not_found");
   CHECK(got->status_ == telemetry::span_status::error);
   CHECK(request_span("run.follow") != recorded->spans_.end());
+
+  // A request that names a run is in the run's trace, under the run's span; one that names none, or a run that
+  // does not exist, has a trace of its own and no parent.
+  auto const named_run = std::ranges::find_if(recorded->spans_, [&](telemetry::span const& item) {
+    return item.name_ == "daemon.request" && attribute_text(item.attributes_, "operation") == "run.get" &&
+           attribute_text(item.attributes_, "error_code") == "ok";
+  });
+  REQUIRE(named_run != recorded->spans_.end());
+  CHECK(named_run->trace_id_ == telemetry::trace_id_of(served_run));
+  CHECK(named_run->parent_span_id_ == telemetry::span_id_of(served_run, 0));
+  CHECK_FALSE(listed->parent_span_id_.has_value());
+  CHECK(listed->trace_id_ != named_run->trace_id_);
+  CHECK_FALSE(got->parent_span_id_.has_value());
+  auto const followed = request_span("run.follow");
+  CHECK(followed->trace_id_ == telemetry::trace_id_of(served_run));
+  CHECK(followed->parent_span_id_ == telemetry::span_id_of(served_run, 0));
 
   auto const metric = [&](std::string_view name) {
     return std::ranges::count_if(recorded->metrics_,

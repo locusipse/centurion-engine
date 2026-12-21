@@ -531,6 +531,28 @@ auto observe(sqlite3* connection, workflow_event const& event) -> signals {
 
 } // namespace
 
+auto observe_pruned(sqlite3* connection, std::int64_t runs, std::int64_t rows, std::int64_t bytes) -> void {
+  if (rows == 0 || !telemetry::installed()) {
+    return;
+  }
+  auto const at = std::chrono::system_clock::now();
+  sqlite::after_commit(connection, [=] {
+    telemetry::emit(telemetry::metric_point{.name_       = "engine.effects.pruned",
+                                            .unit_       = "{row}",
+                                            .instrument_ = telemetry::instrument::counter,
+                                            .value_      = static_cast<double>(rows),
+                                            .attributes_ = {},
+                                            .time_       = at});
+    telemetry::emit(telemetry::log_record{.time_       = at,
+                                          .severity_   = telemetry::severity::info,
+                                          .body_       = "effects pruned",
+                                          .attributes_ = {text("component", "engine.effects"), integer("runs", runs),
+                                                          integer("rows", rows), integer("bytes", bytes)},
+                                          .trace_id_   = std::nullopt,
+                                          .span_id_    = std::nullopt});
+  });
+}
+
 auto observe_event(sqlite3* connection, workflow_event const& event) -> void {
   if (!telemetry::installed()) {
     return;

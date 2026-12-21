@@ -9,6 +9,7 @@ import centurion.engine.log;
 import centurion.engine.json;
 import centurion.engine.lua;
 import centurion.engine.notify;
+import centurion.engine.telemetry;
 
 namespace centurion::engine::runtime {
 
@@ -176,6 +177,8 @@ struct runtime::state {
   std::unique_ptr<async::manual_executor> manual_;
   std::unique_ptr<scheduler::scheduler>   immediate_;
   std::optional<store::timestamp>         manual_epoch_;
+  // The next time the scheduler's thread samples the backlog gauges; touched only by that thread.
+  std::chrono::steady_clock::time_point next_gauge_sample_{};
 
   explicit state(runtime_options configured, store::database opened)
       : options_(std::move(configured)), database_(std::move(opened)) {
@@ -193,11 +196,24 @@ constexpr log::logger runtime_log{"engine.runtime"};
 auto settle_recovered_activities(store::activity_repository& activities, const std::function<std::string()>& identifiers,
                                  store::activity_recovery const& recovered) -> void;
 
+auto count_recovered(std::string_view kind, std::size_t count) -> void {
+  if (count != 0U) {
+    telemetry::emit(telemetry::metric_point{.name_       = "engine.runs.recovered",
+                                            .unit_       = "{activity}",
+                                            .instrument_ = telemetry::instrument::counter,
+                                            .value_      = static_cast<double>(count),
+                                            .attributes_ = {telemetry::attribute{.key_ = "kind", .value_ = std::string{kind}}},
+                                            .time_       = std::chrono::system_clock::now()});
+  }
+}
+
 auto settle_recovered_activities(store::activity_repository& activities, const std::function<std::string()>& identifiers,
                                  store::activity_recovery const& recovered) -> void {
   if (recovered.retryable_ != 0U || recovered.reconciliation_required_ != 0U) {
     runtime_log.info("activities recovered", {{"returned_to_pending", recovered.retryable_},
                                               {"awaiting_reconciliation", recovered.reconciliation_required_}});
+    count_recovered("returned_to_pending", recovered.retryable_);
+    count_recovered("parked", recovered.reconciliation_required_);
   }
   auto settled_activities = extension::reconcile_recovered_activities(activities, identifiers, utc_now(), 64U);
   if (!settled_activities) {
@@ -484,6 +500,7 @@ struct internals {
       // Posted work runs first, so the readings below see what it did.
       auto const ran = run_jobs(s);
       record_idleness(s, report, ran);
+      sample_gauges(s);
       auto ids = std::vector<std::string>{};
       {
         std::scoped_lock lock(s.watch_mutex_);
@@ -537,6 +554,45 @@ struct internals {
       s.loop_ended_ = true;
     }
     s.watch_cv_.notify_all();
+  }
+
+  // Reads the backlog and exports it as gauges, on the scheduler's thread between passes: the one connection's user.
+  // Gauges are sampled rather than counted up and down, so a restart, or two processes on one database, report what
+  // the database holds.
+  static auto sample_gauges(runtime::state& s) -> void {
+    if (!telemetry::installed()) {
+      return;
+    }
+    auto const now = std::chrono::steady_clock::now();
+    if (now < s.next_gauge_sample_) {
+      return;
+    }
+    s.next_gauge_sample_ = now + std::max(s.options_.gauge_interval_, std::chrono::milliseconds{1});
+    auto const counts    = s.activities_->backlog();
+    if (!counts) {
+      runtime_log.warn("backlog not sampled", {{"error_code", store::code_name(counts.error().code())},
+                                               log::field::local("error", counts.error().message())});
+      return;
+    }
+    auto const at    = std::chrono::system_clock::now();
+    auto const gauge = [&](std::string name, std::string unit, std::size_t value, telemetry::attributes attributes = {}) {
+      telemetry::emit(telemetry::metric_point{.name_       = std::move(name),
+                                              .unit_       = std::move(unit),
+                                              .instrument_ = telemetry::instrument::gauge,
+                                              .value_      = static_cast<double>(value),
+                                              .attributes_ = std::move(attributes),
+                                              .time_       = at});
+    };
+    auto const status = [](std::string_view value) {
+      return telemetry::attributes{telemetry::attribute{.key_ = "status", .value_ = std::string{value}}};
+    };
+    gauge("engine.runs.active", "{run}", counts->runs_pending_, status("pending"));
+    gauge("engine.runs.active", "{run}", counts->runs_running_, status("running"));
+    gauge("engine.runs.active", "{run}", counts->runs_waiting_, status("waiting"));
+    gauge("engine.runs.active", "{run}", counts->runs_suspended_, status("suspended"));
+    gauge("engine.activities.pending", "{activity}", counts->activities_pending_);
+    gauge("engine.activities.parked", "{activity}", counts->activities_parked_);
+    gauge("engine.timers.armed", "{timer}", counts->timers_armed_);
   }
 
   // The idle check, on the scheduler's thread after a pass and the posted work it ran. A pass that moved

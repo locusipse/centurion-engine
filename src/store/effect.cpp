@@ -622,16 +622,11 @@ auto effect_repository::settings(std::string_view run_id) const -> std::expected
   return stored->value_or(effect_settings{});
 }
 
-auto effect_repository::prune(timestamp now) -> std::expected<std::uint64_t, error> {
-  if (!_database->is_open()) {
-    return std::unexpected(error(error_code::closed, "cannot prune the effect log of a closed database"));
-  }
-  auto*     connection = _database->native_handle();
-  statement update;
-  if (auto prepared = update.prepare(connection, R"sql(
-UPDATE capability_calls
-SET capture = 'pruned', input_json = NULL, output_json = NULL
-WHERE capture = 'full'
+namespace {
+
+// The calls retention lets `prune` drop at the time bound to ?1.
+constexpr auto prunable_calls = std::string_view{R"sql(
+capture = 'full'
   AND state <> 'started'
   AND EXISTS (
     SELECT 1 FROM run_effect_settings AS settings
@@ -642,7 +637,42 @@ WHERE capture = 'full'
     SELECT 1 FROM activities AS activity
     WHERE activity.id = capability_calls.activity_id
       AND activity.status IN ('completed', 'failed', 'cancelled', 'abandoned'))
-)sql");
+)sql"};
+
+} // namespace
+
+auto effect_repository::prune(timestamp now) -> std::expected<std::uint64_t, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot prune the effect log of a closed database"));
+  }
+  auto*              connection = _database->native_handle();
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin effect log pruning"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  // What the update is about to drop, for the telemetry of it: read in the same transaction.
+  statement measure;
+  if (auto prepared = measure.prepare(connection, std::format(R"sql(
+SELECT count(*), count(DISTINCT run_id), coalesce(sum(coalesce(length(input_json), 0) + coalesce(length(output_json), 0)), 0)
+FROM capability_calls WHERE {}
+)sql",
+                                                              prunable_calls));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  sqlite3_bind_int64(measure.get(), 1, to_milliseconds(now));
+  if (sqlite3_step(measure.get()) != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "measure the effect log's prunable calls"));
+  }
+  auto const runs  = sqlite3_column_int64(measure.get(), 1);
+  auto const bytes = sqlite3_column_int64(measure.get(), 2);
+  statement  update;
+  if (auto prepared = update.prepare(connection, std::format(R"sql(
+UPDATE capability_calls
+SET capture = 'pruned', input_json = NULL, output_json = NULL
+WHERE {}
+)sql",
+                                                             prunable_calls));
       !prepared) {
     return std::unexpected(std::move(prepared.error()));
   }
@@ -650,7 +680,12 @@ WHERE capture = 'full'
   if (sqlite3_step(update.get()) != SQLITE_DONE) {
     return std::unexpected(constraint_error(connection, "prune the effect log"));
   }
-  return static_cast<std::uint64_t>(sqlite3_changes(connection));
+  auto const rows = sqlite3_changes(connection);
+  observe_pruned(connection, runs, rows, bytes);
+  if (auto committed = transaction.commit("commit effect log pruning"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return static_cast<std::uint64_t>(rows);
 }
 
 auto effect_repository::pin_lua_code(std::string_view activity_id, const lua_activity_code& offered, timestamp at)

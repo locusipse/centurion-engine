@@ -703,3 +703,71 @@ return workflow.complete(workflow.activity("fetch", "test.flaky@1", '{"fail":9,"
   CHECK(severities == std::vector{telemetry::severity::warn, telemetry::severity::error});
   CHECK(counted_metric(metrics, "engine.run.completed", "outcome", "failed") == 1);
 }
+
+TEST_CASE("the scheduler samples the backlog gauges from the database, and two readers agree", "[runtime][telemetry][gauge]") {
+  auto const directory = std::filesystem::temp_directory_path() /
+                         std::format("centurion-engine-gauges-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+  std::filesystem::create_directories(directory);
+  auto const path = directory / "engine.db";
+
+  installed_recorder recorder;
+  host_parts         parts;
+  {
+    // Two runs wait on a signal, one waits for a sleep a long way off; no handler serves them.
+    auto host = parts.open(path);
+    REQUIRE(host.recover().has_value());
+    for (auto index = 0; index < 2; ++index) {
+      auto const run_id = start(host, R"lua(workflow.receive("go", "go"))lua");
+      REQUIRE(host.run_until_settled(run_id, std::chrono::seconds{20}).has_value());
+    }
+    auto const sleeper = start(host, R"lua(workflow.sleep("long", 3600000))lua");
+    REQUIRE(host.run_until_settled(sleeper, std::chrono::seconds{20}).has_value());
+
+    auto const first  = host.activities().backlog();
+    auto const second = parts.open(path).activities().backlog(); // another process's connection to the same file
+    REQUIRE(first.has_value());
+    REQUIRE(second.has_value());
+    CHECK(first->runs_waiting_ == 3U);
+    CHECK(first->timers_armed_ == 1U);
+    CHECK(first->runs_running_ == 0U);
+    CHECK(first->runs_waiting_ == second->runs_waiting_);
+    CHECK(first->timers_armed_ == second->timers_armed_);
+    CHECK(first->activities_pending_ == second->activities_pending_);
+
+    // The scheduler exports them while it runs, on a short interval for the test.
+  }
+  auto host = rt::runtime::open(rt::runtime_options{
+      .database_ = st::options{.path_ = path}, .extensions_ = parts.registry_, .gauge_interval_ = std::chrono::milliseconds{20}});
+  REQUIRE(host.has_value());
+  REQUIRE(host->start().has_value());
+  std::this_thread::sleep_for(std::chrono::milliseconds{300});
+  REQUIRE(host->stop().has_value());
+
+  auto const metrics = recorder.metrics();
+  auto const latest  = [&](std::string_view name, std::string_view status) -> std::optional<double> {
+    std::optional<double> value;
+    for (auto const& point : metrics) {
+      if (point.name_ != name || point.instrument_ != telemetry::instrument::gauge) {
+        continue;
+      }
+      auto const matches = status.empty() || std::ranges::any_of(point.attributes_, [&](auto const& attribute) {
+                             auto const* held = std::get_if<std::string>(&attribute.value_);
+                             return attribute.key_ == "status" && held != nullptr && *held == status;
+                           });
+      if (matches) {
+        value = point.value_;
+      }
+    }
+    return value;
+  };
+  CHECK(latest("engine.runs.active", "waiting") == 3.0);
+  CHECK(latest("engine.runs.active", "running") == 0.0);
+  CHECK(latest("engine.runs.active", "pending") == 0.0);
+  CHECK(latest("engine.runs.active", "suspended") == 0.0);
+  CHECK(latest("engine.activities.pending", "") == 0.0);
+  CHECK(latest("engine.activities.parked", "") == 0.0);
+  CHECK(latest("engine.timers.armed", "") == 1.0);
+
+  std::error_code ignored;
+  std::filesystem::remove_all(directory, ignored);
+}

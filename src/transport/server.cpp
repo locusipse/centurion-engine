@@ -1592,6 +1592,7 @@ struct server::state {
     std::string                           op_;
     std::chrono::system_clock::time_point start_;
     std::chrono::steady_clock::time_point started_;
+    std::string                           run_id_; // the run a `run.*` request names, for its span's trace; else empty
   };
 
   struct session {
@@ -1672,7 +1673,9 @@ struct server::state {
 
   std::mutex                                        inbox_mutex_;
   std::deque<delivery>                              deliveries_;
-  std::set<std::pair<std::uint64_t, std::uint64_t>> hints_; // (session, request) whose run committed
+  std::mutex                                        roots_mutex_; // guards `trace_roots_`
+  std::map<std::string, std::string, std::less<>>   trace_roots_; // run id to root run id, for request spans
+  std::set<std::pair<std::uint64_t, std::uint64_t>> hints_;       // (session, request) whose run committed
 
   // Mutations posted to the runtime and not yet delivered: `stop` waits for them, since they deliver into this state.
   std::mutex              writes_mutex_;
@@ -1732,9 +1735,49 @@ struct server::state {
   // -------------------------------------------------------------------------
   // the I/O thread
 
+  // The `run_id` a request's arguments name, or empty.
+  static auto run_id_in(std::string_view args_json) -> std::string {
+    auto const parsed = json::document::parse(args_json);
+    if (!parsed) {
+      return {};
+    }
+    auto const found = parsed->at_pointer("/run_id");
+    if (!found) {
+      return {};
+    }
+    auto const text = found->get<std::string>();
+    return text ? *text : std::string{};
+  }
+
+  // Remembers the root of the run a request names, read on a thread that may use a connection, so the I/O thread can
+  // put the request's span in the run's trace without reading the store. A run that does not exist, or one not
+  // remembered, leaves the request in a trace of its own. The memory is bounded: it starts over past 4,096 runs.
+  auto note_root(std::string_view args_json, store::workflow_repository& workflows) -> void {
+    if (!telemetry::installed()) {
+      return;
+    }
+    auto const run_id = run_id_in(args_json);
+    if (run_id.empty()) {
+      return;
+    }
+    if (auto const run = workflows.run(run_id); run && *run) {
+      auto const guard = std::lock_guard{roots_mutex_};
+      if (trace_roots_.size() >= 4096U) {
+        trace_roots_.clear();
+      }
+      trace_roots_.insert_or_assign(run_id, (**run).root_run_id_);
+    }
+  }
+
+  auto root_of(std::string const& run_id) -> std::string {
+    auto const guard = std::lock_guard{roots_mutex_};
+    auto const found = trace_roots_.find(run_id);
+    return found == trace_roots_.end() ? std::string{} : found->second;
+  }
+
   // A request's answer, or the end of the stream it opened, ends its span: the operation, how long it took and its error
   // code, never its arguments or result.
-  static auto finish_request(session& to, std::uint64_t request, std::optional<wire::status> failed) -> void {
+  auto finish_request(session& to, std::uint64_t request, std::optional<wire::status> failed) -> void {
     auto found = to.timings_.find(request);
     if (found == to.timings_.end()) {
       return;
@@ -1743,10 +1786,13 @@ struct server::state {
     to.timings_.erase(found);
     auto const code = failed ? std::string{wire::to_string(*failed)} : std::string{"ok"};
     auto const key  = crypto::random_hex_token();
+    // A request that names a run is part of that run's trace, a child of the run's own span; any other request starts
+    // a trace of its own. The span's own id stays random: one run takes many requests.
+    auto const root = timing.run_id_.empty() ? std::string{} : root_of(timing.run_id_);
     telemetry::emit(telemetry::span{
-        .trace_id_       = telemetry::trace_id_of(key),
+        .trace_id_       = telemetry::trace_id_of(root.empty() ? key : root),
         .span_id_        = telemetry::span_id_of(key, 0),
-        .parent_span_id_ = std::nullopt,
+        .parent_span_id_ = root.empty() ? std::nullopt : std::optional{telemetry::span_id_of(timing.run_id_, 0)},
         .name_           = "daemon.request",
         .kind_           = telemetry::span_kind::server,
         .start_          = timing.start_,
@@ -1855,9 +1901,12 @@ struct server::state {
       return;
     }
     if (telemetry::installed()) {
-      to.timings_.insert_or_assign(message.id_, request_timing{.op_      = message.op_,
-                                                               .start_   = std::chrono::system_clock::now(),
-                                                               .started_ = std::chrono::steady_clock::now()});
+      to.timings_.insert_or_assign(
+          message.id_,
+          request_timing{.op_      = message.op_,
+                         .start_   = std::chrono::system_clock::now(),
+                         .started_ = std::chrono::steady_clock::now(),
+                         .run_id_  = message.op_.starts_with("run.") ? run_id_in(message.args_json_) : std::string{}});
     }
     if (to.open_.size() + to.followers_.size() + to.consumer_streams_.size() >= options_.max_in_flight_) {
       answer(failure{.code_         = wire::status::resource_exhausted,
@@ -1965,6 +2014,7 @@ struct server::state {
             } catch (std::exception const& thrown) {
               outcome = std::unexpected(internal(thrown.what()));
             }
+            note_root(args, host_->workflows());
             deliver(answered(id, request, std::move(outcome)));
             {
               auto const guard = std::lock_guard{writes_mutex_};
@@ -2002,6 +2052,7 @@ struct server::state {
       } catch (std::exception const& thrown) {
         outcome = std::unexpected(internal(thrown.what()));
       }
+      note_root(args, from.workflows_);
       deliver(answered(id, request, std::move(outcome)));
     });
   }
@@ -2447,6 +2498,7 @@ struct server::state {
           if (auto owned = owned_run(from, principal, run_id); !owned) {
             step = std::unexpected(owned.error());
           }
+          note_root(std::format(R"json({{"run_id":"{}"}})json", run_id), from.workflows_);
         }
         if (step) {
           step = follow_once(from, run_id, cursor, until);
