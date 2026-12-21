@@ -480,6 +480,15 @@ public:
       out.key("startTimeUnixNano").value(unix_nanos(item.start_));
       out.key("endTimeUnixNano").value(unix_nanos(item.end_));
       write_attributes(out, item.attributes_);
+      if (!item.events_.empty()) {
+        out.key("events").begin_array();
+        for (auto const& each : item.events_) {
+          out.begin_object().key("timeUnixNano").value(unix_nanos(each.time_)).key("name").value(std::string_view{each.name_});
+          write_attributes(out, each.attributes_);
+          out.end_object();
+        }
+        out.end_array();
+      }
       if (!item.links_.empty()) {
         out.key("links").begin_array();
         for (auto const& link : item.links_) {

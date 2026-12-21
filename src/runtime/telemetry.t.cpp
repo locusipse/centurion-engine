@@ -96,7 +96,9 @@ public:
   auto execute(centurion::engine::async::task_scope& /*owned_work*/, act::activity_context context)
       -> centurion::engine::async::task<act::execution_result> override {
     auto const& activity = context.claim_.activity_;
-    auto const  fail     = activity.input_json_.contains(R"("fail":1)") ? 1 : 0;
+    // `"fail":N` in the input: the first N attempts fail.
+    auto const at   = activity.input_json_.find(R"("fail":)");
+    auto const fail = at == std::string::npos ? 0 : activity.input_json_[at + 7] - '0';
     if (std::cmp_less_equal(activity.attempt_count_, fail)) {
       co_return act::execution_result{.status_        = act::execution_status::failed,
                                       .result_json_   = std::nullopt,
@@ -170,6 +172,43 @@ auto text_attribute(telemetry::span const& item, std::string_view key) -> std::o
   return std::nullopt;
 }
 
+auto integer_attribute(telemetry::span const& item, std::string_view key) -> std::optional<std::int64_t> {
+  for (auto const& attribute : item.attributes_) {
+    if (attribute.key_ == key) {
+      if (auto const* value = std::get_if<std::int64_t>(&attribute.value_)) {
+        return *value;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+auto bool_attribute(telemetry::span const& item, std::string_view key) -> std::optional<bool> {
+  for (auto const& attribute : item.attributes_) {
+    if (attribute.key_ == key) {
+      if (auto const* value = std::get_if<bool>(&attribute.value_)) {
+        return *value;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+auto has_key(telemetry::attributes const& attributes, std::string_view key) -> bool {
+  return std::ranges::any_of(attributes, [key](auto const& attribute) { return attribute.key_ == key; });
+}
+
+auto log_text(telemetry::log_record const& record, std::string_view key) -> std::optional<std::string> {
+  for (auto const& attribute : record.attributes_) {
+    if (attribute.key_ == key) {
+      if (auto const* value = std::get_if<std::string>(&attribute.value_)) {
+        return *value;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 auto mentions(telemetry::attributes const& attributes, std::string_view needle) -> bool {
   return std::ranges::any_of(attributes, [needle](auto const& attribute) {
     auto const* value = std::get_if<std::string>(&attribute.value_);
@@ -196,6 +235,40 @@ local fetched = workflow.activity("fetch", "test.flaky@1", '{"fail":1,"secret":"
 local go = workflow.receive("go", "go")
 workflow.complete(fetched)
 )lua";
+
+// Runs the script to its wait for the signal "go", sends it, and waits for the run to end.
+auto run_through_signal(installed_recorder& /*recorder*/, host_parts& parts, rt::runtime& host, std::string source)
+    -> std::string {
+  static_cast<void>(parts);
+  auto const run_id  = start(host, std::move(source));
+  auto const blocked = host.run_until_settled(run_id, std::chrono::seconds{20});
+  REQUIRE(blocked.has_value());
+  REQUIRE(
+      host.signal(rt::signal_send{.run_id_ = run_id, .name_ = "go", .payload_json_ = "{}", .principal_ = "local"}).has_value());
+  auto const settled = host.run_until_settled(run_id, std::chrono::seconds{20});
+  REQUIRE(settled.has_value());
+  return run_id;
+}
+
+auto counted_metric(std::vector<telemetry::metric_point> const& metrics, std::string_view name, std::string_view label,
+                    std::string_view value) -> std::ptrdiff_t {
+  return std::ranges::count_if(metrics, [&](auto const& point) {
+    return point.name_ == name && std::ranges::any_of(point.attributes_, [&](auto const& attribute) {
+             auto const* held = std::get_if<std::string>(&attribute.value_);
+             return attribute.key_ == label && held != nullptr && *held == value;
+           });
+  });
+}
+
+auto log_with_body(std::vector<telemetry::log_record> const& logs, std::string_view body)
+    -> std::optional<telemetry::log_record> {
+  for (auto const& record : logs) {
+    if (record.body_ == body) {
+      return record;
+    }
+  }
+  return std::nullopt;
+}
 
 } // namespace
 
@@ -239,21 +312,28 @@ return workflow.complete(workflow.activity("fetch", "test.flaky@1", '{"fail":1,"
            text_attribute(evaluation, "outcome") == "workflow.completed";
   }));
 
-  // Two attempts: the first failed and was retried, the second completed; each keyed by the event that ended it.
+  // Two attempts: the first failed and was retried, the second completed; each span's id is derived from its attempt's
+  // id, so a consumer can name it as a parent while the attempt runs.
   auto const attempts = named(spans, "activity.attempt");
   REQUIRE(attempts.size() == 2U);
-  auto const retried = sequences_of(host, run_id, "activity.retry_scheduled");
-  auto const done    = sequences_of(host, run_id, "activity.completed");
-  REQUIRE(retried.size() == 1U);
-  REQUIRE(done.size() == 1U);
-  CHECK(attempts[0].span_id_ == telemetry::span_id_of(run_id, retried.front()));
   CHECK(attempts[0].status_ == telemetry::span_status::error);
-  CHECK(attempts[1].span_id_ == telemetry::span_id_of(run_id, done.front()));
   CHECK(attempts[1].status_ == telemetry::span_status::ok);
   for (auto const& attempt : attempts) {
     CHECK(attempt.parent_span_id_ == root.span_id_);
     CHECK(text_attribute(attempt, "contract") == "test.flaky@1");
+    auto const attempt_id = text_attribute(attempt, "attempt_id");
+    REQUIRE(attempt_id.has_value());
+    CHECK(attempt.span_id_ == telemetry::span_id_of(*attempt_id, 0));
   }
+  // The retried attempt says why it failed, that it is not final and when the next one is due; the last says nothing.
+  CHECK(text_attribute(attempts[0], "error_code") == "busy");
+  CHECK(bool_attribute(attempts[0], "final") == false);
+  CHECK(integer_attribute(attempts[0], "retry_in_ms").has_value());
+  CHECK_FALSE(text_attribute(attempts[1], "error_code").has_value());
+  CHECK_FALSE(bool_attribute(attempts[1], "final").has_value());
+  CHECK_FALSE(integer_attribute(attempts[1], "retry_in_ms").has_value());
+  CHECK(integer_attribute(root, "children") == 0);
+  CHECK_FALSE(text_attribute(root, "error_code").has_value());
 
   // Attributes carry ids, names and outcomes, never the run's or the activity's input.
   for (auto const& item : spans) {
@@ -270,8 +350,56 @@ return workflow.complete(workflow.activity("fetch", "test.flaky@1", '{"fail":1,"
   CHECK(has("engine.activity.duration"));
   CHECK(has("engine.store.transaction.duration"));
   CHECK(has("engine.store.busy_wait"));
+  CHECK(has("engine.run.duration"));
+  CHECK(has("engine.activity.pickup_delay"));
   for (auto const& point : metrics) {
     CHECK_FALSE(mentions(point.attributes_, "planted"));
+    // No metric names a run or an attempt: that would be a series per run.
+    CHECK_FALSE(has_key(point.attributes_, "run_id"));
+    CHECK_FALSE(has_key(point.attributes_, "attempt_id"));
+  }
+  auto const counted = [&](std::string_view name, std::string_view label, std::string_view value) {
+    return std::ranges::count_if(metrics, [&](auto const& point) {
+      return point.name_ == name && point.instrument_ == telemetry::instrument::counter &&
+             std::ranges::any_of(point.attributes_, [&](auto const& attribute) {
+               auto const* held = std::get_if<std::string>(&attribute.value_);
+               return attribute.key_ == label && held != nullptr && *held == value;
+             });
+    });
+  };
+  CHECK(counted("engine.run.completed", "outcome", "completed") == 1);
+  CHECK(counted("engine.activity.retries", "error_code", "busy") == 1);
+
+  // The run's own records: a start, an end that says how it ended, and the failed attempt, with the ids that tie them
+  // to the run's span, and none of the run's or the activity's input.
+  auto const logs      = recorder.logs();
+  auto const log_named = [&](std::string_view body) -> std::optional<telemetry::log_record> {
+    for (auto const& record : logs) {
+      if (record.body_ == body) {
+        return record;
+      }
+    }
+    return std::nullopt;
+  };
+  auto const started = log_named("run started");
+  auto const ended   = log_named("run ended");
+  auto const failed  = log_named("activity attempt failed");
+  REQUIRE(started.has_value());
+  REQUIRE(ended.has_value());
+  REQUIRE(failed.has_value());
+  CHECK(started->severity_ == telemetry::severity::info);
+  CHECK(ended->severity_ == telemetry::severity::info);
+  CHECK(log_text(*ended, "component") == "engine.run");
+  CHECK(log_text(*ended, "run_id") == run_id);
+  CHECK(log_text(*ended, "outcome") == "completed");
+  CHECK(started->trace_id_ == telemetry::trace_id_of(run_id));
+  CHECK(started->span_id_ == root.span_id_);
+  CHECK(failed->severity_ == telemetry::severity::warn); // a retry follows
+  CHECK(log_text(*failed, "error_code") == "busy");
+  CHECK(log_text(*failed, "contract") == "test.flaky@1");
+  for (auto const& record : logs) {
+    CHECK_FALSE(mentions(record.attributes_, "planted"));
+    CHECK_FALSE(record.body_.contains("planted"));
   }
 }
 
@@ -320,11 +448,18 @@ TEST_CASE("a run continued after a restart emits each step's span once, keyed by
   CHECK(named(spans, "activity.attempt").size() == 2U);
   CHECK(named(spans, "evaluation").size() == sequences_of(host, run_id, "workflow.running").size());
 
-  // Each step span's id is the one its closing event names, so a restart cannot give a step a second span.
+  // Each step span's id is the one its closing event names, and an attempt's the one its attempt names, so a restart
+  // cannot give a step a second span.
   auto const history = host.workflows().events(run_id);
   REQUIRE(history.has_value());
   for (auto const& item : spans) {
     if (item.name_ == "run") {
+      continue;
+    }
+    if (item.name_ == "activity.attempt") {
+      auto const attempt_id = text_attribute(item, "attempt_id");
+      REQUIRE(attempt_id.has_value());
+      CHECK(item.span_id_ == telemetry::span_id_of(*attempt_id, 0));
       continue;
     }
     CHECK(std::ranges::any_of(*history, [&](st::workflow_event const& event) {
@@ -439,4 +574,132 @@ TEST_CASE("a store failure's message, which can hold a path or SQL, stays on std
   }));
   std::scoped_lock const lock{stderr_lines->first};
   CHECK(stderr_lines->second.contains("planted/secret/path"));
+}
+
+TEST_CASE("a failed run counts as failed and carries its failure's code, never its message; its signals and timers show",
+          "[runtime][telemetry][failure]") {
+  installed_recorder recorder;
+  host_parts         parts;
+  auto               host   = parts.open(":memory:");
+  auto const         run_id = run_through_signal(recorder, parts, host, R"lua(
+workflow.sleep("settle", 20)
+workflow.receive("go", "go")
+workflow.fail(json.encode({ code = "refresh_failed", message = "planted-failure-message" }))
+)lua");
+
+  auto const spans = recorder.spans();
+  auto const runs  = named(spans, "run");
+  REQUIRE(runs.size() == 1U);
+  CHECK(runs.front().status_ == telemetry::span_status::error);
+  CHECK(text_attribute(runs.front(), "outcome") == "workflow.failed");
+  CHECK(text_attribute(runs.front(), "error_code") == "refresh_failed");
+  // The signal the run received is an event of its span, by name.
+  REQUIRE(runs.front().events_.size() == 1U);
+  CHECK(runs.front().events_.front().name_ == "signal.received");
+  CHECK(mentions(runs.front().events_.front().attributes_, "go"));
+
+  auto const metrics = recorder.metrics();
+  CHECK(counted_metric(metrics, "engine.run.completed", "outcome", "failed") == 1);
+  CHECK(counted_metric(metrics, "engine.run.completed", "outcome", "completed") == 0);
+  CHECK(counted_metric(metrics, "engine.run.duration", "outcome", "failed") == 1);
+  // A script run's definition name has a colon, which a label value may not: the label is `other`.
+  CHECK(text_attribute(runs.front(), "definition") == "script:observed");
+  CHECK(counted_metric(metrics, "engine.signal.received", "definition", "other") == 1);
+  CHECK(counted_metric(metrics, "engine.timer.fired", "definition", "other") == 1);
+  for (auto const& point : metrics) {
+    // The signal's name is on the log record and the span event, never on a metric.
+    CHECK_FALSE(has_key(point.attributes_, "signal"));
+    CHECK_FALSE(mentions(point.attributes_, "planted"));
+  }
+
+  auto const logs  = recorder.logs();
+  auto const ended = log_with_body(logs, "run ended");
+  REQUIRE(ended.has_value());
+  CHECK(ended->severity_ == telemetry::severity::warn);
+  CHECK(log_text(*ended, "outcome") == "failed");
+  CHECK(log_text(*ended, "error_code") == "refresh_failed");
+  auto const received = log_with_body(logs, "signal received");
+  REQUIRE(received.has_value());
+  CHECK(log_text(*received, "signal") == "go");
+  for (auto const& record : logs) {
+    CHECK_FALSE(mentions(record.attributes_, "planted"));
+  }
+  for (auto const& item : spans) {
+    CHECK_FALSE(mentions(item.attributes_, "planted"));
+  }
+}
+
+TEST_CASE("a cancelled run counts as cancelled", "[runtime][telemetry][failure]") {
+  installed_recorder recorder;
+  host_parts         parts;
+  auto               host   = parts.open(":memory:");
+  auto const         run_id = start(host, R"lua(workflow.receive("go", "go"))lua");
+  auto const         wait   = host.run_until_settled(run_id, std::chrono::seconds{20});
+  REQUIRE(wait.has_value());
+  auto const run = host.workflows().run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  auto const cancelled = host.controls().control(st::run_control_request{
+      .operation_               = st::run_control_operation::cancel,
+      .lineage_ref_             = std::nullopt,
+      .run_id_                  = run_id,
+      .expected_event_sequence_ = (*run)->last_event_sequence_,
+      .correlation_id_          = run_id,
+      .reason_                  = "test",
+      .requested_at_            = rt::utc_now(),
+      .request_ =
+          st::request_identity{.scope_ = "local", .key_ = host.new_identifier(), .operation_digest_ = std::string(64, 'c')},
+      .event_factory_ = [&host](std::string_view, std::string_view event_type, std::optional<std::string_view>,
+                                std::uint64_t generation,
+                                std::uint64_t) -> std::expected<st::run_control_event_values, st::error> {
+        return st::run_control_event_values{
+            .id_           = host.new_identifier(),
+            .payload_json_ = std::format(R"json({{"schema_version":1,"control_generation":{},"event_type":"{}"}})json",
+                                         generation, event_type)};
+      },
+  });
+  REQUIRE(cancelled.has_value());
+
+  auto const metrics = recorder.metrics();
+  CHECK(counted_metric(metrics, "engine.run.completed", "outcome", "cancelled") == 1);
+  auto const ended = log_with_body(recorder.logs(), "run ended");
+  REQUIRE(ended.has_value());
+  CHECK(ended->severity_ == telemetry::severity::warn);
+  CHECK(log_text(*ended, "outcome") == "cancelled");
+  CHECK(log_text(*ended, "error_code") == "cancelled");
+}
+
+TEST_CASE("a final attempt failure logs at error with final set, and a retry is counted once", "[runtime][telemetry][failure]") {
+  installed_recorder recorder;
+  host_parts         parts;
+  auto               host    = parts.open(":memory:");
+  auto const         run_id  = start(host, R"lua(
+return workflow.complete(workflow.activity("fetch", "test.flaky@1", '{"fail":9,"secret":"planted-activity-input"}',
+  { retry = { max_attempts = 2, initial_ms = 10, jitter = false } }))
+)lua");
+  auto const         settled = host.run_until_settled(run_id, std::chrono::seconds{20});
+  REQUIRE(settled.has_value());
+  REQUIRE(settled->run_.has_value());
+  CHECK(settled->run_->status_ == st::run_status::failed);
+
+  auto const spans    = recorder.spans();
+  auto const attempts = named(spans, "activity.attempt");
+  REQUIRE(attempts.size() == 2U);
+  CHECK(bool_attribute(attempts[0], "final") == false);
+  CHECK(integer_attribute(attempts[0], "retry_in_ms").has_value());
+  CHECK(bool_attribute(attempts[1], "final") == true);
+  CHECK_FALSE(integer_attribute(attempts[1], "retry_in_ms").has_value());
+  CHECK(text_attribute(attempts[1], "error_code") == "busy");
+
+  auto const metrics = recorder.metrics();
+  CHECK(counted_metric(metrics, "engine.activity.retries", "error_code", "busy") == 1);
+  auto severities = std::vector<telemetry::severity>{};
+  for (auto const& record : recorder.logs()) {
+    if (record.body_ == "activity attempt failed") {
+      severities.push_back(record.severity_);
+    }
+  }
+  std::ranges::sort(severities);
+  CHECK(severities == std::vector{telemetry::severity::warn, telemetry::severity::error});
+  CHECK(counted_metric(metrics, "engine.run.completed", "outcome", "failed") == 1);
 }

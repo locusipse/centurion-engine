@@ -66,6 +66,13 @@ export struct span_link {
   attributes attributes_{}; ///< What the link means.
 };
 
+/// A point in time inside a span, such as a signal that arrived.
+export struct span_event {
+  std::chrono::system_clock::time_point time_{};       ///< When it happened.
+  std::string                           name_{};       ///< What happened, such as `signal.received`.
+  attributes                            attributes_{}; ///< Its ids and names.
+};
+
 /// One finished span.
 export struct span {
   trace_id                              trace_id_{};                 ///< The trace it belongs to.
@@ -78,6 +85,7 @@ export struct span {
   span_status                           status_{span_status::unset}; ///< How it ended.
   attributes                            attributes_{};               ///< Ids, names, counts, outcomes, error codes.
   std::vector<span_link>                links_{};                    ///< Links to related spans.
+  std::vector<span_event>               events_{};                   ///< What happened inside it.
 };
 
 /// What a metric point measures, and so how points of one series combine.
