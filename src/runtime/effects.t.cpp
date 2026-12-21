@@ -38,6 +38,10 @@ public:
   [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
     return _descriptor;
   }
+  // One capability, two implementations: the key `z` is answered by a stricter one.
+  [[nodiscard]] auto implementation_of(json::value input) const -> std::string override {
+    return input.at_key("key").value().get<std::string>().value() == "z" ? "fake/strict" : _descriptor.implementation_;
+  }
   auto call(cap::capability_context, json::value input, json::value limits)
       -> centurion::engine::async::task<cap::call_outcome> override {
     auto key     = input.at_key("key").value().get<std::string>().value();
@@ -234,6 +238,17 @@ TEST_CASE("every capability call is recorded around the call, in order, in its r
   CHECK(as_json.contains(R"("output":{"value":"[redacted]"})"));
   CHECK(as_json.contains(R"("state":"failed")"));
   CHECK_FALSE(as_json.contains("secret-a"));
+}
+
+TEST_CASE("a call's row names the implementation its capability picks for the input", "[runtime][effects]") {
+  harness test;
+  auto    run   = test.run();
+  auto    calls = test.host_->effects().calls(run.id_).value();
+  REQUIRE(calls.size() == 3U);
+  CHECK(calls[0].implementation_ == "fake");
+  CHECK(calls[1].implementation_ == "fake/strict"); // a failed call too: the row is written before the call
+  CHECK(calls[2].implementation_ == "real");        // a capability that picks nothing keeps its descriptor's label
+  CHECK(rt::effects_json(calls).contains(R"("implementation":"fake/strict")"));
 }
 
 TEST_CASE("a run that captures metadata records no payloads", "[runtime][effects]") {

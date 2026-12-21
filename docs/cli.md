@@ -289,7 +289,9 @@ written, the capability isn't called and the call fails with
 `effect_log_unavailable`, retryable.
 
 A row keeps the capability's name, contract version and implementation
-label (so a substitute never passes for the real one), the rule resolved
+label (so a substitute never passes for the real one; the label is the
+descriptor's, or what the capability's `implementation_of(input)` answers
+when several implementations answer behind one name, at most 64 bytes), the rule resolved
 for the call, the SHA-256 of its minified input, its timing, and the
 **record form** the capability returned, never the value the activity saw.
 Rows settle once and are never deleted (schema triggers).

@@ -87,6 +87,16 @@ public:
   /// @return The descriptor.
   [[nodiscard]] virtual auto descriptor() const -> capability_descriptor const& = 0;
 
+  /// Names the implementation that answers a call with @p input, for the effect log, which writes it before the call
+  /// runs. A capability that has several implementations behind one name, such as one per backend, answers by its input;
+  /// the default is the descriptor's own label. At most 64 bytes, like the label.
+  /// @param input The call's input, as it will be passed to `call`.
+  /// @return The implementation's name.
+  [[nodiscard]] virtual auto implementation_of(json::value input) const -> std::string {
+    static_cast<void>(input);
+    return descriptor().implementation_;
+  }
+
   /// Makes one call. The capability enforces @p limits, which only it understands, and reads any secret it needs from
   /// the host's own configuration, never from @p input.
   /// @param context Where the call comes from.
