@@ -250,6 +250,32 @@ auto run_through_signal(installed_recorder& /*recorder*/, host_parts& parts, rt:
   return run_id;
 }
 
+// The engine never learns the concepts of a model, a prompt, a token or a tool: no signal's name, attribute key or log
+// message uses those words.
+auto engine_boundary_holds(installed_recorder& recorder) -> bool {
+  constexpr std::array words{std::string_view{"model"}, std::string_view{"prompt"}, std::string_view{"token"},
+                             std::string_view{"tool"}};
+  auto const           clean = [&](std::string_view name) {
+    return std::ranges::none_of(words, [&](std::string_view word) { return name.contains(word); });
+  };
+  auto const keys_clean = [&](telemetry::attributes const& attributes) {
+    return std::ranges::all_of(attributes, [&](auto const& attribute) { return clean(attribute.key_); });
+  };
+  auto ok = true;
+  for (auto const& item : recorder.spans()) {
+    ok = ok && clean(item.name_) && keys_clean(item.attributes_) && std::ranges::all_of(item.events_, [&](auto const& event) {
+           return clean(event.name_) && keys_clean(event.attributes_);
+         });
+  }
+  for (auto const& point : recorder.metrics()) {
+    ok = ok && clean(point.name_) && keys_clean(point.attributes_);
+  }
+  for (auto const& record : recorder.logs()) {
+    ok = ok && clean(record.body_) && keys_clean(record.attributes_);
+  }
+  return ok;
+}
+
 auto counted_metric(std::vector<telemetry::metric_point> const& metrics, std::string_view name, std::string_view label,
                     std::string_view value) -> std::ptrdiff_t {
   return std::ranges::count_if(metrics, [&](auto const& point) {
@@ -627,6 +653,7 @@ workflow.fail(json.encode({ code = "refresh_failed", message = "planted-failure-
   for (auto const& item : spans) {
     CHECK_FALSE(mentions(item.attributes_, "planted"));
   }
+  CHECK(engine_boundary_holds(recorder));
 }
 
 TEST_CASE("a cancelled run counts as cancelled", "[runtime][telemetry][failure]") {
@@ -767,6 +794,7 @@ TEST_CASE("the scheduler samples the backlog gauges from the database, and two r
   CHECK(latest("engine.activities.pending", "") == 0.0);
   CHECK(latest("engine.activities.parked", "") == 0.0);
   CHECK(latest("engine.timers.armed", "") == 1.0);
+  CHECK(engine_boundary_holds(recorder));
 
   std::error_code ignored;
   std::filesystem::remove_all(directory, ignored);
