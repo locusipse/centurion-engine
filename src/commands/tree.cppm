@@ -217,7 +217,7 @@ inline constexpr auto missing = std::numeric_limits<std::size_t>::max();
 /// @tparam Command The command.
 /// @param name The option's long name with its dashes, or the positional's name.
 /// @return The index in the command's result tuple, or `missing`.
-template <auto Tree, std::size_t Command> consteval auto field_index(std::string_view name) -> std::size_t {
+template <auto const& Tree, std::size_t Command> consteval auto field_index(std::string_view name) -> std::size_t {
   auto const& node = Tree.nodes_[Command];
   for (std::size_t index = 0; index < node.option_count_; ++index) {
     if (node.options_[index].long_name_.view() == name) {
@@ -235,7 +235,7 @@ template <auto Tree, std::size_t Command> consteval auto field_index(std::string
 /// Whether the root's first options are the global options, in order.
 /// @tparam Tree The consumer's tree.
 /// @return Whether they are.
-template <auto Tree> consteval auto globals_are_declared() -> bool {
+template <auto const& Tree> consteval auto globals_are_declared() -> bool {
   constexpr auto expected = std::array<std::string_view, 5>{"--database", "--principal", "--json", "--daemon", "--daemon-wait"};
   auto const&    root     = Tree.nodes_[0];
   if (root.option_count_ < expected.size()) {
@@ -259,7 +259,7 @@ template <auto Tree> consteval auto globals_are_declared() -> bool {
 /// @return The typed value: a `std::string_view` for text and path, `std::uint64_t`, `bool`,
 ///         `std::chrono::nanoseconds` or `etcli::choice_value` by its kind. An option that was not given has its
 ///         declared default, or the kind's empty value.
-export template <detail::name_literal Name, auto Tree, std::size_t Command>
+export template <detail::name_literal Name, auto const& Tree, std::size_t Command>
 [[nodiscard]] constexpr auto field(etcli::invocation<Tree, Command> const& call) -> auto const& {
   constexpr auto index = detail::field_index<Tree, Command>(Name.view());
   static_assert(index != detail::missing, "centurion commands: the command declares no option or positional of that name");
@@ -273,7 +273,7 @@ export template <detail::name_literal Name, auto Tree, std::size_t Command>
 /// @tparam Command The invoked command.
 /// @param call The invocation.
 /// @return Whether it appeared.
-export template <detail::name_literal Name, auto Tree, std::size_t Command>
+export template <detail::name_literal Name, auto const& Tree, std::size_t Command>
 [[nodiscard]] constexpr auto given(etcli::invocation<Tree, Command> const& call) -> bool {
   constexpr auto index = detail::field_index<Tree, Command>(Name.view());
   static_assert(index != detail::missing, "centurion commands: the command declares no option of that name");
@@ -304,7 +304,7 @@ export [[nodiscard]] inline auto optional_text(std::string_view value) -> std::o
 /// @tparam Command The invoked command.
 /// @param call The invocation.
 /// @return The global options.
-export template <auto Tree, std::size_t Command>
+export template <auto const& Tree, std::size_t Command>
 [[nodiscard]] constexpr auto globals_of(etcli::invocation<Tree, Command> const& call) -> globals {
   static_assert(detail::globals_are_declared<Tree>(),
                 "centurion commands: the root's first options must be global_options<defaults>()");
@@ -340,7 +340,7 @@ export struct plain_handler {
   /// Runs the command.
   /// @param call The invocation, of any tree that declares the command.
   /// @return Success, or the failure the exit code stands for.
-  template <auto Tree, std::size_t Command>
+  template <auto const& Tree, std::size_t Command>
   [[nodiscard]] auto operator()(etcli::invocation<Tree, Command> const& call) const -> etcli::handler_result {
     auto invocation = host_->open(globals_of(call));
     return guarded(*host_, invocation, [&] { return run_(invocation); });
@@ -359,7 +359,7 @@ export template <typename Arguments, typename Reader> struct reading_handler {
   /// Runs the command.
   /// @param call The invocation, of any tree that declares the command.
   /// @return Success, or the failure the exit code stands for.
-  template <auto Tree, std::size_t Command>
+  template <auto const& Tree, std::size_t Command>
   [[nodiscard]] auto operator()(etcli::invocation<Tree, Command> const& call) const -> etcli::handler_result {
     auto invocation = host_->open(globals_of(call));
     return guarded(*host_, invocation, [&] { return run_(invocation, read_(call)); });
@@ -374,7 +374,7 @@ export struct group_handler {
 
   /// Reports the missing subcommand.
   /// @return The usage failure.
-  template <auto Tree, std::size_t Command>
+  template <auto const& Tree, std::size_t Command>
   [[nodiscard]] auto operator()(etcli::invocation<Tree, Command> const&) const -> etcli::handler_result {
     return host_->usage(words_.empty() ? std::string{"error: no command given; --help lists them"}
                                        : std::format("error: {} needs a subcommand; {} --help lists them", words_, words_));
@@ -432,7 +432,7 @@ template <typename Part> constexpr auto as_tuple(Part&& part) {
 /// @param parts The entries.
 /// @return The table, checked against the tree by etcli: a path that names no command, a command named twice and a
 ///         handler that doesn't fit its command each stop the build.
-export template <auto Tree, typename... Parts> [[nodiscard]] constexpr auto handlers_of(Parts&&... parts) {
+export template <auto const& Tree, typename... Parts> [[nodiscard]] constexpr auto handlers_of(Parts&&... parts) {
   return std::apply([](auto... entries) { return etcli::handlers<Tree>(std::move(entries)...); },
                     std::tuple_cat(detail::as_tuple(std::forward<Parts>(parts))...));
 }

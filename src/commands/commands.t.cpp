@@ -37,7 +37,7 @@ struct outcome {
 };
 
 // Runs @p words against the tree and the entries a consumer binary would build.
-template <auto Tree, typename... Parts> auto run_words(std::vector<std::string> words, Parts&&... parts) -> outcome {
+template <auto const& Tree, typename... Parts> auto run_words(std::vector<std::string> words, Parts&&... parts) -> outcome {
   auto       out   = std::ostringstream{};
   auto       err   = std::ostringstream{};
   auto       host  = commands::session{centurion::engine::runtime::runtime_options{}, out, err};
@@ -93,7 +93,7 @@ TEST_CASE("a consumer gets only the families its tree declares", "[commands]") {
 }
 
 TEST_CASE("a consumer's own command sits beside the families, with the global options", "[commands]") {
-  constexpr auto tree =
+  static constexpr auto tree =
       declare::cmd({.name_        = "consumer",
                     .summary_     = "a consumer binary",
                     .options_     = commands::global_options<variable_defaults>(),
@@ -122,7 +122,7 @@ TEST_CASE("a consumer's own command can't take a family's path", "[commands]") {
 }
 
 TEST_CASE("a consumer adds commands to a family's group, and the family's own commands still work", "[commands]") {
-  constexpr auto tree = declare::cmd(
+  static constexpr auto tree = declare::cmd(
       {.name_        = "consumer",
        .summary_     = "a consumer binary",
        .options_     = commands::global_options<variable_defaults>(),
@@ -245,7 +245,7 @@ TEST_CASE("the exit codes keep their names, and a failure writes the text its ha
 }
 
 TEST_CASE("an exception a command lets out is an error on stderr and exit code 1", "[commands]") {
-  constexpr auto tree =
+  static constexpr auto tree =
       declare::cmd({.name_        = "consumer",
                     .summary_     = "a consumer binary",
                     .options_     = commands::global_options<variable_defaults>(),
