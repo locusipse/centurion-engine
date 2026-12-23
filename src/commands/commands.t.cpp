@@ -2,6 +2,8 @@
 // families it chooses, its own commands beside them, and the exit codes and failure text the failure hook gives.
 #include <catch2/catch_test_macros.hpp>
 
+#include <typeinfo>
+
 import centurion.engine.commands;
 import centurion.engine.runtime;
 import etcli;
@@ -70,6 +72,14 @@ TEST_CASE("a consumer's database variable names the database its commands open",
   INFO(migrated.out_ << migrated.err_);
   CHECK(migrated.code_ == 0);
   CHECK(std::filesystem::exists(database));
+}
+
+TEST_CASE("the type names of a consumer's handlers do not spell out its tree", "[commands]") {
+  auto       out   = std::ostringstream{};
+  auto       err   = std::ostringstream{};
+  auto       host  = commands::session{centurion::engine::runtime::runtime_options{}, out, err};
+  auto const table = commands::handlers_of<db_only>(commands::db_entries(host));
+  CHECK(std::string_view{typeid(table).name()}.size() < 4096);
 }
 
 TEST_CASE("a consumer gets only the families its tree declares", "[commands]") {
