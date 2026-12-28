@@ -142,18 +142,6 @@ WHERE served_json IS NOT excluded.served_json OR contracts_json IS NOT excluded.
       sqlite3_bind_int64(offer.get(), 5, to_milliseconds(half)) != SQLITE_OK || sqlite3_step(offer.get()) != SQLITE_DONE) {
     return std::unexpected(sqlite_error(connection, "record a pool worker"));
   }
-  if (sqlite3_changes(connection) == 0) {
-    return {};
-  }
-  // Workers that stopped saying what they serve are forgotten when another says something new.
-  statement forget;
-  if (auto prepared = forget.prepare(connection, "DELETE FROM pool_workers WHERE expires_at <= ?1"); !prepared) {
-    return prepared;
-  }
-  if (sqlite3_bind_int64(forget.get(), 1, to_milliseconds(request.now_)) != SQLITE_OK ||
-      sqlite3_step(forget.get()) != SQLITE_DONE) {
-    return std::unexpected(sqlite_error(connection, "forget pool workers"));
-  }
   return {};
 }
 
@@ -3254,6 +3242,11 @@ SELECT min(deadline) FROM (
     AND workflow_runs.status = 'waiting_activity'
     AND workflow_runs.control_intent IS NULL
     AND workflow_runs.cancellation_generation = activities.cancellation_generation
+  UNION ALL
+  -- A worker says again what it serves before that lapses, or the requests it could take would be passed.
+  SELECT min(expires_at) AS deadline
+  FROM pool_workers
+  WHERE EXISTS (SELECT 1 FROM pool_requests WHERE blocked_since IS NOT NULL)
   UNION ALL
   SELECT min(lease_expires_at) AS deadline
   FROM pool_requests

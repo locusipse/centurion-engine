@@ -606,3 +606,25 @@ TEST_CASE("a restart in a wait loses nothing", "[store][pool]") {
   CHECK_FALSE(claimed->refusal_);
   CHECK(e.deadline(owner) == 1'000 + 4'900);
 }
+
+TEST_CASE("a scheduler wakes to say again what it serves while something waits", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 1}});
+  REQUIRE(e.ask("outside", {{.pool_ = "build", .slots_ = 1}}, 0, 500'000) == pool_request_state::held);
+  auto const first = e.queue(R"({"build":1})", 1);
+  CHECK_FALSE(e.claim(10, "worker", 30'000));
+  auto const wake = e.activities.next_deadline();
+  REQUIRE(wake.has_value());
+  CHECK(*wake == at(30'010));
+  CHECK_FALSE(e.claim(30'010, "worker", 30'000));
+  CHECK(e.pool("build", 30'011).waiters_.front().waits_for_slot_);
+  // A later caller does not pass the activity, though more than a lease has gone by.
+  CHECK(e.ask("later", {{.pool_ = "build", .slots_ = 1}}, 40'000, 500'000) == pool_request_state::waiting);
+  REQUIRE(e.pools.release("outside", at(45'000)).has_value());
+  CHECK(e.pools.state("later", at(45'001)) == pool_request_state::waiting);
+  auto const claimed = e.claim(45'002);
+  REQUIRE(claimed);
+  CHECK(claimed->activity_.id_ == first.id_);
+}

@@ -352,6 +352,9 @@ auto settle_pool_queue(sqlite3* connection, timestamp now) -> std::expected<std:
   if (auto expired = change(connection, "DELETE FROM pool_requests WHERE lease_expires_at <= ?1", {at}); !expired) {
     return std::unexpected(std::move(expired.error()));
   }
+  if (auto forgotten = change(connection, "DELETE FROM pool_workers WHERE expires_at <= ?1", {at}); !forgotten) {
+    return std::unexpected(std::move(forgotten.error()));
+  }
   auto capacities = read_capacities(connection);
   if (!capacities) {
     return std::unexpected(std::move(capacities.error()));
