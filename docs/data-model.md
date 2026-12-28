@@ -419,7 +419,10 @@ those already held stay until they end. An activity has one request, made and
 released by triggers as its status changes, and it stays, released, with how
 long the activity waited in all. `run_resource_budgets.pool_waiting_since` is set while
 any request of a root run's tree is blocked; the run's deadline moves by that
-long when the last one stops. The queue's rule is in
+long when the last one stops. A daemon marks the outside requests of its connected
+callers in a temporary table of its own connection (`pool_attended`), which is
+no part of the schema: this process extends such a lease instead of removing
+the request. The queue's rule is in
 [the CLI reference](cli.md#pools).
 
 ## Requests, ownership, control and interactions
