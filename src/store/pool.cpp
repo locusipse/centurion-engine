@@ -321,7 +321,7 @@ auto settle_pool_queue(sqlite3* connection, timestamp now) -> std::expected<std:
   auto const at   = to_milliseconds(now);
   auto       busy = false;
   if (auto read = each(connection, R"sql(
-SELECT EXISTS (SELECT 1 FROM pool_requests WHERE state <> 'released')
+SELECT EXISTS (SELECT 1 FROM pool_requests WHERE state IN ('waiting', 'held'))
     OR EXISTS (SELECT 1 FROM pool_requests WHERE blocked_since IS NOT NULL)
     OR EXISTS (SELECT 1 FROM run_resource_budgets WHERE pool_waiting_since IS NOT NULL)
 )sql",
@@ -669,7 +669,7 @@ SELECT slot.pool, slot.slots, request.state, activity.run_id, request.activity_i
 FROM pool_requests AS request
 INNER JOIN pool_request_slots AS slot ON slot.position = request.position
 LEFT JOIN activities AS activity ON activity.id = request.activity_id
-WHERE request.state <> 'released' AND (request.lease_expires_at IS NULL OR request.lease_expires_at > ?1)
+WHERE request.state IN ('waiting', 'held') AND (request.lease_expires_at IS NULL OR request.lease_expires_at > ?1)
 ORDER BY slot.pool, request.position
 )sql",
                        {to_milliseconds(now)},

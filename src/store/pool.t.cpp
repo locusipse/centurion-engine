@@ -538,3 +538,55 @@ TEST_CASE("workers competing on one database never hold more than the capacity",
   CHECK(done == activities);
   CHECK(most <= capacity);
 }
+
+TEST_CASE("cancelling and timing out give a slot and a place in line back", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 1}});
+  auto const running = e.queue(R"({"build":1})", 1);
+  auto const waiting = e.queue(R"({"build":1})", 2);
+  REQUIRE(e.claim(10));
+  auto const cancel = [&e](activity const& target, std::int64_t now) {
+    REQUIRE(e.activities
+                .cancel(cancel_activity_request{.activity_id_        = target.id_,
+                                                .reason_             = "no longer wanted",
+                                                .event_id_           = e.name(),
+                                                .correlation_id_     = std::string(correlation_id),
+                                                .event_payload_json_ = R"json({"schema_version":1})json",
+                                                .cancelled_at_       = at(now)})
+                .has_value());
+  };
+  cancel(waiting, 20);
+  CHECK(e.pool("build", 21).waiters_.empty());
+  cancel(running, 30);
+  CHECK(e.pool("build", 31).held_ == 0);
+  CHECK(e.pool("build", 31).holders_.empty());
+}
+
+TEST_CASE("a restart in a wait loses nothing", "[store][pool]") {
+  testing::file_database file("pool");
+  std::string            owner_id;
+  workflow_run           owner;
+  int                    used{};
+  {
+    engine e(file.database_path());
+    e.define();
+    e.set({{.name_ = "build", .capacity_ = 1}});
+    REQUIRE(e.ask("outside", {{.pool_ = "build", .slots_ = 1}}, 0, 2'000) == pool_request_state::held);
+    owner = e.run(std::nullopt, 1'000);
+    REQUIRE(e.schedule(owner, R"({"build":1})", 0).has_value());
+    CHECK_FALSE(e.claim(100));
+    used = e.next;
+    // The scheduler wakes when the outside caller's lease runs out.
+    auto const wake = e.activities.next_deadline();
+    REQUIRE(wake.has_value());
+    CHECK(*wake == at(2'000));
+  }
+  engine e(file.database_path());
+  e.next             = used;
+  auto const claimed = e.claim(5'000);
+  REQUIRE(claimed);
+  CHECK_FALSE(claimed->refusal_);
+  CHECK(e.deadline(owner) == 1'000 + 4'900);
+}

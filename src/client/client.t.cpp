@@ -35,7 +35,8 @@ struct served_daemon {
   std::optional<transport::server>      server_{};
   std::optional<rt::runtime>            caller_{};
 
-  explicit served_daemon(transport::serve_options options = {}, std::shared_ptr<extension::registry> extensions = {}) {
+  explicit served_daemon(transport::serve_options options = {}, std::shared_ptr<extension::registry> extensions = {},
+                         std::chrono::milliseconds lease = 30s) {
     auto pattern = std::string{"/tmp/cec-XXXXXX"};
     REQUIRE(::mkdtemp(pattern.data()) != nullptr);
     directory_    = pattern;
@@ -43,7 +44,10 @@ struct served_daemon {
     auto locked   = transport::daemon_lock::acquire(database);
     REQUIRE(locked.has_value());
     lock_.emplace(std::move(*locked));
-    auto opened = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = database}, .extensions_ = extensions});
+    auto options_of_host                = rt::runtime_options{.database_ = {.path_ = database}, .extensions_ = extensions};
+    options_of_host.lease_duration_     = lease;
+    options_of_host.heartbeat_interval_ = lease / 3;
+    auto opened                         = rt::runtime::open(std::move(options_of_host));
     REQUIRE(opened.has_value());
     host_.emplace(std::move(*opened));
     REQUIRE(host_->recover().has_value());
@@ -408,10 +412,9 @@ TEST_CASE("a follow that times out cancels its stream, so slices never exhaust t
 
 namespace {
 
-auto pooled_daemon(transport::serve_options options = {}) -> std::unique_ptr<served_daemon> {
-  auto served = std::make_unique<served_daemon>(std::move(options));
-  REQUIRE(served->caller_->pools().list(rt::utc_now()).has_value());
-  auto const set = std::vector<store::pool_definition>{{.name_ = "build", .capacity_ = 1}};
+auto pooled_daemon(std::chrono::milliseconds lease = 30s) -> std::unique_ptr<served_daemon> {
+  auto       served = std::make_unique<served_daemon>(transport::serve_options{}, std::shared_ptr<extension::registry>{}, lease);
+  auto const set    = std::vector<store::pool_definition>{{.name_ = "build", .capacity_ = 1}};
   REQUIRE(served->caller_->pools().configure(set, rt::utc_now()).has_value());
   return served;
 }
@@ -508,4 +511,12 @@ TEST_CASE("a request for slots that can't be met is refused, and another connect
   auto seen  = other.call("pool.release", args);
   REQUIRE_FALSE(seen.has_value());
   CHECK(seen.error().code() == client::error_code::not_found);
+}
+
+TEST_CASE("the daemon keeps a connected caller's slots past their lease", "[client][pool]") {
+  auto const served = pooled_daemon(600ms);
+  auto       held   = client::pool_slot::take(connect(*served), {{.pool_ = "build", .slots_ = 1}}, "long", {}, 10ms);
+  REQUIRE(held.has_value());
+  std::this_thread::sleep_for(1'500ms); // the daemon's clock, which no test can lend
+  CHECK(held->check().has_value());
 }

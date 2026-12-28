@@ -142,6 +142,18 @@ WHERE served_json IS NOT excluded.served_json OR contracts_json IS NOT excluded.
       sqlite3_bind_int64(offer.get(), 5, to_milliseconds(half)) != SQLITE_OK || sqlite3_step(offer.get()) != SQLITE_DONE) {
     return std::unexpected(sqlite_error(connection, "record a pool worker"));
   }
+  if (sqlite3_changes(connection) == 0) {
+    return {};
+  }
+  // Workers that stopped saying what they serve are forgotten when another says something new.
+  statement forget;
+  if (auto prepared = forget.prepare(connection, "DELETE FROM pool_workers WHERE expires_at <= ?1"); !prepared) {
+    return prepared;
+  }
+  if (sqlite3_bind_int64(forget.get(), 1, to_milliseconds(request.now_)) != SQLITE_OK ||
+      sqlite3_step(forget.get()) != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, "forget pool workers"));
+  }
   return {};
 }
 
@@ -167,7 +179,8 @@ SELECT coalesce(pool.capacity, 0)
 FROM pool_requests AS request
 INNER JOIN pool_request_slots AS slot ON slot.position = request.position
 LEFT JOIN resource_pools AS pool ON pool.name = slot.pool
-WHERE request.activity_id = ?1 AND request.state = 'waiting' AND slot.slots > coalesce(pool.capacity, 0)
+WHERE request.activity_id = ?1 AND request.state <> 'released' AND request.state = 'waiting'
+  AND slot.slots > coalesce(pool.capacity, 0)
 LIMIT 1
 )sql");
       !prepared) {
@@ -193,7 +206,8 @@ LIMIT 1
 auto take_pool_slots(sqlite3* connection, std::string_view activity_id, std::string_view attempt_id, timestamp now)
     -> std::expected<void, error> {
   statement find;
-  if (auto prepared = find.prepare(connection, "SELECT position FROM pool_requests WHERE activity_id = ?1 AND state = 'waiting'");
+  if (auto prepared = find.prepare(
+          connection, "SELECT position FROM pool_requests WHERE activity_id = ?1 AND state <> 'released' AND state = 'waiting'");
       !prepared) {
     return prepared;
   }

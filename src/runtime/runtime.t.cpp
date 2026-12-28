@@ -10,6 +10,7 @@ import centurion.engine.log;
 import centurion.engine.runtime;
 import centurion.engine.scheduler;
 import centurion.engine.store;
+import centurion.engine.telemetry;
 import centurion.engine.workflow;
 import std;
 
@@ -910,4 +911,105 @@ TEST_CASE("an engine version without pools refuses the option as an unknown one"
   auto const ended = run_of(host, run->id_);
   CHECK(ended.status_ == st::run_status::failed);
   CHECK(ended.error_json_.value_or("").find("unknown option uses") != std::string::npos);
+}
+
+namespace {
+
+namespace telemetry = centurion::engine::telemetry;
+
+// Keeps the metric points named `engine.pool.wait`.
+class pool_waits final : public telemetry::exporter {
+  std::shared_ptr<std::vector<std::string>> _seen;
+
+public:
+  explicit pool_waits(std::shared_ptr<std::vector<std::string>> seen) : _seen(std::move(seen)) {
+  }
+  auto export_spans(std::span<telemetry::span const>, std::chrono::steady_clock::time_point) -> bool override {
+    return true;
+  }
+  auto export_metrics(std::span<telemetry::metric_point const> batch, std::chrono::steady_clock::time_point) -> bool override {
+    for (auto const& point : batch) {
+      if (point.name_ != "engine.pool.wait") {
+        continue;
+      }
+      auto line = std::string{};
+      for (auto const& attribute : point.attributes_) {
+        line += std::format("{}={};", attribute.key_, std::get<std::string>(attribute.value_));
+      }
+      _seen->push_back(std::move(line));
+    }
+    return true;
+  }
+  auto export_logs(std::span<telemetry::log_record const>, std::chrono::steady_clock::time_point) -> bool override {
+    return true;
+  }
+};
+
+} // namespace
+
+TEST_CASE("each grant of a pool's slots records how long it waited", "[runtime][pool][telemetry]") {
+  auto seen     = std::make_shared<std::vector<std::string>>();
+  auto pipeline = std::make_shared<telemetry::pipeline>(std::make_unique<pool_waits>(seen));
+  telemetry::install(pipeline);
+  {
+    workspace      space;
+    work_extension work;
+    auto           host = with_pools(space, {{.name_ = "build", .capacity_ = 1}}, work);
+    REQUIRE(host.pools()
+                .request(st::pool_request{.holder_id_        = "outside",
+                                          .label_            = "a command",
+                                          .uses_             = {{.pool_ = "build", .slots_ = 1}},
+                                          .now_              = rt::utc_now(),
+                                          .lease_expires_at_ = rt::utc_now() + std::chrono::minutes{5}})
+                .has_value());
+    REQUIRE(host.pools().release("outside", rt::utc_now()).has_value());
+    auto run = rt::start_script_run(
+        host,
+        rt::script_start{.source_ = "return workflow.complete(workflow.activity('a', 'test.work@1', '{}', {uses = {build = 1}}))",
+                         .name_   = "pooled",
+                         .engine_version_ = "lua-5.5-v12",
+                         .principal_      = "local"});
+    REQUIRE(run.has_value());
+    REQUIRE(host.drain().has_value());
+    CHECK(run_of(host, run->id_).status_ == st::run_status::completed);
+  }
+  REQUIRE(pipeline->flush(std::chrono::seconds{5}));
+  telemetry::install({});
+  pipeline->shutdown();
+  CHECK(*seen == std::vector<std::string>{"pool=build;holder=caller;", "pool=build;holder=activity;"});
+}
+
+TEST_CASE("a child run is held to its own bundle's pools", "[runtime][pool][bundle][children]") {
+  workspace      space;
+  work_extension work;
+  auto const     manifest = [](std::string_view name, std::string_view pools) {
+    return std::format(R"({{"schema_version":1,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5",)"
+                       R"("engine_version":"lua-5.5-v12","input_contract":{{"schema_version":1,"additional_properties":true,)"
+                       R"("required":{{}}}},"authorized_principals":["local"]{}}})",
+                       name, pools);
+  };
+  space.write("bundles/leaf/bundle.json", manifest("leaf", R"(,"pools":{"build":1})"));
+  space.write("bundles/leaf/main.lua",
+              "return workflow.complete(workflow.activity('a', 'test.work@1', '{}', {uses = {build = 1}}))\n");
+  space.write("bundles/tree/bundle.json", manifest("tree", ""));
+  space.write("bundles/tree/main.lua", "return workflow.complete(workflow.child('one', 'leaf', '{}'))\n");
+  auto const finished = [&space, &work](std::vector<st::pool_definition> pools) {
+    auto host = with_pools(space, std::move(pools), work);
+    auto installed =
+        rt::install_bundles(host.bundles(), space.path() / "bundles", [&host] { return host.new_identifier(); }, rt::utc_now());
+    REQUIRE(installed.has_value());
+    auto run = rt::start_bundle_run(
+        host,
+        rt::bundle_start{.name_ = "tree", .input_json_ = "{}", .principal_ = "local", .request_key_ = host.new_identifier()});
+    REQUIRE(run.has_value());
+    auto settled = host.run_until_settled(run->id_, std::chrono::seconds{20});
+    REQUIRE((settled.has_value() && settled->run_.has_value()));
+    return *settled->run_;
+  };
+  auto const with = finished({{.name_ = "build", .capacity_ = 1}});
+  INFO(with.error_json_.value_or(""));
+  CHECK(with.status_ == st::run_status::completed);
+  auto const without = finished({});
+  CHECK(without.status_ == st::run_status::failed);
+  CHECK(without.error_json_.value_or("").find("pool_unavailable") != std::string::npos);
 }

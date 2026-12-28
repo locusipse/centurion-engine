@@ -39,7 +39,8 @@ CREATE TABLE pool_request_slots (
 CREATE UNIQUE INDEX pool_requests_one_open_per_activity_idx
 ON pool_requests (activity_id) WHERE activity_id IS NOT NULL AND state <> 'released';
 CREATE UNIQUE INDEX pool_requests_holder_idx ON pool_requests (holder_id) WHERE holder_id IS NOT NULL;
-CREATE INDEX pool_requests_open_idx ON pool_requests (state, position) WHERE state <> 'released';
+CREATE INDEX pool_requests_state_idx ON pool_requests (state, position);
+CREATE INDEX pool_requests_lease_idx ON pool_requests (lease_expires_at) WHERE lease_expires_at IS NOT NULL;
 CREATE INDEX pool_requests_blocked_idx ON pool_requests (position) WHERE blocked_since IS NOT NULL;
 CREATE INDEX pool_requests_attempt_idx ON pool_requests (attempt_id) WHERE state = 'held';
 
