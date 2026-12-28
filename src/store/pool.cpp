@@ -134,7 +134,10 @@ WITH queued AS (
 ), outstanding AS (
   SELECT run_id, count(*) AS attempts, sum(input_bytes_reserved) AS input_bytes,
          sum(result_bytes_reserved) AS result_bytes, sum(evidence_bytes_reserved) AS evidence_bytes
-  FROM activity_attempt_resource_reservations WHERE status <> 'settled' GROUP BY run_id
+  FROM activity_attempt_resource_reservations
+  -- Only of the runs in the queue: the table keeps every attempt's.
+  WHERE run_id IN (SELECT root_run_id FROM queued) AND status <> 'settled'
+  GROUP BY run_id
 ), budgeted AS (
   SELECT queued.position,
          coalesce(budget.legacy_unbounded, 1) AS unbounded,
@@ -519,6 +522,24 @@ auto valid_pool_name(std::string_view name) noexcept -> bool {
     return (letter >= 'a' && letter <= 'z') || (letter >= '0' && letter <= '9') || letter == '_' || letter == '.' ||
            letter == '-';
   });
+}
+
+auto activity_repository::withdraw_pool_worker(std::string_view worker_id) -> std::expected<void, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot withdraw a worker from a closed database"));
+  }
+  auto* connection = _database->native_handle();
+  auto  offered    = false;
+  // Read first: most passes find nothing to delete and take no write lock.
+  if (auto read = each(connection, "SELECT 1 FROM pool_workers WHERE worker_id = ?1", {worker_id},
+                       [&offered](sqlite3_stmt*) { offered = true; });
+      !read) {
+    return read;
+  }
+  if (!offered) {
+    return {};
+  }
+  return change(connection, "DELETE FROM pool_workers WHERE worker_id = ?1", {worker_id});
 }
 
 auto activity_repository::settle_pools(timestamp now) -> std::expected<void, error> {

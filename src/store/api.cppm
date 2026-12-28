@@ -1657,6 +1657,14 @@ public:
   auto settle_pools(timestamp now) -> std::expected<void, error>;
 
   /**
+   * @brief Forget what a worker said it can take: it runs as many activities as it may, so nothing waits behind a
+   *        request only it could start. Its next claim says again what it serves.
+   * @param worker_id The worker.
+   * @return Success, or a store error. A worker that said nothing is left as it is, without a write.
+   */
+  auto withdraw_pool_worker(std::string_view worker_id) -> std::expected<void, error>;
+
+  /**
    * @brief Record one immutable contract tuple, or recover the row that already froze it.
    *
    * Recording is idempotent on the whole frozen tuple: an identical resubmission returns the existing

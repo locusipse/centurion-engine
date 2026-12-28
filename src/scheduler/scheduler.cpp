@@ -338,6 +338,12 @@ auto scheduler::pass(limits const& bounds) -> std::expected<pass_report, error> 
     }
     ++report.activities_started_;
   }
+  // A worker at its limit claims nothing, so no request may wait behind one that only it could start.
+  if (p.activity_worker_->active() >= bounds.activities_) {
+    if (auto withdrawn = p.activity_worker_->withdraw_offer(); !withdrawn) {
+      return std::unexpected(store_error("withdraw the worker from the pools", withdrawn.error().message()));
+    }
+  }
   // Also when nothing more was claimed: what settled above may free or join the pools' queue.
   if (auto queued = p.activities_->settle_pools(p.clock_()); !queued) {
     return std::unexpected(store_error("settle the pools", queued.error().message()));

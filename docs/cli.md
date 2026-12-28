@@ -366,9 +366,10 @@ not begun. Activities that use no pool are claimed as ever while a pool is
 full.
 
 **The queue.** Requests stand in one line, across activities and outside
-callers, in the order they asked: an activity when it is scheduled, and again
-at the back when it returns to pending after a retry's backoff, a released or
-expired lease, or a reconciliation. A request starts when, for every pool it
+callers, in the order they asked: an activity when it is scheduled. One that
+returns to pending after a retry's backoff goes to the back. One that returns
+because its attempt's lease was released or lost, or after a reconciliation,
+keeps its place, so the oldest work goes first again. A request starts when, for every pool it
 names, the slots held, plus those of every older request that is *ready*, plus
 its own, are within the capacity. Nothing passes an older ready request, so
 one that asks every slot of a pool is not starved by small ones. A request is
@@ -381,7 +382,9 @@ holds nothing back and keeps its place:
   reserved, or its budget can never admit it (it is then claimed only to be
   failed);
 - no worker that has claimed or renewed a lease within one lease serves its
-  type and effect class.
+  type and effect class. A worker that runs as many activities as it may, or as
+  many of that type, serves none until one ends, and others may pass it
+  meanwhile.
 
 An outside caller is ready while its lease runs. A request takes every pool it
 names at once, so two requests cannot deadlock. A holder that waits for a

@@ -1,6 +1,7 @@
 // Verifies pools of slots: the capacity, the queue's order, what gives a slot back, and the run deadline that a wait
 // for a slot moves.
 #include <catch2/catch_test_macros.hpp>
+#include <sqlite3.h>
 
 import centurion.engine.crypto;
 import centurion.engine.store;
@@ -375,21 +376,80 @@ TEST_CASE("a run at its own ceiling does not keep another run's activity from be
   }
 }
 
+TEST_CASE("a worker whose lane for a type is full holds nothing back with a request of that type", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 2}});
+  e.queue("", 1);
+  e.queue(R"({"build":2})", 2);
+  auto lane = testing::every_effect("work");
+  for (auto& served : lane) {
+    served.max_running_ = 1U;
+  }
+  auto const claim = [&e, &lane](std::int64_t now) {
+    auto claimed = e.activities.claim_next(claim_activity_request{.worker_id_                  = "worker",
+                                                                  .attempt_id_                 = e.name(),
+                                                                  .now_                        = at(now),
+                                                                  .lease_expires_at_           = at(now + 30'000),
+                                                                  .result_bytes_reservation_   = 64U,
+                                                                  .evidence_bytes_reservation_ = 64U,
+                                                                  .served_                     = lane});
+    REQUIRE(claimed.has_value());
+    return claimed->has_value();
+  };
+  REQUIRE(claim(10));
+  CHECK_FALSE(claim(11));
+  CHECK(e.ask("outside", {{.pool_ = "build", .slots_ = 1}}, 12) == pool_request_state::held);
+}
+
 TEST_CASE("a lost worker's slots are free once its lease is recovered", "[store][pool]") {
   testing::memory_database file("pool");
   engine                   e(file.database_path());
   e.define();
   e.set({{.name_ = "build", .capacity_ = 1}});
-  e.queue(R"({"build":1})", 1);
-  auto const waiting = e.queue(R"({"build":1})", 2);
+  auto const lost = e.queue(R"({"build":1})", 1);
+  e.queue(R"({"build":1})", 2);
   REQUIRE(e.claim(10, "lost", 100));
   CHECK_FALSE(e.claim(50));
   REQUIRE(e.activities.recover_expired(at(200)).has_value());
   auto const claimed = e.claim(201);
   REQUIRE(claimed);
-  // The recovered activity went to the back of the line.
-  CHECK(claimed->activity_.id_ == waiting.id_);
+  // The recovered activity kept its place, ahead of the one that queued after it.
+  CHECK(claimed->activity_.id_ == lost.id_);
   CHECK(e.pool("build", 202).held_ == 1);
+}
+
+TEST_CASE("an activity keeps one request however many attempts it takes, with all it waited", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 1}});
+  REQUIRE(e.ask("outside", {{.pool_ = "build", .slots_ = 1}}, 0, 100'000) == pool_request_state::held);
+  auto const only = e.queue(R"({"build":1})", 0);
+  // A worker says it serves the type, so what follows is a wait for a slot.
+  CHECK_FALSE(e.claim(0, "worker", 100'000));
+  REQUIRE(e.pools.release("outside", at(1'000)).has_value());
+  auto const first = e.claim(1'000);
+  REQUIRE(first);
+  e.fail(*first, 1'100, 1'200);
+  REQUIRE(e.ask("again", {{.pool_ = "build", .slots_ = 1}}, 1'100, 100'000) == pool_request_state::held);
+  REQUIRE(e.activities.fire_due_timers(at(1'200)).has_value());
+  REQUIRE(e.activities.settle_pools(at(1'200)).has_value());
+  REQUIRE(e.pools.release("again", at(1'800)).has_value());
+  REQUIRE(e.claim(1'800, "worker", 100));
+  REQUIRE(e.activities.recover_expired(at(2'000)).has_value());
+  REQUIRE(e.claim(2'001));
+
+  sqlite3_stmt* row = nullptr;
+  REQUIRE(sqlite3_prepare_v2(e.connection.native_handle(),
+                             "SELECT count(*), sum(waited_ms + earlier_waited_ms) FROM pool_requests WHERE activity_id = ?1", -1,
+                             &row, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_bind_text(row, 1, only.id_.c_str(), -1, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_step(row) == SQLITE_ROW);
+  CHECK(sqlite3_column_int64(row, 0) == 1);
+  CHECK(sqlite3_column_int64(row, 1) == 1'000 + 600);
+  sqlite3_finalize(row);
 }
 
 TEST_CASE("a wait for a slot moves the run's deadline, once for waits that overlap", "[store][pool]") {

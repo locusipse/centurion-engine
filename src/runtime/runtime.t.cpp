@@ -979,6 +979,67 @@ TEST_CASE("each grant of a pool's slots records how long it waited", "[runtime][
   CHECK(*seen == std::vector<std::string>{"pool=build;holder=caller;", "pool=build;holder=activity;"});
 }
 
+TEST_CASE("a worker at its activity limit holds nothing back in a pool's queue", "[runtime][pool][scheduling]") {
+  workspace      space;
+  work_extension work;
+  auto           options                  = space.options();
+  options.pools_                          = std::vector<st::pool_definition>{{.name_ = "build", .capacity_ = 2}};
+  options.extensions_                     = work.registry_;
+  options.scheduling_.limits_.activities_ = 1U;
+  auto opened                             = rt::runtime::open(std::move(options));
+  REQUIRE(opened.has_value());
+  auto&      host  = *opened;
+  auto const start = [&host](std::string_view uses, std::string_view input) {
+    auto run = rt::start_script_run(
+        host, rt::script_start{.source_         = std::format("return workflow.complete(workflow.activity('a', 'test.work@1', "
+                                                              "workflow.input(), {}))",
+                                                              uses),
+                               .name_           = std::format("limit-{}", input.size()),
+                               .engine_version_ = "lua-5.5-v12",
+                               .input_json_     = std::string{input},
+                               .principal_      = "local"});
+    INFO((run ? std::string_view{} : run.error().message()));
+    REQUIRE(run.has_value());
+    return run->id_;
+  };
+  // What the scheduler's thread answers: the only thread that may use the database while it runs.
+  auto const on_scheduler = [&host]<typename T>(std::function<T()> read) {
+    auto answer = std::make_shared<std::promise<T>>();
+    host.post([answer, read] { answer->set_value(read()); });
+    return answer->get_future().get();
+  };
+  auto const slow = start("{}", R"({"kind":"long"})");
+  REQUIRE(host.start().has_value());
+  auto const reaches = [&on_scheduler](std::function<bool()> done) {
+    auto const until = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (!on_scheduler(done)) {
+      if (std::chrono::steady_clock::now() > until) {
+        return false;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    return true;
+  };
+  auto const status = [&host](std::string const& id) { return run_of(host, id).status_; };
+  REQUIRE(reaches([&] {
+    auto const counts = host.pools().list(rt::utc_now());
+    return counts.has_value() && status(slow) == st::run_status::waiting_activity;
+  }));
+  // Behind the long activity, which fills the worker: a step that wants both slots.
+  auto const heavy =
+      on_scheduler(std::function<std::string()>{[&start] { return start("{uses = {build = 2}}", R"({"kind":"heavy"})"); }});
+  REQUIRE(reaches([&] { return status(heavy) == st::run_status::waiting_activity; }));
+  REQUIRE(reaches([&] {
+    auto const asked = host.pools().request(st::pool_request{.holder_id_        = "outside",
+                                                             .label_            = "a command",
+                                                             .uses_             = {{.pool_ = "build", .slots_ = 1}},
+                                                             .now_              = rt::utc_now(),
+                                                             .lease_expires_at_ = rt::utc_now() + std::chrono::minutes{5}});
+    return asked.has_value() && *asked == st::pool_request_state::held;
+  }));
+  REQUIRE(host.stop().has_value());
+}
+
 TEST_CASE("a child run is held to its own bundle's pools", "[runtime][pool][bundle][children]") {
   workspace      space;
   work_extension work;

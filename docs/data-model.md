@@ -393,6 +393,7 @@ erDiagram
     text state "waiting, held, released"
     integer blocked_since "while it waits for a slot and nothing else"
     integer waited_ms "how long it waited for one"
+    integer earlier_waited_ms "and the activity's earlier requests"
     integer lease_expires_at "outside callers only"
   }
   pool_request_slots {
@@ -412,10 +413,11 @@ erDiagram
   }
 ```
 
-A pool's held slots are those of its `held` requests, and never more than its
-capacity: the claim takes them in its own transaction. An activity's request
-is made and released by triggers as its status changes, and stays, released,
-with how long it waited. `run_resource_budgets.pool_waiting_since` is set while
+A pool's held slots are those of its `held` requests. The claim takes them in
+its own transaction, never past the capacity; after a capacity is lowered,
+those already held stay until they end. An activity has one request, made and
+released by triggers as its status changes, and it stays, released, with how
+long the activity waited in all. `run_resource_budgets.pool_waiting_since` is set while
 any request of a root run's tree is blocked; the run's deadline moves by that
 long when the last one stops. The queue's rule is in
 [the CLI reference](cli.md#pools).
