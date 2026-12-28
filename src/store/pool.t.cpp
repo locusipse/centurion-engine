@@ -291,7 +291,7 @@ TEST_CASE("nothing passes an older request, so one for every slot is not starved
   auto const last = e.claim(31);
   REQUIRE(last);
   CHECK(last->activity_.id_ == small.id_);
-  CHECK(e.pools.state("outside", at(32)) == pool_request_state::held);
+  CHECK(e.pools.state("outside") == pool_request_state::held);
 }
 
 TEST_CASE("a request that waits for something else than a slot holds nothing back", "[store][pool]") {
@@ -516,10 +516,42 @@ TEST_CASE("an outside caller waits its turn and frees its slot and place when it
 
   // The first stops renewing: its lease runs out and the next in line has the slot.
   CHECK(e.pools.renew("third", at(150), at(1'000)) == pool_request_state::waiting);
-  CHECK(e.pools.state("second", at(150)) == pool_request_state::held);
-  CHECK_FALSE(e.pools.state("first", at(150)).has_value());
+  CHECK(e.pools.state("second") == pool_request_state::held);
+  CHECK_FALSE(e.pools.state("first").has_value());
   REQUIRE(e.pools.release("second", at(160)).has_value());
-  CHECK(e.pools.state("third", at(160)) == pool_request_state::held);
+  CHECK(e.pools.state("third") == pool_request_state::held);
+}
+
+TEST_CASE("a request with a connected caller outlives a stall longer than its lease", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 1}});
+  auto const build = std::vector<pool_use>{{.pool_ = "build", .slots_ = 1}};
+  REQUIRE(e.ask("holder", build, 0, 100) == pool_request_state::held);
+  REQUIRE(e.ask("next", build, 1, 100) == pool_request_state::waiting);
+  REQUIRE(e.ask("gone", build, 2, 100) == pool_request_state::waiting);
+  REQUIRE(e.pools.attend("holder", milliseconds{100}).has_value());
+  REQUIRE(e.pools.attend("next", milliseconds{100}).has_value());
+
+  // Nothing ran for ten leases, and then something does: the attended keep their slot and place.
+  REQUIRE(e.activities.settle_pools(at(1'000)).has_value());
+  CHECK(e.pools.state("holder") == pool_request_state::held);
+  CHECK(e.pools.state("next") == pool_request_state::waiting);
+  CHECK_FALSE(e.pools.state("gone").has_value());
+
+  SECTION("an orderly stop frees the places in line and leaves the slots to their leases") {
+    REQUIRE(e.pools.abandon(std::vector<std::string>{"holder", "next"}, at(1'010)).has_value());
+    CHECK(e.pools.state("holder") == pool_request_state::held);
+    CHECK_FALSE(e.pools.state("next").has_value());
+    REQUIRE(e.activities.settle_pools(at(1'100)).has_value());
+    CHECK_FALSE(e.pools.state("holder").has_value());
+  }
+  SECTION("a released request is gone") {
+    REQUIRE(e.pools.release("holder", at(1'010)).has_value());
+    CHECK_FALSE(e.pools.state("holder").has_value());
+    CHECK(e.pools.state("next") == pool_request_state::held);
+  }
 }
 
 TEST_CASE("a request for two pools takes both or neither, so two cannot deadlock", "[store][pool]") {
@@ -551,7 +583,7 @@ TEST_CASE("a lowered capacity leaves holders their slots and fails what can neve
   CHECK(e.ask("outside", {{.pool_ = "build", .slots_ = 3}}, 11) == pool_request_state::waiting);
   e.set({{.name_ = "build", .capacity_ = 1}}, 12);
   CHECK(e.pool("build", 13).held_ == 2);
-  CHECK_FALSE(e.pools.state("outside", at(13)).has_value());
+  CHECK_FALSE(e.pools.state("outside").has_value());
   auto const refused = e.claim(14);
   REQUIRE(refused);
   REQUIRE(refused->refusal_);
@@ -725,7 +757,7 @@ TEST_CASE("a scheduler wakes to say again what it serves while something waits",
   // A later caller does not pass the activity, though more than a lease has gone by.
   CHECK(e.ask("later", {{.pool_ = "build", .slots_ = 1}}, 40'000, 500'000) == pool_request_state::waiting);
   REQUIRE(e.pools.release("outside", at(45'000)).has_value());
-  CHECK(e.pools.state("later", at(45'001)) == pool_request_state::waiting);
+  CHECK(e.pools.state("later") == pool_request_state::waiting);
   auto const claimed = e.claim(45'002);
   REQUIRE(claimed);
   CHECK(claimed->activity_.id_ == first.id_);

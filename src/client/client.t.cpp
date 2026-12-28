@@ -495,6 +495,49 @@ TEST_CASE("slots taken through the daemon are held in turn and freed with their 
   CHECK(reaches(watcher, 0, 0));
 }
 
+TEST_CASE("a connected caller keeps its slot and its place over a stall of the daemon longer than the lease", "[client][pool]") {
+  auto const served  = pooled_daemon(300ms);
+  auto       watcher = connect(*served);
+  auto       first   = client::pool_slot::take(connect(*served), {{.pool_ = "build", .slots_ = 1}}, "first", {}, 10ms);
+  REQUIRE(first.has_value());
+  auto second  = std::optional<std::expected<client::pool_slot, client::error>>{};
+  auto waiting = std::jthread{[&, held_on = connect(*served)]() mutable {
+    second = client::pool_slot::take(std::move(held_on), {{.pool_ = "build", .slots_ = 1}}, "second", {}, 10ms);
+  }};
+  CHECK(reaches(watcher, 1, 1));
+
+  // The scheduler's thread, which writes the renewals and expires the leases, does nothing for three leases.
+  served->host_->post([] { std::this_thread::sleep_for(900ms); });
+  std::this_thread::sleep_for(1'100ms);
+  CHECK(first->check().has_value());
+  CHECK(reaches(watcher, 1, 1));
+  REQUIRE(first->release().has_value());
+  waiting.join();
+  REQUIRE(second.has_value());
+  REQUIRE(second->has_value());
+  CHECK((*second)->check().has_value());
+}
+
+TEST_CASE("an orderly stop of the daemon drops the waiting callers and leaves held slots to their leases", "[client][pool]") {
+  auto const served = pooled_daemon();
+  auto       first  = client::pool_slot::take(connect(*served), {{.pool_ = "build", .slots_ = 1}}, "first", {}, 10ms);
+  REQUIRE(first.has_value());
+  auto watcher = connect(*served);
+  auto second  = std::optional<std::expected<client::pool_slot, client::error>>{};
+  auto waiting = std::jthread{[&, held_on = connect(*served)]() mutable {
+    second = client::pool_slot::take(std::move(held_on), {{.pool_ = "build", .slots_ = 1}}, "second", {}, 10ms);
+  }};
+  CHECK(reaches(watcher, 1, 1));
+  served->server_.reset();
+  waiting.join();
+  REQUIRE(second.has_value());
+  CHECK_FALSE(second->has_value());
+  auto const listed = served->caller_->pools().list(rt::utc_now());
+  REQUIRE(listed.has_value());
+  CHECK(listed->front().held_ == 1);
+  CHECK(listed->front().waiters_.empty());
+}
+
 TEST_CASE("a request for slots that can't be met is refused, and another connection's is not found", "[client][pool]") {
   auto const served  = pooled_daemon();
   auto       unknown = client::pool_slot::take(connect(*served), {{.pool_ = "disk", .slots_ = 1}}, "a");

@@ -360,7 +360,10 @@ A script run may use any pool.
 
 The claim that starts an attempt takes its slots, all pools together or none,
 and the attempt gives them back however it ends: success, failure, retry,
-cancellation, timeout, parking, a released or expired lease. A waiting
+cancellation, timeout, parking, a released or expired lease. The slot goes back
+when the attempt is recorded as ended, which for a cancellation is when it is
+asked for: a handler that is slow to stop works on for a moment beside whoever
+has the slot next. A waiting
 activity has no attempt, so it holds nothing, and its attempt's deadline has
 not begun. Activities that use no pool are claimed as ever while a pool is
 full.
@@ -386,7 +389,7 @@ holds nothing back and keeps its place:
   many of that type, serves none until one ends, and others may pass it
   meanwhile.
 
-An outside caller is ready while its lease runs. A request takes every pool it
+An outside caller is ready while its request exists. A request takes every pool it
 names at once, so two requests cannot deadlock. A holder that waits for a
 second request can: a step that holds `build` and runs a program that asks for
 `build` again from outside may wait for itself. Ask for everything in one

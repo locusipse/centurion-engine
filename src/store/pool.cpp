@@ -259,6 +259,43 @@ SELECT EXISTS (SELECT 1 FROM pool_requests WHERE state IN ('waiting', 'held'))
   return busy;
 }
 
+// Whether this connection has attended a request: the table is made by the first that is.
+auto attends(sqlite3* connection) -> std::expected<bool, error> {
+  auto found = false;
+  if (auto read = each(connection, "SELECT 1 FROM temp.sqlite_master WHERE type = 'table' AND name = 'pool_attended'", {},
+                       [&found](sqlite3_stmt*) { found = true; });
+      !read) {
+    return std::unexpected(std::move(read.error()));
+  }
+  return found;
+}
+
+auto forget(sqlite3* connection, std::string_view holder_id) -> std::expected<void, error> {
+  auto const made = attends(connection);
+  if (!made) {
+    return std::unexpected(made.error());
+  }
+  return *made ? change(connection, "DELETE FROM temp.pool_attended WHERE holder_id = ?1", {holder_id})
+               : std::expected<void, error>{};
+}
+
+// Extends the leases that ran out while this process still had their callers.
+auto keep_attended(sqlite3* connection, std::int64_t now) -> std::expected<void, error> {
+  auto const made = attends(connection);
+  if (!made) {
+    return std::unexpected(made.error());
+  }
+  if (!*made) {
+    return {};
+  }
+  return change(connection, R"sql(
+UPDATE pool_requests
+SET lease_expires_at = ?1 + (SELECT lease_ms FROM temp.pool_attended AS kept WHERE kept.holder_id = pool_requests.holder_id)
+WHERE lease_expires_at <= ?1 AND holder_id IN (SELECT holder_id FROM temp.pool_attended)
+)sql",
+                {now});
+}
+
 // A transaction around one change of the pools, and the queue settled at its end.
 auto settled(sqlite3* connection, timestamp now, std::invocable auto&& body) -> std::expected<void, error> {
   writer_transaction transaction(connection);
@@ -274,13 +311,12 @@ auto settled(sqlite3* connection, timestamp now, std::invocable auto&& body) -> 
   return transaction.commit("commit a pool change");
 }
 
-auto read_state(sqlite3* connection, std::string_view holder_id, std::int64_t now) -> std::expected<pool_request_state, error> {
+auto read_state(sqlite3* connection, std::string_view holder_id) -> std::expected<pool_request_state, error> {
   auto state = std::optional<pool_request_state>{};
-  if (auto read =
-          each(connection, "SELECT state FROM pool_requests WHERE holder_id = ?1 AND lease_expires_at > ?2", {holder_id, now},
-               [&](sqlite3_stmt* row) {
-                 state = column_text(row, 0) == "held" ? pool_request_state::held : pool_request_state::waiting;
-               });
+  if (auto read = each(connection, "SELECT state FROM pool_requests WHERE holder_id = ?1", {holder_id},
+                       [&](sqlite3_stmt* row) {
+                         state = column_text(row, 0) == "held" ? pool_request_state::held : pool_request_state::waiting;
+                       });
       !read) {
     return std::unexpected(std::move(read.error()));
   }
@@ -351,6 +387,9 @@ auto settle_pool_queue(sqlite3* connection, timestamp now) -> std::expected<std:
   }
   if (!*busy) {
     return std::string{"[]"};
+  }
+  if (auto kept = keep_attended(connection, at); !kept) {
+    return std::unexpected(std::move(kept.error()));
   }
   if (auto expired = change(connection, "DELETE FROM pool_requests WHERE lease_expires_at <= ?1", {at}); !expired) {
     return std::unexpected(std::move(expired.error()));
@@ -675,7 +714,7 @@ SELECT position, ?2, ?3 FROM pool_requests WHERE holder_id = ?1
   if (!asked) {
     return std::unexpected(std::move(asked.error()));
   }
-  return read_state(connection, request.holder_id_, to_milliseconds(request.now_));
+  return read_state(connection, request.holder_id_);
 }
 
 auto pool_repository::renew(std::string_view holder_id, timestamp now, timestamp lease_expires_at)
@@ -685,20 +724,55 @@ auto pool_repository::renew(std::string_view holder_id, timestamp now, timestamp
   }
   auto* connection = _database->native_handle();
   auto  renewed    = settled(connection, now, [&] {
-    return change(connection, "UPDATE pool_requests SET lease_expires_at = ?1 WHERE holder_id = ?2 AND lease_expires_at > ?3",
-                  {to_milliseconds(lease_expires_at), holder_id, to_milliseconds(now)});
+    return change(connection, "UPDATE pool_requests SET lease_expires_at = ?1 WHERE holder_id = ?2",
+                  {to_milliseconds(lease_expires_at), holder_id});
   });
   if (!renewed) {
     return std::unexpected(std::move(renewed.error()));
   }
-  return read_state(connection, holder_id, to_milliseconds(now));
+  return read_state(connection, holder_id);
 }
 
-auto pool_repository::state(std::string_view holder_id, timestamp now) const -> std::expected<pool_request_state, error> {
+auto pool_repository::state(std::string_view holder_id) const -> std::expected<pool_request_state, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot read a request of a closed database"));
   }
-  return read_state(_database->native_handle(), holder_id, to_milliseconds(now));
+  return read_state(_database->native_handle(), holder_id);
+}
+
+auto pool_repository::attend(std::string_view holder_id, std::chrono::milliseconds lease) -> std::expected<void, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot attend a request of a closed database"));
+  }
+  auto* connection = _database->native_handle();
+  if (auto made =
+          change(connection,
+                 "CREATE TEMP TABLE IF NOT EXISTS pool_attended (holder_id text primary key, lease_ms integer not null)", {});
+      !made) {
+    return made;
+  }
+  return change(connection, "INSERT OR REPLACE INTO temp.pool_attended (holder_id, lease_ms) VALUES (?1, ?2)",
+                {holder_id, std::int64_t{lease.count()}});
+}
+
+auto pool_repository::abandon(std::span<const std::string> holder_ids, timestamp now) -> std::expected<void, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot let go of requests of a closed database"));
+  }
+  auto* connection = _database->native_handle();
+  return settled(connection, now, [&]() -> std::expected<void, error> {
+    for (auto const& holder : holder_ids) {
+      if (auto left = change(connection, "DELETE FROM pool_requests WHERE holder_id = ?1 AND state = 'waiting'",
+                             {std::string_view{holder}});
+          !left) {
+        return left;
+      }
+      if (auto forgotten = forget(connection, holder); !forgotten) {
+        return forgotten;
+      }
+    }
+    return {};
+  });
 }
 
 auto pool_repository::release(std::string_view holder_id, timestamp now) -> std::expected<void, error> {
@@ -706,8 +780,12 @@ auto pool_repository::release(std::string_view holder_id, timestamp now) -> std:
     return std::unexpected(error(error_code::closed, "cannot release slots of a closed database"));
   }
   auto* connection = _database->native_handle();
-  return settled(connection, now,
-                 [&] { return change(connection, "DELETE FROM pool_requests WHERE holder_id = ?1", {holder_id}); });
+  return settled(connection, now, [&]() -> std::expected<void, error> {
+    if (auto forgotten = forget(connection, holder_id); !forgotten) {
+      return forgotten;
+    }
+    return change(connection, "DELETE FROM pool_requests WHERE holder_id = ?1", {holder_id});
+  });
 }
 
 auto pool_repository::list(timestamp now) const -> std::expected<std::vector<pool_state>, error> {

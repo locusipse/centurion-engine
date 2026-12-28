@@ -2175,6 +2175,16 @@ struct server::state {
     });
   }
 
+  // At an orderly stop: the waiting callers leave the line, and the held slots run out with their leases, since what
+  // the callers run goes on without this daemon.
+  auto abandon_slots(std::vector<std::string> requests) -> void {
+    if (requests.empty()) {
+      return;
+    }
+    post_write(
+        [this, requests = std::move(requests)] { static_cast<void>(host_->pools().abandon(requests, runtime::utc_now())); });
+  }
+
   // Keeps the leases of every connected caller's requests, a third of a lease apart. Returns when to do it next.
   auto renew_slots() -> std::optional<std::chrono::steady_clock::time_point> {
     auto requests = std::vector<std::string>{};
@@ -2237,7 +2247,7 @@ struct server::state {
     to.open_.insert(message.id_);
     if (message.op_ == "pool.status") {
       post([this, id, request = message.id_, name = **request_id](reader& from) {
-        auto state = from.pools_.state(name, runtime::utc_now());
+        auto state = from.pools_.state(name);
         auto item =
             answered(id, request, state ? pool_request_answer(name, *state) : std::unexpected(pool_failure(state.error())));
         if (!state && state.error().code() == store::error_code::not_found) {
@@ -2303,6 +2313,12 @@ struct server::state {
       auto const at    = runtime::utc_now();
       auto       state = host_->pools().request(store::pool_request{
           .holder_id_ = name, .label_ = text, .uses_ = uses, .now_ = at, .lease_expires_at_ = at + host_->lease_duration()});
+      if (state) {
+        // While its connection lives, a stall of this process never costs the caller its slot or its place.
+        if (auto attended = host_->pools().attend(name, host_->lease_duration()); !attended) {
+          state = std::unexpected(std::move(attended.error()));
+        }
+      }
       auto item = answered(id, request, state ? pool_request_answer(name, *state) : std::unexpected(pool_failure(state.error())));
       if (!state) {
         item.gone_ = name;
@@ -3371,7 +3387,7 @@ struct server::state {
       }
     }
     sessions_.clear();
-    release_slots(std::move(slots));
+    abandon_slots(std::move(slots));
   }
 };
 

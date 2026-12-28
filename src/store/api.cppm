@@ -1281,14 +1281,31 @@ public:
   /// @param holder_id The request.
   /// @param now When.
   /// @param lease_expires_at The new end of its lease.
-  /// @return Its state; `not_found` when it is gone: released, its lease expired, or a capacity was lowered below it.
+  /// A request whose lease ran out but which nothing has removed yet is renewed: its slot or place was given to
+  /// nobody, since every change of the queue removes expired requests first.
+  /// @return Its state; `not_found` when it is gone: released, removed once its lease expired, or a capacity was
+  ///         lowered below it.
   auto renew(std::string_view holder_id, timestamp now, timestamp lease_expires_at) -> std::expected<pool_request_state, error>;
 
   /// Returns a request's state without changing anything.
   /// @param holder_id The request.
-  /// @param now When; an expired lease is gone.
-  /// @return The state, or `not_found`.
-  [[nodiscard]] auto state(std::string_view holder_id, timestamp now) const -> std::expected<pool_request_state, error>;
+  /// @return The state, or `not_found` once the request is removed.
+  [[nodiscard]] auto state(std::string_view holder_id) const -> std::expected<pool_request_state, error>;
+
+  /// Says that this process has a connected caller for a request, which therefore must not expire by this
+  /// database's own doing: a stall of the process longer than the lease extends it before anything is removed. The
+  /// mark is this connection's, so another process, or this one after it closes, expires the request as ever.
+  /// @param holder_id The request.
+  /// @param lease What to extend it by.
+  /// @return Success, or a store error.
+  auto attend(std::string_view holder_id, std::chrono::milliseconds lease) -> std::expected<void, error>;
+
+  /// Lets go of requests this process no longer attends, as at an orderly stop: the waiting ones leave the queue,
+  /// and the held ones keep their slots until their leases run out, since what their callers run goes on.
+  /// @param holder_ids The requests.
+  /// @param now When.
+  /// @return Success, or a store error.
+  auto abandon(std::span<const std::string> holder_ids, timestamp now) -> std::expected<void, error>;
 
   /// Gives slots back, or leaves the queue. Releasing a request that is gone does nothing.
   /// @param holder_id The request.

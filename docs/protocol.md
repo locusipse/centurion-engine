@@ -566,15 +566,23 @@ slots were free. An unknown pool is `not_found`; more slots than a capacity is
 
 `pool.status`, `{"request_id": "…"}`: the same result. A client waiting its
 turn asks until the state is `held`. A request this connection doesn't have,
-or one that stopped existing (its capacity fell below what it asks, or its
-lease ran out), is `not_found`.
+or one that stopped existing (its capacity fell below what it asks, or
+another process removed it after its lease ran out), is `not_found`.
 
 `pool.release`, `{"request_id": "…"}`: gives back the slots, or the place in
 line. Result: `{"released": true}`.
 
 Closing the connection releases every request it made. The daemon keeps their
-leases while the connection lives; if the daemon dies, each ends when its lease
-runs out (30 s unless the host says otherwise). A request also keeps an
+leases while the connection lives, also over a stall of its own longer than a
+lease: a request this connection has is `not_found` only once something removed
+it, which another process on the same database does when the lease ran out.
+
+A daemon that stops in order drops the waiting requests and leaves the held
+slots to their leases, so a command that goes on running is not counted out at
+once; if the daemon dies, each ends when its lease runs out too (30 s unless
+the host says otherwise). The daemon cannot stop what a caller runs: a caller
+that learns its slot is gone, from `pool.status` or the lost connection, decides
+whether to go on. A request also keeps an
 on-demand daemon from retiring, and `daemon.status` lists it among `holds` with
 its label as the reason.
 
