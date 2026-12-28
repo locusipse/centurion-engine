@@ -925,6 +925,40 @@ AND EXISTS (
 )
 -- One that must wait for a slot is passed over, so it never keeps one that needs none from being claimed.
 AND id NOT IN (SELECT value FROM json_each(?5))
+-- So is one whose run's budget refuses it only until another attempt settles: its run is at its concurrency
+-- ceiling, or the bytes it would reserve are taken. One the budget can never admit is claimed, to be failed.
+AND NOT EXISTS (
+  SELECT 1
+  FROM workflow_runs AS run
+  INNER JOIN run_resource_budgets AS budget ON budget.run_id = run.root_run_id
+  INNER JOIN activity_attempt_resource_reservations AS reservation
+    ON reservation.run_id = run.root_run_id AND reservation.status <> 'settled'
+  WHERE run.id = activities.run_id
+    AND budget.legacy_unbounded = 0
+    AND budget.run_deadline_at > coalesce(budget.pool_waiting_since, ?1)
+  GROUP BY run.root_run_id
+  HAVING budget.settled_attempts + count(*) < budget.attempt_ceiling
+    AND (count(*) >= budget.activity_concurrency_ceiling
+      OR budget.input_bytes_used + sum(reservation.input_bytes_reserved)
+         + length(CAST(activities.input_json AS BLOB)) > budget.input_bytes_ceiling
+      OR budget.result_bytes_used + sum(reservation.result_bytes_reserved)
+         + coalesce(?6, budget.result_bytes_ceiling / budget.activity_concurrency_ceiling) > budget.result_bytes_ceiling
+      OR budget.evidence_bytes_used + sum(reservation.evidence_bytes_reserved)
+         + coalesce(?7, budget.evidence_bytes_ceiling / budget.activity_concurrency_ceiling)
+         > budget.evidence_bytes_ceiling)
+)
+-- And one this worker's share of the bytes is nothing for: a worker that reserves some may claim it.
+AND NOT EXISTS (
+  SELECT 1
+  FROM workflow_runs AS run
+  INNER JOIN run_resource_budgets AS budget ON budget.run_id = run.root_run_id
+  WHERE run.id = activities.run_id
+    AND budget.legacy_unbounded = 0
+    AND budget.run_deadline_at > coalesce(budget.pool_waiting_since, ?1)
+    AND budget.settled_attempts < budget.attempt_ceiling
+    AND (coalesce(?6, budget.result_bytes_ceiling / budget.activity_concurrency_ceiling) = 0
+      OR coalesce(?7, budget.evidence_bytes_ceiling / budget.activity_concurrency_ceiling) = 0)
+)
 ORDER BY COALESCE(next_attempt_at, created_at), created_at, id
 LIMIT 1
 )sql");
@@ -953,6 +987,15 @@ LIMIT 1
   if (auto bound = bind_text(connection, select.get(), 5, *left_waiting, "bind activities waiting for a slot"); !bound) {
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
+  }
+  for (auto const& [index, value] :
+       {std::pair{6, request.result_bytes_reservation_}, std::pair{7, request.evidence_bytes_reservation_}}) {
+    auto const bound = value ? sqlite3_bind_int64(select.get(), index, static_cast<sqlite3_int64>(*value))
+                             : sqlite3_bind_null(select.get(), index);
+    if (bound != SQLITE_OK) {
+      rollback(connection);
+      return std::unexpected(sqlite_error(connection, "bind the reservation of an activity to select"));
+    }
   }
   const auto selected = sqlite3_step(select.get());
   if (selected == SQLITE_DONE) {

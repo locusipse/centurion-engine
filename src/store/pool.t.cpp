@@ -330,6 +330,12 @@ TEST_CASE("a request that waits for something else than a slot holds nothing bac
     REQUIRE(e.schedule(child, R"({"build":2})", 3).has_value());
     CHECK(e.ask("outside", {{.pool_ = "build", .slots_ = 1}}, 10) == pool_request_state::held);
     CHECK_FALSE(e.pool("build", 11).waiters_.front().waits_for_slot_);
+    // Another run's activity is claimed past it, with the slot it leaves free.
+    REQUIRE(e.pools.release("outside", at(12)).has_value());
+    auto const other = e.queue(R"({"build":1})", 14);
+    auto const next  = e.claim(15);
+    REQUIRE(next);
+    CHECK(next->activity_.id_ == other.id_);
   }
 }
 
