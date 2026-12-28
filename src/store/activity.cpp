@@ -778,6 +778,43 @@ auto activity_effect_name(activity_effect effect) noexcept -> std::string_view {
   return effect_name(effect);
 }
 
+auto activity_repository::waits_for_slot(const std::vector<served_activity>& served,
+                                         const std::vector<std::string>&     resolvable_contract_ids) const
+    -> std::expected<bool, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot inspect the pools' queue of a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT 1
+FROM pool_requests AS request
+INNER JOIN activities ON activities.id = request.activity_id
+WHERE request.blocked_since IS NOT NULL
+  AND EXISTS (SELECT 1 FROM json_each(?1) AS pair
+              WHERE json_extract(pair.value, '$[0]') = activities.activity_type
+                AND json_extract(pair.value, '$[1]') = activities.effect_class)
+  AND (activities.contract_id IS NULL OR activities.contract_id IN (SELECT value FROM json_each(?2)))
+LIMIT 1
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  const auto pairs     = served_array(served);
+  const auto contracts = contract_id_array(resolvable_contract_ids);
+  if (auto bound = bind_text(connection, query.get(), 1, pairs, "bind served activity types"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 2, contracts, "bind resolvable activity contracts"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto stepped = sqlite3_step(query.get());
+  if (stepped != SQLITE_ROW && stepped != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, "read the activities that wait for a slot"));
+  }
+  return stepped == SQLITE_ROW;
+}
+
 auto activity_repository::pending_activities(const std::vector<served_activity>& served,
                                              const std::vector<std::string>&     resolvable_contract_ids,
                                              std::optional<std::string_view>     run_id) const

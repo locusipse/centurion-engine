@@ -1848,6 +1848,16 @@ public:
   [[nodiscard]] auto armed_timers() const -> std::expected<std::size_t, error>;
 
   /**
+   * @brief Say whether an activity this process could claim waits for nothing but a slot of a pool. An idle daemon
+   *        with one stays up: nothing else would claim it once the slot is free.
+   * @param served What this process serves.
+   * @param resolvable_contract_ids The contracts it resolves.
+   * @return Whether there is one, or a store error.
+   */
+  [[nodiscard]] auto waits_for_slot(const std::vector<served_activity>& served,
+                                    const std::vector<std::string>& resolvable_contract_ids) const -> std::expected<bool, error>;
+
+  /**
    * @brief Count what waits in the store: runs by kind of wait, pending and parked activities, and armed timers.
    *
    * One statement, so the counts come from one snapshot and two processes on one database read the same numbers.

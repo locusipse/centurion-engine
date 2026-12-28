@@ -130,7 +130,8 @@ A client reads a code it doesn't know as `internal`.
 
 A daemon started with `serve --idle-exit <cooldown>` retires once it has been
 idle for the whole cooldown.
-It is idle when nothing it serves is runnable, claimed or running, no
+It is idle when nothing it serves is runnable, claimed or running or waits for
+nothing but a [slot of a pool](cli.md#pools), no
 durable timer is armed (`workflow.sleep`, a retry backoff), and no request
 is in flight. A consumer's open stream counts as a request in flight. Runs parked on an interaction, a signal or a resume don't keep
 it up, nor do connections, open follows and a worker's waiting

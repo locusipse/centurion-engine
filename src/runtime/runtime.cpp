@@ -613,6 +613,16 @@ struct internals {
         reason = busy_reason::armed_timer;
       }
     }
+    if (reason == busy_reason::none) {
+      auto const blocked = s.activities_->waits_for_slot(s.activity_registry_.served(), s.resolvable_contracts_);
+      if (!blocked) {
+        runtime_log.warn("waits for slots not read for the idle check", {{"error_code", store::code_name(blocked.error().code())},
+                                                                         log::field::local("error", blocked.error().message())});
+      }
+      if (!blocked || *blocked) {
+        reason = busy_reason::active_work;
+      }
+    }
     std::scoped_lock lock(s.jobs_mutex_);
     // Work posted since `run_jobs` took the queue is not in this pass's report.
     if (!s.jobs_.empty()) {

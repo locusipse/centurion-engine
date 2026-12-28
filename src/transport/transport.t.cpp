@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 import std;
+import centurion.engine.activity;
 import centurion.engine.async;
 import centurion.engine.crypto;
 import centurion.engine.extension;
@@ -26,6 +27,7 @@ namespace transport = centurion::engine::transport;
 namespace wire      = centurion::engine::wire;
 namespace json      = centurion::engine::json;
 namespace extension = centurion::engine::extension;
+namespace activity  = centurion::engine::activity;
 namespace async     = centurion::engine::async;
 namespace crypto    = centurion::engine::crypto;
 
@@ -1692,6 +1694,75 @@ TEST_CASE("an idle daemon with an idle exit retires after the cooldown: socket r
   REQUIRE(run.has_value());
   REQUIRE(run->has_value());
   CHECK((*run)->status_ == store::run_status::waiting_signal);
+}
+
+namespace {
+
+// `test.quick@1`: succeeds at once.
+class quick_handler final : public extension::activity_handler {
+public:
+  auto execute(async::task_scope& /*owned_work*/, activity::activity_context /*context*/)
+      -> async::task<activity::execution_result> override {
+    co_return activity::execution_result{.status_        = activity::execution_status::succeeded,
+                                         .result_json_   = R"({"ok":true})",
+                                         .error_class_   = {},
+                                         .error_message_ = {},
+                                         .error_json_    = std::nullopt,
+                                         .retry_after_   = std::nullopt};
+  }
+};
+
+} // namespace
+
+TEST_CASE("an idle daemon stays up while a step it serves waits for a slot of a pool", "[transport][idle][pool]") {
+  auto executor   = async::thread_executor{};
+  auto registry   = std::make_shared<extension::registry>();
+  auto descriptor = extension::activity_descriptor{.namespace_               = "test",
+                                                   .name_                    = "quick",
+                                                   .contract_version_        = 1,
+                                                   .input_schema_digest_     = std::string(64, '0'),
+                                                   .result_schema_digest_    = std::string(64, '0'),
+                                                   .result_nullable_         = false,
+                                                   .effect_                  = store::activity_effect::pure,
+                                                   .required_capabilities_   = {},
+                                                   .max_concurrent_attempts_ = 4};
+  REQUIRE(registry->register_extension(descriptor, [] { return std::make_unique<quick_handler>(); }, executor).has_value());
+  REQUIRE(registry->authorize(descriptor.qualified_name(), {}).has_value());
+  auto run_id = std::string{};
+  auto served = served_daemon{
+      idle_after(100ms), registry, [&run_id](served_daemon& daemon) {
+        auto const set = std::vector<store::pool_definition>{{.name_ = "build", .capacity_ = 1}};
+        REQUIRE(daemon.caller_->pools().configure(set, rt::utc_now()).has_value());
+        REQUIRE(daemon.caller_->pools()
+                    .request(store::pool_request{.holder_id_        = "elsewhere",
+                                                 .label_            = "a command",
+                                                 .uses_             = {{.pool_ = "build", .slots_ = 1}},
+                                                 .now_              = rt::utc_now(),
+                                                 .lease_expires_at_ = rt::utc_now() + std::chrono::minutes{5}})
+                    .has_value());
+        auto run = rt::start_script_run(
+            *daemon.caller_, rt::script_start{.source_ = "return workflow.complete(workflow.activity('a', 'test.quick@1', '{}', "
+                                                         "{uses = {build = 1}}))",
+                                              .name_   = "pooled",
+                                              .engine_version_ = "lua-5.5-v12",
+                                              .principal_      = "owner",
+                                              .auto_resume_    = true});
+        REQUIRE(run.has_value());
+        run_id             = run->id_;
+        auto const until   = std::chrono::steady_clock::now() + 10s;
+        auto       blocked = false;
+        while (!blocked && std::chrono::steady_clock::now() < until) {
+          std::this_thread::sleep_for(10ms);
+          auto const listed = daemon.caller_->pools().list(rt::utc_now());
+          blocked =
+              listed && std::ranges::any_of(listed->front().waiters_, [](auto const& entry) { return entry.waits_for_slot_; });
+        }
+        REQUIRE(blocked);
+      }};
+  CHECK_FALSE(served.server_->wait_retiring(2s));
+  REQUIRE(served.caller_->pools().release("elsewhere", rt::utc_now()).has_value());
+  served.wait_until(run_id, store::run_status::completed);
+  CHECK(served.server_->wait_retiring(10s));
 }
 
 TEST_CASE("a daemon without an idle exit never retires by itself, and retire() retires it", "[transport][idle]") {
