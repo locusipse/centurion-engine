@@ -7,5 +7,5 @@ centurion_engine_add_module(client
   SOURCES client.cpp daemon.cpp worker.cpp
   DEPS centurion_engine::error centurion_engine::wire
   PRIVATE_DEPS centurion_engine::json
-  TEST_DEPS centurion_engine::async centurion_engine::extension centurion_engine::json centurion_engine::runtime
+  TEST_DEPS centurion_engine::activity centurion_engine::async centurion_engine::extension centurion_engine::json centurion_engine::runtime
             centurion_engine::store centurion_engine::transport)

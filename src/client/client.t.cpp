@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 import std;
+import centurion.engine.activity;
 import centurion.engine.async;
 import centurion.engine.client;
 import centurion.engine.extension;
@@ -16,6 +17,7 @@ import centurion.engine.wire;
 
 namespace {
 
+namespace activity  = centurion::engine::activity;
 namespace async     = centurion::engine::async;
 namespace client    = centurion::engine::client;
 namespace extension = centurion::engine::extension;
@@ -451,7 +453,96 @@ auto connect(served_daemon const& served) -> client::connection {
   return std::move(*opened);
 }
 
+// `test.gate@1`: works until the test opens the gate.
+class gate_handler final : public extension::activity_handler {
+  std::shared_ptr<std::atomic<bool>> _open;
+
+public:
+  explicit gate_handler(std::shared_ptr<std::atomic<bool>> gate) : _open(std::move(gate)) {
+  }
+
+  auto execute(async::task_scope& /*owned_work*/, activity::activity_context context)
+      -> async::task<activity::execution_result> override {
+    while (!_open->load() && !context.cancellation_.stop_requested()) {
+      co_await async::sleep_for(5ms, context.cancellation_);
+    }
+    co_return activity::execution_result{.status_        = activity::execution_status::succeeded,
+                                         .result_json_   = R"({"ok":true})",
+                                         .error_class_   = {},
+                                         .error_message_ = {},
+                                         .error_json_    = std::nullopt,
+                                         .retry_after_   = std::nullopt};
+  }
+};
+
 } // namespace
+
+TEST_CASE("a run's step and a caller outside a run wait for each other's slot", "[client][pool]") {
+  auto       gate       = std::make_shared<std::atomic<bool>>(false);
+  auto       executor   = async::thread_executor{};
+  auto       registry   = std::make_shared<extension::registry>();
+  auto const descriptor = extension::activity_descriptor{.namespace_               = "test",
+                                                         .name_                    = "gate",
+                                                         .contract_version_        = 1,
+                                                         .input_schema_digest_     = std::string(64, '0'),
+                                                         .result_schema_digest_    = std::string(64, '0'),
+                                                         .result_nullable_         = false,
+                                                         .effect_                  = store::activity_effect::pure,
+                                                         .required_capabilities_   = {},
+                                                         .max_concurrent_attempts_ = 4};
+  REQUIRE(
+      registry->register_extension(descriptor, [gate] { return std::make_unique<gate_handler>(gate); }, executor).has_value());
+  REQUIRE(registry->authorize(descriptor.qualified_name(), {}).has_value());
+  auto const served = std::make_unique<served_daemon>(transport::serve_options{}, registry);
+  auto const set    = std::vector<store::pool_definition>{{.name_ = "build", .capacity_ = 1}};
+  REQUIRE(served->caller_->pools().configure(set, rt::utc_now()).has_value());
+  auto       watcher = connect(*served);
+  auto const step    = [&served] {
+    auto run = rt::start_script_run(
+        *served->caller_,
+        rt::script_start{.source_ = "return workflow.complete(workflow.activity('a', 'test.gate@1', '{}', {uses = {build = 1}}))",
+                         .name_   = "step",
+                         .engine_version_ = "lua-5.5-v12",
+                         .principal_      = "local",
+                         .auto_resume_    = true});
+    REQUIRE(run.has_value());
+    return run->id_;
+  };
+  auto const completes = [&served](std::string const& id) {
+    auto const until = std::chrono::steady_clock::now() + 10s;
+    while (std::chrono::steady_clock::now() < until) {
+      auto run = served->caller_->workflows().run(id);
+      if (run && *run && (*run)->status_ == store::run_status::completed) {
+        return true;
+      }
+      std::this_thread::sleep_for(10ms);
+    }
+    return false;
+  };
+
+  // The step holds the slot: the caller waits for it.
+  auto const first = step();
+  CHECK(reaches(watcher, 1, 0));
+  auto outside = std::optional<std::expected<client::pool_slot, client::error>>{};
+  {
+    auto waiting = std::jthread{[&, held_on = connect(*served)]() mutable {
+      outside = client::pool_slot::take(std::move(held_on), {{.pool_ = "build", .slots_ = 1}}, "a command", {}, 10ms);
+    }};
+    CHECK(reaches(watcher, 1, 1));
+    gate->store(true);
+  }
+  REQUIRE((outside && outside->has_value()));
+  CHECK(completes(first));
+
+  // The caller holds it: the next step waits for the caller.
+  auto const second = step();
+  CHECK(reaches(watcher, 1, 1));
+  std::this_thread::sleep_for(100ms);
+  CHECK(pool_counts(watcher) == std::pair<std::size_t, std::size_t>{1, 1});
+  REQUIRE((*outside)->release().has_value());
+  CHECK(completes(second));
+  CHECK(reaches(watcher, 0, 0));
+}
 
 TEST_CASE("slots taken through the daemon are held in turn and freed with their connection", "[client][pool]") {
   auto const served  = pooled_daemon();

@@ -1086,6 +1086,46 @@ TEST_CASE("a remote worker claims, heartbeats, publishes evidence and completes 
   CHECK(code_of(worker->call(8, "activity.heartbeat", fence)) == wire::status::fenced);
 }
 
+TEST_CASE("a remote worker's activity waits for a slot of a pool and holds it while the worker has it",
+          "[transport][workers][pool]") {
+  auto       served = worker_daemon{};
+  auto&      daemon = *served.daemon_;
+  auto const set    = std::vector<store::pool_definition>{{.name_ = "build", .capacity_ = 1}};
+  REQUIRE(daemon.caller_->pools().configure(set, rt::utc_now()).has_value());
+  REQUIRE(daemon.caller_->pools()
+              .request(store::pool_request{.holder_id_        = "elsewhere",
+                                           .label_            = "a command",
+                                           .uses_             = {{.pool_ = "build", .slots_ = 1}},
+                                           .now_              = rt::utc_now(),
+                                           .lease_expires_at_ = rt::utc_now() + std::chrono::minutes{5}})
+              .has_value());
+  auto run = rt::start_script_run(
+      *daemon.caller_,
+      rt::script_start{.source_ = "return workflow.complete(workflow.activity('a', 'test.remote@1', '{}', {uses = {build = 1}}))",
+                       .name_   = "pooled",
+                       .engine_version_ = "lua-5.5-v12",
+                       .principal_      = "app",
+                       .auto_resume_    = true});
+  REQUIRE(run.has_value());
+  auto const held = [&daemon] {
+    auto const listed = daemon.caller_->pools().list(rt::utc_now());
+    REQUIRE(listed.has_value());
+    return listed->front().held_;
+  };
+
+  auto worker = registered_worker(served.socket());
+  auto none   = worker->call(2, "activity.claim", R"({"max":1,"wait_ms":500})");
+  REQUIRE(none.outcome_.has_value());
+  CHECK(field(*none.outcome_, "/attempts") == "[]");
+  REQUIRE(daemon.caller_->pools().release("elsewhere", rt::utc_now()).has_value());
+  auto const claimed = claim_one(*worker, 3);
+  CHECK(held() == 1);
+  auto done = worker->call(4, "activity.complete", std::format(R"({{"fence":{},"result":{{}}}})", fence_of(claimed)));
+  REQUIRE(done.outcome_.has_value());
+  daemon.wait_until(run->id_, store::run_status::completed);
+  CHECK(held() == 0);
+}
+
 TEST_CASE("a worker that disconnects loses its attempt, and the next worker gets the retry with the evidence",
           "[transport][workers]") {
   auto       served = worker_daemon{};
