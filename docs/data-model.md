@@ -16,7 +16,7 @@ same change.
 
 ## Overview
 
-Thirty tables in five areas. Arrows point from a table to the table it
+Thirty-five tables in six areas. Arrows point from a table to the table it
 references.
 
 ```mermaid
@@ -56,6 +56,13 @@ flowchart LR
     run_control_outcomes
     interactions
   end
+  subgraph pools [Pools of slots]
+    resource_pools
+    pool_requests
+    pool_request_slots
+    pool_workers
+    workflow_bundle_pools
+  end
   subgraph requests [Requests and ownership]
     engine_requests
     run_owners
@@ -85,6 +92,10 @@ flowchart LR
   workflow_child_items --> workflow_runs
   workflow_events --> interactions
   run_resource_budgets --> workflow_runs
+  pool_requests --> activities_t
+  pool_requests --> activity_attempts
+  pool_request_slots --> pool_requests
+  workflow_bundle_pools --> workflow_bundles
   workflow_signals --> workflow_runs
   workflow_signal_waits --> workflow_runs
   workflow_signal_waits --> workflow_signals
@@ -359,6 +370,55 @@ erDiagram
 | `activity_lua_sources`, `activity_lua_modules` | The code a Lua activity's first attempt ran: its surface, source and modules | Written once by the first attempt, then read by every retry, so memoization by position compares the same code; sources are stored once per digest in `lua_module_sources`; immutable and never deleted (schema triggers) |
 | `activity_park_deadlines` | When an activity parked for an unclear once call fails if nobody reconciles it | Written with the park, from the run's `park_timeout_ms`; the scheduler fails a still-parked activity with `effect_outcome_unknown` once it passes; immutable and never deleted |
 | `activity_attempt_resource_reservations` | The bytes an attempt reserved against its root's budget, and how they settled | Settled exactly once; a completion whose result or evidence exceeds the reservation is refused, and the worker fails the activity with `result_exceeds_reservation`; an attempt whose usage is unknown stays `uncertain` until reconciled; a proven or reconciled outcome above its reservation settles in full and is marked `overran` |
+
+## Pools
+
+```mermaid
+erDiagram
+  activities ||--o{ pool_requests : "stands in line as"
+  activity_attempts ||--o| pool_requests : "holds through"
+  pool_requests ||--o{ pool_request_slots : "asks"
+  workflow_bundles ||--o{ workflow_bundle_pools : "states"
+
+  resource_pools {
+    text name PK
+    integer capacity
+  }
+  pool_requests {
+    integer position PK "the order of the line"
+    text activity_id FK "null for an outside caller"
+    text attempt_id FK "while held by an activity"
+    text holder_id "an outside caller's request"
+    text label
+    text state "waiting, held, released"
+    integer blocked_since "while it waits for a slot and nothing else"
+    integer waited_ms "how long it waited for one"
+    integer lease_expires_at "outside callers only"
+  }
+  pool_request_slots {
+    integer position PK, FK
+    text pool PK
+    integer slots
+  }
+  pool_workers {
+    text worker_id PK
+    text served_json
+    integer expires_at
+  }
+  workflow_bundle_pools {
+    text bundle_id PK, FK
+    text pool PK
+    integer slots "the most one step may take"
+  }
+```
+
+A pool's held slots are those of its `held` requests, and never more than its
+capacity: the claim takes them in its own transaction. An activity's request
+is made and released by triggers as its status changes, and stays, released,
+with how long it waited. `run_resource_budgets.pool_waiting_since` is set while
+any request of a root run's tree is blocked; the run's deadline moves by that
+long when the last one stops. The queue's rule is in
+[the CLI reference](cli.md#pools).
 
 ## Requests, ownership, control and interactions
 

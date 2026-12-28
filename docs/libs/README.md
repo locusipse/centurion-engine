@@ -207,7 +207,9 @@ restart cannot emit a step twice.
   took), `engine.daemon.request.duration` (by `operation` and `error_code`),
   `engine.daemon.connections` (up-down), `engine.follow.lag` (events a
   follow step was behind the run when it read) and
-  `engine.telemetry.label_overflow` (by `metric`).
+  `engine.telemetry.label_overflow` (by `metric`), and `engine.pool.wait` (by
+  `pool` and `holder`, `activity` or `caller`: how long a request had waited for
+  a slot when its grant committed, zero when it never waited).
 - **Gauges**, sampled from the database by the runtime's scheduler thread on
   its first pass and then every `gauge_interval_` (15 seconds), with one
   statement: `engine.runs.active` (by `status`: `pending`, `running`,

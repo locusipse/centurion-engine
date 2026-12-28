@@ -56,6 +56,7 @@ paths, `--daemon` and `interaction list --status` choose among their words,
 | `run signal <id> <name> [--payload JSON] [--lineage REF] [--key K]` | send a signal to the run's inbox, authorized against the run's owners and idempotent by key; prints the signal, its ordinal, and whether it was `delivered` to a waiting receive or `queued`; through the daemon when one serves the database |
 | `interaction list [--status S] [--lineage REF]` | the interactions (`workflow.interact`) of runs the principal owns, oldest first: `pending` by default, or `answered`, `expired` or `cancelled`; each with its prompt and what it takes |
 | `interaction answer <id> <answer> [--lineage REF] [--key K]` | answer one: `approve` or `reject`, one of a choice's options, or any text for a question. An answer it doesn't take exits with the usage code. A run waiting on it becomes runnable, and continues at the next scheduler pass. Through the daemon when one serves the database |
+| `pool list` | each [pool of slots](#pools) of the database: its capacity, who holds its slots and who waits, since when; `--json` gives it as the protocol's [`pool.list`](protocol.md#poollist) does |
 | `run replay <id> [--source FILE]` | re-evaluate the run against its frozen source, or against `FILE`, and report any divergence; read-only |
 | `run export <id>` | JSON lines: the run, its definition and source, every event, every activity, and every interaction |
 | `serve [--socket PATH] [--max-frame-bytes N] [--remote-contracts FILE] [--idle-exit COOLDOWN]` | the engine daemon: take the daemon lock (`<database>.serve.lock`; a second `serve` on the same file exits 1 with `conflict: database is served by pid N`), recover, run workflows, and serve the [protocol](protocol.md) on an owner-only socket (`<database>.sock` by default, at most 103 bytes) until interrupted (SIGINT or SIGTERM), stopped by a client's [`daemon.stop`](protocol.md#daemonstop), or, with `--idle-exit`, idle for the whole cooldown (such as `0`, `500ms`, `60s` or `5m`; a bare number is seconds; anything else exits 2) with no client [holding](protocol.md#daemonhold-and-daemonrelease) it. Without it the daemon is long-running. Stopping or [retiring](protocol.md#retiring) removes the socket, ends open streams with `shutdown`, answers new requests `unavailable` (`retiring`), drains the scheduler for at most 10 seconds, and exits: 0, or 1 when work still running at that deadline was abandoned to recovery. `--remote-contracts` names a JSON file of the activity contracts [remote workers](protocol.md#remote-workers) may serve: `{"schema_version": 1, "contracts": [{"namespace", "name", "version", "input_schema_digest", "result_schema_digest", "effect"}]}`, where each schema digest is a SHA-256 in 64 lowercase hexadecimal digits, each optionally with `result_nullable`, `max_concurrent_attempts` (default 1), `capabilities` (the capability names the contract requires, each a grant a run must hold) and `intent_before_effect`; an unknown field or a bad value exits 2 |
@@ -87,11 +88,13 @@ ignored:
 ```
 
 `grants` is optional: the [capability grants](#capabilities-and-grants)
-every run started through the bundle requests.
+every run started through the bundle requests. `pools` is optional too: the
+most each of its steps may take of each [pool](#pools), such as
+`"pools": {"build": 2}`.
 
 The entry has to stay inside the bundle directory. Installing is idempotent
-over the whole frozen tuple: the source, the contract, the principals and
-the grants. A
+over the whole frozen tuple: the source, the contract, the principals,
+the grants and the pools. A
 changed bundle under an installed `name@version` is refused, which catches
 "edited the Lua but forgot to bump the version".
 
@@ -170,6 +173,10 @@ served: `workflow.children` takes `grants` on its spec and its items, and
 argument; see [capabilities and grants](#capabilities-and-grants). The names
 are part of a group's digest, so changing them under a recorded group is
 nondeterminism; a group that names none keeps the digest it had on v10.
+
+`lua-5.5-v12` is v11 plus [pools](#pools), and is always served: the options of
+`workflow.activity` and `workflow.try_activity` take `uses`. Older surfaces
+refuse it as an unknown option, and a call without it is recorded as before.
 
 The engine's own binary registers no activities, so its runs can complete,
 interact, hold and release. A run that schedules an activity waits in
@@ -312,6 +319,87 @@ The budget's `effect_log_bytes` (default 64 MiB) caps the payload bytes a run
 records. A call whose input or output would pass it is recorded without its
 payloads, as `ceiling`; the call itself isn't refused. `run effects` lists a
 run's calls.
+
+### Pools
+
+A **pool** is a number of slots that activities, and callers outside a run,
+share: however many runs there are, no more is held at once than its
+capacity. The engine has no pool of its own. The host names them when it
+opens the runtime:
+
+```cpp
+auto host = runtime::runtime::open({.database_ = {.path_ = "app.db"},
+                                    .pools_    = {{{.name_ = "build", .capacity_ = 2}}}});
+```
+
+A name is 1 to 64 characters of `a-z`, `0-9`, `_`, `.` and `-`. The pools are
+kept in the database, so every process on it keeps to the same numbers:
+
+- `pools_` with a value **replaces** the database's pools. The last host to
+  open with one decides, for every process; a pool it leaves out is removed.
+- `pools_` without a value leaves them as they are.
+- When a capacity is lowered, holders keep their slots, and nothing new starts
+  until what it asks fits. An activity that asks more than the capacity, or a
+  pool that is gone, fails with `resource_exhausted` (`pool_capacity`); a
+  waiting outside caller that asks more is dropped.
+
+`centurion-workflow` itself sets no pools.
+
+**An activity** says what it uses in its call's options:
+
+```lua
+workflow.activity("compile", "example.compile@1", input, { uses = { build = 1 } })
+```
+
+An unknown pool, fewer than one slot, more than the capacity or a wrong type
+fails the run with `invalid_argument`. A run started through a bundle may use
+only what the bundle's `pools` states, and no pool at all without that line; a
+start of a bundle that names a pool the database doesn't have is refused with
+`pool_unavailable`. A child run is held to its own bundle, not its parent's.
+A script run may use any pool.
+
+The claim that starts an attempt takes its slots, all pools together or none,
+and the attempt gives them back however it ends: success, failure, retry,
+cancellation, timeout, parking, a released or expired lease. A waiting
+activity has no attempt, so it holds nothing, and its attempt's deadline has
+not begun. Activities that use no pool are claimed as ever while a pool is
+full.
+
+**The queue.** Requests stand in one line, across activities and outside
+callers, in the order they asked: an activity when it is scheduled, and again
+at the back when it returns to pending after a retry's backoff, a released or
+expired lease, or a reconciliation. A request starts when, for every pool it
+names, the slots held, plus those of every older request that is *ready*, plus
+its own, are within the capacity. Nothing passes an older ready request, so
+one that asks every slot of a pool is not starved by small ones. A request is
+ready unless it waits for something else than a slot, and one that isn't ready
+holds nothing back and keeps its place:
+
+- its run is paused, cancelled or stopping;
+- its `timeout_ms` has passed;
+- its run is at its own activity concurrency ceiling, or its bytes are all
+  reserved, or its budget can never admit it (it is then claimed only to be
+  failed);
+- no worker that has claimed or renewed a lease within one lease serves its
+  type and effect class.
+
+An outside caller is ready while its lease runs. A request takes every pool it
+names at once, so two requests cannot deadlock. A holder that waits for a
+second request can: a step that holds `build` and runs a program that asks for
+`build` again from outside may wait for itself. Ask for everything in one
+call.
+
+**The run's deadline** stands still while any activity of the run's tree waits
+for a slot and could start but for it: it moves by that time, counted once
+however many wait at once, also while other activities of the run are
+running. Time spent waiting for anything else does not move it, and a restart
+loses nothing. A call's own `timeout_ms` does not move: it counts from
+scheduling, waiting included.
+
+**Outside a run**, a caller of the daemon asks for slots with
+[`pool.acquire`](protocol.md#slots-outside-a-run), or in C++ with
+`client::pool_slot`, and stands in the same line. `pool list` and
+`runtime::pools()` show who holds and who waits.
 
 ### Lua activities
 
@@ -570,6 +658,7 @@ src/commands/                      centurion.engine.commands: the command famili
   handlers/definition/             definition modules
   handlers/run/                    run start, list, show, history, effects, prune-effects, pause, resume, cancel, signal, replay, export
   handlers/interaction/            interaction list, interaction answer
+  handlers/pool/                   pool list
   handlers/serve/                  serve, serve status, serve stop
   commands.t.cpp                   the families as a consumer binary uses them
 src/cmds/centurion-workflow/
@@ -707,7 +796,9 @@ commands.
 The tree above adds `run latest` to the engine's `run` group this way. Every
 family function takes them: `db_family`, `bundle_family`,
 `script_family`, `definition_family`, `run_family`, `interaction_family` and
-`serve_family`. Called with none, it returns the engine's own subtree, as
+`serve_family`, and `pool_family`, which `engine_entries` does not include: a
+consumer that wants `pool list` adds the family and `pool_entries(host)`.
+Called with none, it returns the engine's own subtree, as
 `centurion-workflow` uses it. The signature is
 
 ```cpp

@@ -174,8 +174,8 @@ marked planned have one.
 - **Forking a run from history** (S21): a new run that replays another
   run's history up to sequence N, then diverges. Replay fails closed on
   divergence today.
-- **A keyed rate limiter** (S14). Capacity lanes limit concurrency, not
-  rate.
+- **A keyed rate limiter** (S14). Capacity lanes and
+  [pools](cli.md#pools) limit concurrency, not rate.
 - **A content-addressed blob store** (S20). Large data travels by
   reference only.
 

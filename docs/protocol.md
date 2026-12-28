@@ -524,6 +524,60 @@ waits for reconciliation. An attempt the daemon had picked for a claim but
 not yet sent goes to the next claim instead. One race remains: a claim
 answer in flight when the connection closes is lost with it.
 
+### Pools
+
+[Pools of slots](cli.md#pools) are set by the daemon's host. None of these
+takes a request key.
+
+#### `pool.list`
+
+A read, served on a read-only socket too, and not scoped by principal. No
+args. Result:
+
+```json
+{"pools":[{"name":"build","capacity":2,"held":2,
+  "holders":[{"run_id":"…","activity_id":"…","slots":1,"since":"…","waited_ms":0,"waits_for_slot":false},
+             {"label":"nightly","slots":1,"since":"…","waited_ms":1200,"waits_for_slot":false}],
+  "waiters":[{"run_id":"…","activity_id":"…","slots":1,"since":"…","waited_ms":5300,"waits_for_slot":true}]}]}
+```
+
+A holder or waiter is an activity (`run_id`, `activity_id`) or an outside
+caller (`label`). `since` is when it got its slots, or when it joined the line.
+`waited_ms` is how long it has waited for a slot. A waiter with
+`waits_for_slot` false waits for something else and holds nothing back.
+
+#### Slots outside a run
+
+A connected client asks for slots, waits its turn, and holds them while the
+connection lives. Only the daemon's own uid may, and a read-only socket
+serves none of the three.
+
+`pool.acquire`:
+
+| Arg | Required | Meaning |
+|---|---|---|
+| `uses` | yes | an object of 1 to 16 pool names to slots |
+| `label` | no | at most 256 bytes, which the daemon only reports |
+
+Result: `{"request_id": "slot-…", "state": "waiting"}`, or `"held"` when the
+slots were free. An unknown pool is `not_found`; more slots than a capacity is
+`invalid`. A connection may make up to 64 requests; one more is
+`resource_exhausted`.
+
+`pool.status`, `{"request_id": "…"}`: the same result. A client waiting its
+turn asks until the state is `held`. A request this connection doesn't have,
+or one that stopped existing (its capacity fell below what it asks, or its
+lease ran out), is `not_found`.
+
+`pool.release`, `{"request_id": "…"}`: gives back the slots, or the place in
+line. Result: `{"released": true}`.
+
+Closing the connection releases every request it made. The daemon keeps their
+leases while the connection lives; if the daemon dies, each ends when its lease
+runs out (30 s unless the host says otherwise). A request also keeps an
+on-demand daemon from retiring, and `daemon.status` lists it among `holds` with
+its label as the reason.
+
 ### The daemon's own operations
 
 `daemon.status`, `daemon.stop`, `daemon.hold` and `daemon.release`
@@ -557,7 +611,7 @@ is not retiring now, the first of these that holds:
 | `held` | a client holds it |
 | `within_cooldown` | it is idle, and retires in `retires_in_ms` unless that changes |
 
-`holds` lists every connection's holds, oldest first. `principal` is the
+`holds` lists every connection's holds and [requests for slots](#slots-outside-a-run), oldest first. `principal` is the
 holder's, from its handshake.
 
 #### `daemon.stop`

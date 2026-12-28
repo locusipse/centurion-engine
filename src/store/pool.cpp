@@ -286,6 +286,11 @@ auto check_pool(std::string_view name, std::uint32_t slots) -> std::optional<std
 
 namespace detail {
 
+/// Records the wait of one granted request (declared in detail.cppm).
+/// @param connection The connection, in a write transaction.
+/// @param position The request's place in the queue.
+/// @param holder `activity` or `caller`.
+/// @param now The time of the grant.
 auto observe_pool_grant(sqlite3* connection, std::int64_t position, std::string_view holder, timestamp now) -> void {
   if (!telemetry::installed()) {
     return;
@@ -313,10 +318,13 @@ WHERE request.position = ?1
   });
 }
 
-// The queue's rule, in one place. Requests are taken in the order they joined it. One is left waiting when, for any
-// pool it names, the slots held plus those every older ready request names plus its own exceed the capacity; so
-// nothing passes an older request, and a request that could start for no other reason than a slot holds nothing back.
-// A caller outside a run is given its slots here; an activity's are taken by its claim.
+/// The queue's rule, in one place. Requests are taken in the order they joined it. One is left waiting when, for any
+/// pool it names, the slots held plus those every older ready request names plus its own exceed the capacity; so
+/// nothing passes an older request, and a request that could start for no other reason than a slot holds nothing back.
+/// A caller outside a run is given its slots here; an activity's are taken by its claim.
+/// @param connection The connection, in a write transaction.
+/// @param now The time of the change.
+/// @return The activities a claim must leave waiting, as a JSON array, or a store error.
 auto settle_pool_queue(sqlite3* connection, timestamp now) -> std::expected<std::string, error> {
   auto const at   = to_milliseconds(now);
   auto       busy = false;
@@ -425,6 +433,11 @@ WHERE position = ?3 AND (queued_at IS NULL OR (blocked_since IS NOT NULL) <> ?2)
   return std::move(*out);
 }
 
+/// Why a call may not use what it names (declared in detail.cppm).
+/// @param connection The connection.
+/// @param run_id The run that makes the call.
+/// @param retry_policy_json The call's frozen options.
+/// @return The reason, nothing when it may, or a store error.
 auto pool_use_refusal(sqlite3* connection, std::string_view run_id, std::string_view retry_policy_json)
     -> std::expected<std::optional<std::string>, error> {
   auto document = json::document::parse(retry_policy_json);
