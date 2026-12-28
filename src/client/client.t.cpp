@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 import std;
+import centurion.engine.activity;
 import centurion.engine.async;
 import centurion.engine.client;
 import centurion.engine.extension;
@@ -16,6 +17,7 @@ import centurion.engine.wire;
 
 namespace {
 
+namespace activity  = centurion::engine::activity;
 namespace async     = centurion::engine::async;
 namespace client    = centurion::engine::client;
 namespace extension = centurion::engine::extension;
@@ -35,7 +37,8 @@ struct served_daemon {
   std::optional<transport::server>      server_{};
   std::optional<rt::runtime>            caller_{};
 
-  explicit served_daemon(transport::serve_options options = {}, std::shared_ptr<extension::registry> extensions = {}) {
+  explicit served_daemon(transport::serve_options options = {}, std::shared_ptr<extension::registry> extensions = {},
+                         std::chrono::milliseconds lease = 30s) {
     auto pattern = std::string{"/tmp/cec-XXXXXX"};
     REQUIRE(::mkdtemp(pattern.data()) != nullptr);
     directory_    = pattern;
@@ -43,7 +46,10 @@ struct served_daemon {
     auto locked   = transport::daemon_lock::acquire(database);
     REQUIRE(locked.has_value());
     lock_.emplace(std::move(*locked));
-    auto opened = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = database}, .extensions_ = extensions});
+    auto options_of_host                = rt::runtime_options{.database_ = {.path_ = database}, .extensions_ = extensions};
+    options_of_host.lease_duration_     = lease;
+    options_of_host.heartbeat_interval_ = lease / 3;
+    auto opened                         = rt::runtime::open(std::move(options_of_host));
     REQUIRE(opened.has_value());
     host_.emplace(std::move(*opened));
     REQUIRE(host_->recover().has_value());
@@ -404,4 +410,247 @@ TEST_CASE("a follow that times out cancels its stream, so slices never exhaust t
   auto ended = opened->follow(run, cursor, true, [](std::string_view) { return true; });
   REQUIRE(ended.has_value());
   CHECK(ended->reason_ == wire::end_reason::terminal);
+}
+
+namespace {
+
+auto pooled_daemon(std::chrono::milliseconds lease = 30s) -> std::unique_ptr<served_daemon> {
+  auto       served = std::make_unique<served_daemon>(transport::serve_options{}, std::shared_ptr<extension::registry>{}, lease);
+  auto const set    = std::vector<store::pool_definition>{{.name_ = "build", .capacity_ = 1}};
+  REQUIRE(served->caller_->pools().configure(set, rt::utc_now()).has_value());
+  return served;
+}
+
+auto pool_counts(client::connection& watcher) -> std::pair<std::size_t, std::size_t> {
+  auto listed = watcher.call("pool.list");
+  REQUIRE(listed.has_value());
+  auto document = json::document::parse(*listed);
+  REQUIRE(document.has_value());
+  auto const sizes = [&](std::string_view key) {
+    auto const found =
+        document->at_pointer(std::format("/pools/0/{}", key)).and_then([](json::value value) { return value.get_array(); });
+    REQUIRE(found.has_value());
+    return found->size();
+  };
+  return {sizes("holders"), sizes("waiters")};
+}
+
+// Waits, at most ten seconds, for the daemon to hold and queue as many as named.
+auto reaches(client::connection& watcher, std::size_t holders, std::size_t waiters) -> bool {
+  auto const until = std::chrono::steady_clock::now() + 10s;
+  while (std::chrono::steady_clock::now() < until) {
+    if (pool_counts(watcher) == std::pair{holders, waiters}) {
+      return true;
+    }
+    std::this_thread::sleep_for(10ms);
+  }
+  return false;
+}
+
+auto connect(served_daemon const& served) -> client::connection {
+  auto opened = client::connection::open(served.socket());
+  REQUIRE(opened.has_value());
+  return std::move(*opened);
+}
+
+// `test.gate@1`: works until the test opens the gate.
+class gate_handler final : public extension::activity_handler {
+  std::shared_ptr<std::atomic<bool>> _open;
+
+public:
+  explicit gate_handler(std::shared_ptr<std::atomic<bool>> gate) : _open(std::move(gate)) {
+  }
+
+  auto execute(async::task_scope& /*owned_work*/, activity::activity_context context)
+      -> async::task<activity::execution_result> override {
+    while (!_open->load() && !context.cancellation_.stop_requested()) {
+      co_await async::sleep_for(5ms, context.cancellation_);
+    }
+    co_return activity::execution_result{.status_        = activity::execution_status::succeeded,
+                                         .result_json_   = R"({"ok":true})",
+                                         .error_class_   = {},
+                                         .error_message_ = {},
+                                         .error_json_    = std::nullopt,
+                                         .retry_after_   = std::nullopt};
+  }
+};
+
+} // namespace
+
+TEST_CASE("a run's step and a caller outside a run wait for each other's slot", "[client][pool]") {
+  auto       gate       = std::make_shared<std::atomic<bool>>(false);
+  auto       executor   = async::thread_executor{};
+  auto       registry   = std::make_shared<extension::registry>();
+  auto const descriptor = extension::activity_descriptor{.namespace_               = "test",
+                                                         .name_                    = "gate",
+                                                         .contract_version_        = 1,
+                                                         .input_schema_digest_     = std::string(64, '0'),
+                                                         .result_schema_digest_    = std::string(64, '0'),
+                                                         .result_nullable_         = false,
+                                                         .effect_                  = store::activity_effect::pure,
+                                                         .required_capabilities_   = {},
+                                                         .max_concurrent_attempts_ = 4};
+  REQUIRE(
+      registry->register_extension(descriptor, [gate] { return std::make_unique<gate_handler>(gate); }, executor).has_value());
+  REQUIRE(registry->authorize(descriptor.qualified_name(), {}).has_value());
+  auto const served = std::make_unique<served_daemon>(transport::serve_options{}, registry);
+  auto const set    = std::vector<store::pool_definition>{{.name_ = "build", .capacity_ = 1}};
+  REQUIRE(served->caller_->pools().configure(set, rt::utc_now()).has_value());
+  auto       watcher = connect(*served);
+  auto const step    = [&served] {
+    auto run = rt::start_script_run(
+        *served->caller_,
+        rt::script_start{.source_ = "return workflow.complete(workflow.activity('a', 'test.gate@1', '{}', {uses = {build = 1}}))",
+                         .name_   = "step",
+                         .engine_version_ = "lua-5.5-v12",
+                         .principal_      = "local",
+                         .auto_resume_    = true});
+    REQUIRE(run.has_value());
+    return run->id_;
+  };
+  auto const completes = [&served](std::string const& id) {
+    auto const until = std::chrono::steady_clock::now() + 10s;
+    while (std::chrono::steady_clock::now() < until) {
+      auto run = served->caller_->workflows().run(id);
+      if (run && *run && (*run)->status_ == store::run_status::completed) {
+        return true;
+      }
+      std::this_thread::sleep_for(10ms);
+    }
+    return false;
+  };
+
+  // The step holds the slot: the caller waits for it.
+  auto const first = step();
+  CHECK(reaches(watcher, 1, 0));
+  auto outside = std::optional<std::expected<client::pool_slot, client::error>>{};
+  {
+    auto waiting = std::jthread{[&, held_on = connect(*served)]() mutable {
+      outside = client::pool_slot::take(std::move(held_on), {{.pool_ = "build", .slots_ = 1}}, "a command", {}, 10ms);
+    }};
+    CHECK(reaches(watcher, 1, 1));
+    gate->store(true);
+  }
+  REQUIRE((outside && outside->has_value()));
+  CHECK(completes(first));
+
+  // The caller holds it: the next step waits for the caller.
+  auto const second = step();
+  CHECK(reaches(watcher, 1, 1));
+  std::this_thread::sleep_for(100ms);
+  CHECK(pool_counts(watcher) == std::pair<std::size_t, std::size_t>{1, 1});
+  REQUIRE((*outside)->release().has_value());
+  CHECK(completes(second));
+  CHECK(reaches(watcher, 0, 0));
+}
+
+TEST_CASE("slots taken through the daemon are held in turn and freed with their connection", "[client][pool]") {
+  auto const served  = pooled_daemon();
+  auto       watcher = connect(*served);
+  auto       first   = client::pool_slot::take(connect(*served), {{.pool_ = "build", .slots_ = 1}}, "first", {}, 10ms);
+  REQUIRE(first.has_value());
+  CHECK(first->check().has_value());
+  CHECK(reaches(watcher, 1, 0));
+  auto status = watcher.call("daemon.status");
+  REQUIRE(status.has_value());
+  CHECK(status->find(first->id()) != std::string::npos); // it keeps the daemon up
+
+  auto second = std::optional<std::expected<client::pool_slot, client::error>>{};
+  {
+    auto waiting = std::jthread{[&, held_on = connect(*served)]() mutable {
+      second = client::pool_slot::take(std::move(held_on), {{.pool_ = "build", .slots_ = 1}}, "second", {}, 10ms);
+    }};
+    CHECK(reaches(watcher, 1, 1));
+    {
+      auto const gone = std::move(*first); // destroying it gives the slot to the next in line
+    }
+  }
+  REQUIRE((second && second->has_value()));
+  CHECK(reaches(watcher, 1, 0));
+
+  // A wait that is given up leaves the line.
+  auto stopped = std::stop_source{};
+  auto third   = std::optional<std::expected<client::pool_slot, client::error>>{};
+  {
+    auto waiting = std::jthread{[&, held_on = connect(*served)]() mutable {
+      third = client::pool_slot::take(std::move(held_on), {{.pool_ = "build", .slots_ = 1}}, "third", stopped.get_token(), 10ms);
+    }};
+    CHECK(reaches(watcher, 1, 1));
+    stopped.request_stop();
+  }
+  REQUIRE(third.has_value());
+  REQUIRE_FALSE(third->has_value());
+  CHECK(third->error().code() == client::error_code::timeout);
+  CHECK(reaches(watcher, 1, 0));
+  REQUIRE((*second)->release().has_value());
+  CHECK(reaches(watcher, 0, 0));
+}
+
+TEST_CASE("a connected caller keeps its slot and its place over a stall of the daemon longer than the lease", "[client][pool]") {
+  auto const served  = pooled_daemon(300ms);
+  auto       watcher = connect(*served);
+  auto       first   = client::pool_slot::take(connect(*served), {{.pool_ = "build", .slots_ = 1}}, "first", {}, 10ms);
+  REQUIRE(first.has_value());
+  auto second  = std::optional<std::expected<client::pool_slot, client::error>>{};
+  auto waiting = std::jthread{[&, held_on = connect(*served)]() mutable {
+    second = client::pool_slot::take(std::move(held_on), {{.pool_ = "build", .slots_ = 1}}, "second", {}, 10ms);
+  }};
+  CHECK(reaches(watcher, 1, 1));
+
+  // The scheduler's thread, which writes the renewals and expires the leases, does nothing for three leases.
+  served->host_->post([] { std::this_thread::sleep_for(900ms); });
+  std::this_thread::sleep_for(1'100ms);
+  CHECK(first->check().has_value());
+  CHECK(reaches(watcher, 1, 1));
+  REQUIRE(first->release().has_value());
+  waiting.join();
+  REQUIRE(second.has_value());
+  REQUIRE(second->has_value());
+  CHECK((*second)->check().has_value());
+}
+
+TEST_CASE("an orderly stop of the daemon drops the waiting callers and leaves held slots to their leases", "[client][pool]") {
+  auto const served = pooled_daemon();
+  auto       first  = client::pool_slot::take(connect(*served), {{.pool_ = "build", .slots_ = 1}}, "first", {}, 10ms);
+  REQUIRE(first.has_value());
+  auto watcher = connect(*served);
+  auto second  = std::optional<std::expected<client::pool_slot, client::error>>{};
+  auto waiting = std::jthread{[&, held_on = connect(*served)]() mutable {
+    second = client::pool_slot::take(std::move(held_on), {{.pool_ = "build", .slots_ = 1}}, "second", {}, 10ms);
+  }};
+  CHECK(reaches(watcher, 1, 1));
+  served->server_.reset();
+  waiting.join();
+  REQUIRE(second.has_value());
+  CHECK_FALSE(second->has_value());
+  auto const listed = served->caller_->pools().list(rt::utc_now());
+  REQUIRE(listed.has_value());
+  CHECK(listed->front().held_ == 1);
+  CHECK(listed->front().waiters_.empty());
+}
+
+TEST_CASE("a request for slots that can't be met is refused, and another connection's is not found", "[client][pool]") {
+  auto const served  = pooled_daemon();
+  auto       unknown = client::pool_slot::take(connect(*served), {{.pool_ = "disk", .slots_ = 1}}, "a");
+  REQUIRE_FALSE(unknown.has_value());
+  CHECK(unknown.error().code() == client::error_code::not_found);
+  auto too_many = client::pool_slot::take(connect(*served), {{.pool_ = "build", .slots_ = 2}}, "a");
+  REQUIRE_FALSE(too_many.has_value());
+  CHECK(too_many.error().code() == client::error_code::invalid);
+
+  auto held = client::pool_slot::take(connect(*served), {{.pool_ = "build", .slots_ = 1}}, "a");
+  REQUIRE(held.has_value());
+  auto other = connect(*served);
+  auto args  = std::format(R"({{"request_id":"{}"}})", held->id());
+  auto seen  = other.call("pool.release", args);
+  REQUIRE_FALSE(seen.has_value());
+  CHECK(seen.error().code() == client::error_code::not_found);
+}
+
+TEST_CASE("the daemon keeps a connected caller's slots past their lease", "[client][pool]") {
+  auto const served = pooled_daemon(600ms);
+  auto       held   = client::pool_slot::take(connect(*served), {{.pool_ = "build", .slots_ = 1}}, "long", {}, 10ms);
+  REQUIRE(held.has_value());
+  std::this_thread::sleep_for(1'500ms); // the daemon's clock, which no test can lend
+  CHECK(held->check().has_value());
 }

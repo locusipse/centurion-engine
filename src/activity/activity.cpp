@@ -363,6 +363,13 @@ auto activity_worker::create(store::activity_repository& repository, activity_re
   return activity_worker(repository, registry, std::move(configuration), std::move(clock), std::move(identifiers));
 }
 
+auto activity_worker::report_full() -> std::expected<void, error> {
+  if (auto marked = _repository->mark_pool_worker_full(_configuration.worker_id_); !marked) {
+    return std::unexpected(error(error_code::store, std::string(marked.error().message())));
+  }
+  return {};
+}
+
 auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bool, error> {
   const auto now     = _clock();
   auto       claimed = _repository->claim_next(store::claim_activity_request{
@@ -405,8 +412,9 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
   if (auto const& budget = (**claimed).refusal_) {
     registration.reset();
     refusal_class   = budget->code_;
-    refusal_message = budget->ceiling_ == "run_deadline"
-                          ? std::string("the run's deadline has passed")
+    refusal_message = budget->ceiling_ == "run_deadline" ? std::string("the run's deadline has passed")
+                      : budget->ceiling_ == "pool_capacity"
+                          ? std::format("the call asks more of a pool than its capacity of {}", budget->limit_)
                           : std::format("the run's {} of {} is used up", budget->ceiling_, budget->limit_);
     refusal_json    = std::format(R"json({{"ceiling":"{}","code":"{}","limit":{},"message":"{}","retryable":false}})json",
                                   budget->ceiling_, budget->code_, budget->limit_, refusal_message);

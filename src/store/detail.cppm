@@ -96,6 +96,27 @@ auto validate_admission_snapshots(sqlite3* connection, std::string_view policy_s
     -> std::expected<void, error>;
 auto validate_canonical_json_value(sqlite3* connection, std::string_view value, std::size_t maximum_bytes, std::string_view field)
     -> std::expected<void, error>;
+/// Brings the pools' queue to @p now inside the caller's transaction: forgets expired outside requests, grants the
+/// outside callers whose turn it is, marks who waits for a slot and moves the deadlines of the runs that stopped
+/// waiting (pool.cpp).
+/// @param connection The connection, in a write transaction.
+/// @param now The time of the change.
+/// @return A JSON array of the ids of the activities a claim must leave waiting, or a store error.
+auto settle_pool_queue(sqlite3* connection, timestamp now) -> std::expected<std::string, error>;
+/// With telemetry installed, records how long a request waited for its slots, once the open transaction commits.
+/// @param connection The connection, in a write transaction.
+/// @param position The request's place in the queue.
+/// @param holder `activity` or `caller`.
+/// @param now The time of the grant.
+auto observe_pool_grant(sqlite3* connection, std::int64_t position, std::string_view holder, timestamp now) -> void;
+/// Why a call may not use what it names: an unknown pool, fewer than one slot, more than a capacity, or more than
+/// its bundle's manifest states.
+/// @param connection The connection.
+/// @param run_id The run that makes the call.
+/// @param retry_policy_json The call's frozen options.
+/// @return The reason, nothing when the call may be scheduled, or a store error.
+auto pool_use_refusal(sqlite3* connection, std::string_view run_id, std::string_view retry_policy_json)
+    -> std::expected<std::optional<std::string>, error>;
 
 auto control_intent_name(run_control_intent intent) noexcept -> std::string_view;
 auto interaction_type_name(interaction_type value) noexcept -> std::string_view;
@@ -2104,6 +2125,30 @@ auto read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<wo
   if (!parsed_principals) {
     return std::unexpected(std::move(parsed_principals.error()));
   }
+  auto      pools = std::vector<pool_use>{};
+  statement stated;
+  if (auto prepared =
+          stated.prepare(connection, "SELECT pool, slots FROM workflow_bundle_pools WHERE bundle_id = ?1 ORDER BY pool");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, stated.get(), 1, *id, "bind bundle id for its pools"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  while (true) {
+    auto const step = sqlite3_step(stated.get());
+    if (step == SQLITE_DONE) {
+      break;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read a workflow bundle's pools"));
+    }
+    auto pool = required_text(stated.get(), 0, "workflow_bundle_pools.pool");
+    if (!pool) {
+      return std::unexpected(std::move(pool.error()));
+    }
+    pools.push_back({.pool_ = std::move(*pool), .slots_ = static_cast<std::uint32_t>(sqlite3_column_int64(stated.get(), 1))});
+  }
   auto grants = read_grants(connection, "workflow_bundle_grants", "bundle_id", *id);
   if (!grants) {
     return std::unexpected(std::move(grants.error()));
@@ -2118,6 +2163,7 @@ auto read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<wo
               .input_contract_sha256_ = std::move(*digest),
               .authorized_principals_ = std::move(*parsed_principals),
               .grants_                = std::move(*grants),
+              .pools_                 = std::move(pools),
           },
       .qualified_name_ = std::move(*qualified_name),
       .definition_id_  = std::move(*definition_id),

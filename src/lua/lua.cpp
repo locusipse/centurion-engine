@@ -147,6 +147,7 @@ struct evaluation_state {
   std::map<std::size_t, std::unordered_map<std::string_view, std::size_t>> settled_index_{};
   // `lua-5.5-v7` reads an options table as `workflow.activity`'s fourth argument.
   bool call_options_{};
+  bool pool_uses_{}; // the options take `uses`
   // Recorded timers, consumed in order like activities.
   std::span<const workflow::recorded_timer> timers_{};
   std::vector<workflow::timer_command>      replayed_timers_{};
@@ -412,17 +413,66 @@ auto integer_option(lua_State* state, int table, const char* name, std::int64_t 
   return true;
 }
 
+constexpr std::size_t  max_pools_per_call = 16;
+constexpr std::int64_t max_slots_per_call = 1'000'000;
+
+// Reads the options' `uses` table at @p index into @p out, sorted by pool.
+auto pool_uses(lua_State* state, int index, std::vector<std::pair<std::string, std::int64_t>>& out, std::string& message)
+    -> bool {
+  if (!lua_istable(state, index)) {
+    message = "uses must be a table of pool names to slots";
+    return false;
+  }
+  const auto table = lua_absindex(state, index);
+  lua_pushnil(state);
+  while (lua_next(state, table) != 0) {
+    if (lua_type(state, -2) != LUA_TSTRING) {
+      message = "uses must be a table of pool names to slots";
+      return false;
+    }
+    std::size_t length{};
+    const auto* key  = lua_tolstring(state, -2, &length);
+    const auto  name = std::string_view(key, length);
+    if (!store::valid_pool_name(name)) {
+      message = "a pool's name is 1 to 64 characters of a-z, 0-9, '_', '.' and '-'";
+      return false;
+    }
+    int        exact{};
+    const auto slots = lua_tointegerx(state, -1, &exact);
+    if (lua_type(state, -1) != LUA_TNUMBER || exact == 0 || slots < 1 || slots > max_slots_per_call) {
+      message = std::format("uses.{} must be an integer from 1 to {}", name, max_slots_per_call);
+      return false;
+    }
+    out.emplace_back(name, slots);
+    if (out.size() > max_pools_per_call) {
+      message = std::format("uses names at most {} pools", max_pools_per_call);
+      return false;
+    }
+    lua_pop(state, 1);
+  }
+  std::ranges::sort(out);
+  return true;
+}
+
 // Turns `workflow.activity`'s options table at @p index into the canonical `schema_version: 2` retry policy
 // document, with every field filled in and its keys in sorted order, so replay compares it exactly.
-auto call_policy(lua_State* state, int index, std::string& policy, std::string& message) -> bool {
+auto call_policy(lua_State* state, int index, bool takes_uses, std::string& policy, std::string& message) -> bool {
   if (!lua_istable(state, index)) {
     message = "the options must be a table";
     return false;
   }
   const auto options = lua_absindex(state, index);
-  if (auto unknown = unknown_keys(state, options, {"retry", "attempt_timeout_ms", "timeout_ms"}); !unknown.empty()) {
-    message = std::format("unknown option {}", unknown.front());
+  auto       unasked = takes_uses ? unknown_keys(state, options, {"retry", "attempt_timeout_ms", "timeout_ms", "uses"})
+                                  : unknown_keys(state, options, {"retry", "attempt_timeout_ms", "timeout_ms"});
+  if (!unasked.empty()) {
+    message = std::format("unknown option {}", unasked.front());
     return false;
+  }
+  std::vector<std::pair<std::string, std::int64_t>> uses;
+  if (takes_uses) {
+    if (lua_getfield(state, options, "uses") != LUA_TNIL && !pool_uses(state, -1, uses, message))
+      return false;
+    lua_pop(state, 1);
   }
   std::optional<std::int64_t> attempt_timeout_ms;
   std::optional<std::int64_t> timeout_ms;
@@ -527,6 +577,13 @@ auto call_policy(lua_State* state, int index, std::string& policy, std::string& 
     out.key("timeout_ms").value(*timeout_ms);
   else
     out.key("timeout_ms").null();
+  // Only when it names a pool, so a call that names none is recorded as it was before.
+  if (!uses.empty()) {
+    out.key("uses").begin_object();
+    for (auto const& [pool, slots] : uses)
+      out.key(pool).value(slots);
+    out.end_object();
+  }
   out.end_object();
   auto written = out.finish();
   if (!written) {
@@ -568,7 +625,7 @@ auto schedule_activity(lua_State* state, bool as_value) -> int {
   std::string retry_policy_json{R"json({"max_attempts":1})json"};
   if (evaluation.call_options_ && !lua_isnoneornil(state, 4)) {
     std::string message;
-    if (!call_policy(state, 4, retry_policy_json, message)) {
+    if (!call_policy(state, 4, evaluation.pool_uses_, retry_policy_json, message)) {
       centurion::engine::json::writer err_out;
       err_out.begin_object();
       err_out.key("code").value("invalid_argument");
@@ -1443,6 +1500,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
         lua_setfield(state, -2, name);
       }
     }
+    execution.pool_uses_ = since(api, host_api::durable_v12);
     // Registered from `durable_v9`.
     if (since(api, host_api::durable_v9)) {
       lua_pushlightuserdata(state, std::addressof(execution));
@@ -1681,6 +1739,8 @@ auto engine_version(host_api api) noexcept -> std::string_view {
     return "lua-5.5-v10";
   case host_api::durable_v11:
     return "lua-5.5-v11";
+  case host_api::durable_v12:
+    return "lua-5.5-v12";
   }
   std::unreachable();
 }

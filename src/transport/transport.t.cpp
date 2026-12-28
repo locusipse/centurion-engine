@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 import std;
+import centurion.engine.activity;
 import centurion.engine.async;
 import centurion.engine.crypto;
 import centurion.engine.extension;
@@ -26,6 +27,7 @@ namespace transport = centurion::engine::transport;
 namespace wire      = centurion::engine::wire;
 namespace json      = centurion::engine::json;
 namespace extension = centurion::engine::extension;
+namespace activity  = centurion::engine::activity;
 namespace async     = centurion::engine::async;
 namespace crypto    = centurion::engine::crypto;
 
@@ -266,7 +268,7 @@ TEST_CASE("a read-only socket serves scoped queries and refuses writes", "[trans
   auto       owner = client{served.server_->socket()};
   CHECK(owner.hello("owner").ops_ == std::vector<std::string>{"bundle.list", "bundle.get", "run.get", "run.list", "run.follow",
                                                               "interaction.list", "activity.pending", "run.effects",
-                                                              "daemon.status"});
+                                                              "daemon.status", "pool.list"});
   CHECK(owner.call(1, "run.get", args).outcome_.has_value());
   auto request = std::uint64_t{2};
   for (auto const* op :
@@ -333,10 +335,12 @@ TEST_CASE("the handshake answers welcome, or an error and a close", "[transport]
   auto const welcome = greeted.hello("app");
   CHECK(welcome.protocol_ == 1);
   CHECK(welcome.principal_ == principal("app"));
-  CHECK(welcome.ops_ == std::vector<std::string>{"bundle.list", "bundle.get", "run.start_bundle", "run.start_script", "run.get",
-                                                 "run.list", "run.follow", "run.pause", "run.resume", "run.cancel", "run.signal",
-                                                 "interaction.list", "interaction.answer", "activity.pending", "run.effects",
-                                                 "daemon.status", "daemon.stop", "daemon.hold", "daemon.release"});
+  CHECK(welcome.ops_ ==
+        std::vector<std::string>{"bundle.list",   "bundle.get",       "run.start_bundle",   "run.start_script", "run.get",
+                                 "run.list",      "run.follow",       "run.pause",          "run.resume",       "run.cancel",
+                                 "run.signal",    "interaction.list", "interaction.answer", "activity.pending", "run.effects",
+                                 "daemon.status", "daemon.stop",      "daemon.hold",        "daemon.release",   "pool.list",
+                                 "pool.acquire",  "pool.status",      "pool.release"});
   CHECK(welcome.limits_.max_frame_bytes_ == wire::default_max_frame_bytes);
   // The daemon names itself and digests the contracts it serves, here none.
   CHECK(welcome.server_ == std::format("centurion-engine {}", welcome.engine_));
@@ -1082,6 +1086,46 @@ TEST_CASE("a remote worker claims, heartbeats, publishes evidence and completes 
   CHECK(code_of(worker->call(8, "activity.heartbeat", fence)) == wire::status::fenced);
 }
 
+TEST_CASE("a remote worker's activity waits for a slot of a pool and holds it while the worker has it",
+          "[transport][workers][pool]") {
+  auto       served = worker_daemon{};
+  auto&      daemon = *served.daemon_;
+  auto const set    = std::vector<store::pool_definition>{{.name_ = "build", .capacity_ = 1}};
+  REQUIRE(daemon.caller_->pools().configure(set, rt::utc_now()).has_value());
+  REQUIRE(daemon.caller_->pools()
+              .request(store::pool_request{.holder_id_        = "elsewhere",
+                                           .label_            = "a command",
+                                           .uses_             = {{.pool_ = "build", .slots_ = 1}},
+                                           .now_              = rt::utc_now(),
+                                           .lease_expires_at_ = rt::utc_now() + std::chrono::minutes{5}})
+              .has_value());
+  auto run = rt::start_script_run(
+      *daemon.caller_,
+      rt::script_start{.source_ = "return workflow.complete(workflow.activity('a', 'test.remote@1', '{}', {uses = {build = 1}}))",
+                       .name_   = "pooled",
+                       .engine_version_ = "lua-5.5-v12",
+                       .principal_      = "app",
+                       .auto_resume_    = true});
+  REQUIRE(run.has_value());
+  auto const held = [&daemon] {
+    auto const listed = daemon.caller_->pools().list(rt::utc_now());
+    REQUIRE(listed.has_value());
+    return listed->front().held_;
+  };
+
+  auto worker = registered_worker(served.socket());
+  auto none   = worker->call(2, "activity.claim", R"({"max":1,"wait_ms":500})");
+  REQUIRE(none.outcome_.has_value());
+  CHECK(field(*none.outcome_, "/attempts") == "[]");
+  REQUIRE(daemon.caller_->pools().release("elsewhere", rt::utc_now()).has_value());
+  auto const claimed = claim_one(*worker, 3);
+  CHECK(held() == 1);
+  auto done = worker->call(4, "activity.complete", std::format(R"({{"fence":{},"result":{{}}}})", fence_of(claimed)));
+  REQUIRE(done.outcome_.has_value());
+  daemon.wait_until(run->id_, store::run_status::completed);
+  CHECK(held() == 0);
+}
+
 TEST_CASE("a worker that disconnects loses its attempt, and the next worker gets the retry with the evidence",
           "[transport][workers]") {
   auto       served = worker_daemon{};
@@ -1690,6 +1734,75 @@ TEST_CASE("an idle daemon with an idle exit retires after the cooldown: socket r
   REQUIRE(run.has_value());
   REQUIRE(run->has_value());
   CHECK((*run)->status_ == store::run_status::waiting_signal);
+}
+
+namespace {
+
+// `test.quick@1`: succeeds at once.
+class quick_handler final : public extension::activity_handler {
+public:
+  auto execute(async::task_scope& /*owned_work*/, activity::activity_context /*context*/)
+      -> async::task<activity::execution_result> override {
+    co_return activity::execution_result{.status_        = activity::execution_status::succeeded,
+                                         .result_json_   = R"({"ok":true})",
+                                         .error_class_   = {},
+                                         .error_message_ = {},
+                                         .error_json_    = std::nullopt,
+                                         .retry_after_   = std::nullopt};
+  }
+};
+
+} // namespace
+
+TEST_CASE("an idle daemon stays up while a step it serves waits for a slot of a pool", "[transport][idle][pool]") {
+  auto executor   = async::thread_executor{};
+  auto registry   = std::make_shared<extension::registry>();
+  auto descriptor = extension::activity_descriptor{.namespace_               = "test",
+                                                   .name_                    = "quick",
+                                                   .contract_version_        = 1,
+                                                   .input_schema_digest_     = std::string(64, '0'),
+                                                   .result_schema_digest_    = std::string(64, '0'),
+                                                   .result_nullable_         = false,
+                                                   .effect_                  = store::activity_effect::pure,
+                                                   .required_capabilities_   = {},
+                                                   .max_concurrent_attempts_ = 4};
+  REQUIRE(registry->register_extension(descriptor, [] { return std::make_unique<quick_handler>(); }, executor).has_value());
+  REQUIRE(registry->authorize(descriptor.qualified_name(), {}).has_value());
+  auto run_id = std::string{};
+  auto served = served_daemon{
+      idle_after(100ms), registry, [&run_id](served_daemon& daemon) {
+        auto const set = std::vector<store::pool_definition>{{.name_ = "build", .capacity_ = 1}};
+        REQUIRE(daemon.caller_->pools().configure(set, rt::utc_now()).has_value());
+        REQUIRE(daemon.caller_->pools()
+                    .request(store::pool_request{.holder_id_        = "elsewhere",
+                                                 .label_            = "a command",
+                                                 .uses_             = {{.pool_ = "build", .slots_ = 1}},
+                                                 .now_              = rt::utc_now(),
+                                                 .lease_expires_at_ = rt::utc_now() + std::chrono::minutes{5}})
+                    .has_value());
+        auto run = rt::start_script_run(
+            *daemon.caller_, rt::script_start{.source_ = "return workflow.complete(workflow.activity('a', 'test.quick@1', '{}', "
+                                                         "{uses = {build = 1}}))",
+                                              .name_   = "pooled",
+                                              .engine_version_ = "lua-5.5-v12",
+                                              .principal_      = "owner",
+                                              .auto_resume_    = true});
+        REQUIRE(run.has_value());
+        run_id             = run->id_;
+        auto const until   = std::chrono::steady_clock::now() + 10s;
+        auto       blocked = false;
+        while (!blocked && std::chrono::steady_clock::now() < until) {
+          std::this_thread::sleep_for(10ms);
+          auto const listed = daemon.caller_->pools().list(rt::utc_now());
+          blocked =
+              listed && std::ranges::any_of(listed->front().waiters_, [](auto const& entry) { return entry.waits_for_slot_; });
+        }
+        REQUIRE(blocked);
+      }};
+  CHECK_FALSE(served.server_->wait_retiring(2s));
+  REQUIRE(served.caller_->pools().release("elsewhere", rt::utc_now()).has_value());
+  served.wait_until(run_id, store::run_status::completed);
+  CHECK(served.server_->wait_retiring(10s));
 }
 
 TEST_CASE("a daemon without an idle exit never retires by itself, and retire() retires it", "[transport][idle]") {

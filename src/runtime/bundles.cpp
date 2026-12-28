@@ -552,6 +552,25 @@ auto parse_bundle_manifest(std::string_view text) -> std::expected<bundle_manife
         }
         manifest.authorized_principals_.push_back(std::move(*value));
       }
+    } else if (key == "pools") {
+      auto members = element.get_object();
+      if (!members) {
+        return invalid("pools must be an object of pool names to slots");
+      }
+      for (auto const [pool, slots] : *members) {
+        auto const most = slots.get<std::int64_t>();
+        if (!store::valid_pool_name(pool)) {
+          return invalid("a pool's name is 1 to 64 characters of a-z, 0-9, '_', '.' and '-'");
+        }
+        if (!most || *most < 1 || *most > std::int64_t{store::max_pool_slots}) {
+          return invalid(std::format("pools.{} must be an integer from 1 to {}", pool, store::max_pool_slots));
+        }
+        if (std::ranges::contains(manifest.pools_, std::string{pool}, &store::pool_use::pool_)) {
+          return invalid(std::format("pool {} is named twice", pool));
+        }
+        manifest.pools_.push_back({.pool_ = std::string{pool}, .slots_ = static_cast<std::uint32_t>(*most)});
+      }
+      std::ranges::sort(manifest.pools_, {}, &store::pool_use::pool_);
     } else if (key == "grants") {
       auto grants = parse_grants_value(element);
       if (!grants) {
@@ -760,7 +779,8 @@ auto install_bundles(store::bundle_repository& bundles, std::filesystem::path co
                                                          .input_contract_json_   = manifest->input_contract_json_,
                                                          .input_contract_sha256_ = manifest->input_contract_sha256_,
                                                          .authorized_principals_ = manifest->authorized_principals_,
-                                                         .grants_                = manifest->grants_},
+                                                         .grants_                = manifest->grants_,
+                                                         .pools_                 = manifest->pools_},
         .definition_   = store::workflow_definition{.id_                    = identifiers(),
                                                     .name_                  = manifest->name_,
                                                     .version_               = manifest->version_,
@@ -833,6 +853,11 @@ auto make_child_resolver(store::bundle_repository& bundles, store::workflow_repo
     auto state = bundles.admission_state((**resolved).id_);
     if (!state || !*state || **state == store::bundle_admission_state::retired)
       return refuse("not_found", "host-installed workflow bundle does not exist");
+    auto missing = bundles.missing_pools((**resolved).id_);
+    if (!missing)
+      return refuse("internal_error", "the bundle's pools cannot be read");
+    if (!missing->empty())
+      return refuse("pool_unavailable", std::format("the bundle names pool {}, which this host does not have", missing->front()));
     auto contract = json::document::parse((**resolved).identity_.input_contract_json_);
     if (!contract || validate_contract(*contract))
       return refuse("internal_error", "the bundle's input contract is unusable");
@@ -923,6 +948,17 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
   auto const [policy, budget] = store::admission_snapshots(*admitted);
   if (auto const ceiling = input_byte_ceiling(budget); ceiling && canonical_input->size() > *ceiling) {
     return refuse("resource_exhausted", "input exceeds the admitted input byte ceiling");
+  }
+
+  // A pool the host doesn't have refuses the start. Not recorded under the request, as it is the host's to set right.
+  auto missing = host.bundles().missing_pools(bundle.id_);
+  if (!missing) {
+    return std::unexpected(from_store(missing.error()));
+  }
+  if (!missing->empty()) {
+    return std::unexpected(
+        error(error_code::refused,
+              std::format("pool_unavailable\nthe bundle names pool {}, which this host does not have", missing->front())));
   }
 
   // A start through the bundle requests exactly the bundle's grants, subject to the host's policy.

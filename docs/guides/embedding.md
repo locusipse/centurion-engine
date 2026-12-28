@@ -64,5 +64,9 @@ The examples aren't built in a subproject. Then:
    families and etcli-cpp
    ([building another binary](../cli.md#building-another-binary)).
 
+To limit how many activities run at once across all runs, name your
+[pools](../cli.md#pools) in `runtime_options::pools_`, and have a call say
+what it uses with `{ uses = { build = 1 } }`.
+
 What a consumer may and may not do with the engine's tables is in
 [schema](../schema.md).

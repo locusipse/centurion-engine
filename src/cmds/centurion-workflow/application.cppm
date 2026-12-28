@@ -15,9 +15,9 @@ export inline constexpr auto tree = commands::declare::cmd(
     {.name_        = "centurion-workflow",
      .summary_     = "Run durable, deterministic Lua workflows",
      .options_     = commands::global_options<commands::centurion_workflow_defaults>(),
-     .subcommands_ = commands::declare::subcommands(commands::db_family(), commands::bundle_family(), commands::script_family(),
-                                                    commands::definition_family(), commands::run_family(),
-                                                    commands::interaction_family(), commands::serve_family())});
+     .subcommands_ = commands::declare::subcommands(
+         commands::db_family(), commands::bundle_family(), commands::script_family(), commands::definition_family(),
+         commands::run_family(), commands::interaction_family(), commands::serve_family(), commands::pool_family())});
 
 /// Runs the command line @p argv selects against the process's streams or any others.
 /// @param argv The program name, then its arguments.

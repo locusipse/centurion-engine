@@ -149,6 +149,7 @@ struct runtime::state {
   activity::activity_registry                    activity_registry_;
   std::unique_ptr<workflow::workflow_worker>     workflow_worker_;
   std::unique_ptr<activity::activity_worker>     activity_worker_;
+  std::unique_ptr<store::pool_repository>        pools_;
   std::string                                    default_engine_version_;
   std::vector<std::string>                       resolvable_contracts_;
   std::vector<std::string>                       contract_names_; // the extension contracts served, sorted
@@ -612,6 +613,16 @@ struct internals {
         reason = busy_reason::armed_timer;
       }
     }
+    if (reason == busy_reason::none) {
+      auto const blocked = s.activities_->waits_for_slot(s.activity_registry_.served(), s.resolvable_contracts_);
+      if (!blocked) {
+        runtime_log.warn("waits for slots not read for the idle check", {{"error_code", store::code_name(blocked.error().code())},
+                                                                         log::field::local("error", blocked.error().message())});
+      }
+      if (!blocked || *blocked) {
+        reason = busy_reason::active_work;
+      }
+    }
     std::scoped_lock lock(s.jobs_mutex_);
     // Work posted since `run_jobs` took the queue is not in this pass's report.
     if (!s.jobs_.empty()) {
@@ -648,6 +659,14 @@ struct internals {
             return std::format("it waits on activity type {} ({}{}), which no handler in this process serves",
                                group.activity_type_, store::activity_effect_name(group.effect_),
                                group.contract_id_ ? std::format(", contract {}", *group.contract_id_) : std::string{});
+          }
+        }
+      }
+      if (auto pools = s.pools_->list(s.clock_())) {
+        for (auto const& pool : *pools) {
+          if (std::ranges::any_of(pool.waiters_,
+                                  [&](auto const& entry) { return entry.run_id_ == run.id_ && entry.waits_for_slot_; })) {
+            return std::format("it waits for a slot of pool {}", pool.name_);
           }
         }
       }
@@ -743,7 +762,14 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   s.controls_     = std::make_unique<store::run_control_repository>(s.database_, hook);
   s.interactions_ = std::make_unique<store::interaction_repository>(s.database_, hook);
   s.bundles_      = std::make_unique<store::bundle_repository>(s.database_);
-  s.effects_      = std::make_unique<store::effect_repository>(s.database_);
+  s.pools_        = std::make_unique<store::pool_repository>(s.database_);
+  if (s.options_.pools_) {
+    if (auto set = s.pools_->configure(*s.options_.pools_, utc_now()); !set) {
+      auto const code = set.error().code() == store::error_code::invalid_data ? error_code::invalid : error_code::store;
+      return std::unexpected(error(code, std::format("pools: {}", set.error().message())));
+    }
+  }
+  s.effects_ = std::make_unique<store::effect_repository>(s.database_);
 
   auto const register_lua = [&s](lua::host_api api, std::expected<workflow::evaluator, std::string> evaluator,
                                  bool default_surface = true) -> std::expected<void, error> {
@@ -822,6 +848,8 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   auto v10_resolver = v5_resolver;
   // `lua-5.5-v11` is v10 plus narrowed child grants, with the same resolver.
   auto v11_resolver = v5_resolver;
+  // `lua-5.5-v12` is v11 plus the `uses` of a call's options, with the same resolver.
+  auto v12_resolver = v5_resolver;
   if (auto registered =
           register_lua(lua::host_api::durable_v5, lua::make_evaluator(lua::host_api::durable_v5, std::move(v5_resolver)), false);
       !registered) {
@@ -854,6 +882,12 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   }
   if (auto registered = register_lua(lua::host_api::durable_v11,
                                      lua::make_evaluator(lua::host_api::durable_v11, std::move(v11_resolver)), false);
+      !registered) {
+    return std::unexpected(std::move(registered.error()));
+  }
+
+  if (auto registered = register_lua(lua::host_api::durable_v12,
+                                     lua::make_evaluator(lua::host_api::durable_v12, std::move(v12_resolver)), false);
       !registered) {
     return std::unexpected(std::move(registered.error()));
   }
@@ -1226,6 +1260,14 @@ auto runtime::bundles() noexcept -> store::bundle_repository& {
 
 auto runtime::store_executor() noexcept -> async::executor* {
   return internals::store_executor(*_state);
+}
+
+auto runtime::pools() noexcept -> store::pool_repository& {
+  return *_state->pools_;
+}
+
+auto runtime::lease_duration() const noexcept -> std::chrono::milliseconds {
+  return _state->options_.lease_duration_;
 }
 
 auto runtime::effects() noexcept -> store::effect_repository& {

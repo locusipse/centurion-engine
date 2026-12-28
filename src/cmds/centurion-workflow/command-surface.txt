@@ -4,6 +4,8 @@
 # database's, from `centurion_workflow_defaults`. A group such as `run` is a command word with no handler of its own.
 # centurion_workflow.t.cpp builds the same lines from the etcli tree and requires the two to be equal.
 #
+# Commands added since are listed with them.
+#
 #   command <path words>
 #   positional <path words> <name>
 #   option <path words | (global)> --<name> [env <VARIABLE>]
@@ -25,6 +27,8 @@ command definition modules
 command interaction
 command interaction answer
 command interaction list
+command pool
+command pool list
 command run
 command run cancel
 command run effects

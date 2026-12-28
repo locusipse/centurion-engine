@@ -108,7 +108,7 @@ TEST_CASE("the command set installs, runs, replays and exports a bundle", "[cli]
   space.write("bundles/greet/bundle.json", manifest);
   space.write("bundles/greet/main.lua", "return workflow.complete(workflow.input())\n");
 
-  CHECK(invoke(space, {"db", "migrate"}).out_.starts_with("applied 12 migration(s)"));
+  CHECK(invoke(space, {"db", "migrate"}).out_.starts_with("applied 13 migration(s)"));
   CHECK(invoke(space, {"db", "status"}).out_.find("applied") != std::string::npos);
   auto installed = invoke(space, {"bundle", "install", space.path("bundles")});
   REQUIRE(installed.code_ == 0);
@@ -893,4 +893,12 @@ TEST_CASE("the help page quoted in docs/cli.md is the one the binary writes", "[
   auto const typo = invoke(space, {"ruun", "list"});
   CHECK(typo.code_ == static_cast<int>(cmdlib::exit_code::usage));
   CHECK(typo.err_ == "error: unrecognized command 'ruun'; did you mean 'run'?\n");
+}
+
+TEST_CASE("pool list shows each pool of the database, as text and as JSON", "[cli][pool]") {
+  workspace space;
+  REQUIRE(invoke(space, {"db", "migrate"}).code_ == 0);
+  CHECK(invoke(space, {"pool", "list"}).out_.empty());
+  CHECK(invoke(space, {"pool", "list", "--json"}).out_ == "{\"pools\":[]}\n");
+  CHECK(invoke(space, {"pool"}).code_ == static_cast<int>(cmdlib::exit_code::usage));
 }

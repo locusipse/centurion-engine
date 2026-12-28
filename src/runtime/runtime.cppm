@@ -157,6 +157,10 @@ export struct runtime_options {
   /// How often the scheduler's thread samples the backlog gauges while telemetry is installed. The first sample
   /// is taken after the first pass; a sample happens on a pass, so a quieter scheduler samples less often.
   std::chrono::milliseconds gauge_interval_{std::chrono::seconds{15}};
+  /// The pools of slots this database has, with their capacities; the engine has none of its own. With a value, opening
+  /// makes them the database's pools, so the last host to open with one decides for every process on the database; a
+  /// pool it leaves out is removed, and an empty list removes all. Without a value, opening leaves them as they are.
+  std::optional<std::vector<store::pool_definition>> pools_{};
 };
 
 /// Whether a run has stopped needing the engine: it is terminal, or waits on something outside it
@@ -361,6 +365,13 @@ public:
   /// Returns the newest Lua host surface this runtime serves, for new scripts.
   /// @return An engine version such as `lua-5.5-v2`.
   [[nodiscard]] auto default_engine_version() const -> std::string;
+  /// Returns the pools of this runtime's database: what holds and waits for slots, and slots for a caller outside a
+  /// run. Use it on the scheduler's thread, as the other repositories.
+  /// @return The repository.
+  [[nodiscard]] auto pools() noexcept -> store::pool_repository&;
+  /// Returns how long a lease lasts (`runtime_options::lease_duration_`).
+  /// @return The lease.
+  [[nodiscard]] auto lease_duration() const noexcept -> std::chrono::milliseconds;
   /// Returns the budget this runtime gives the root runs it starts (`runtime_options::budget_`).
   /// @return The profile budget.
   [[nodiscard]] auto budget() const noexcept -> run_budget const&;
@@ -410,6 +421,7 @@ export struct bundle_manifest {
   std::vector<std::string>              authorized_principals_; ///< Who may start it; empty is inert.
   std::vector<store::definition_module> modules_{};             ///< Its other `.lua` files, on `lua-5.5-v10` or later.
   std::vector<store::capability_grant>  grants_{};              ///< The grants every run started through it requests.
+  std::vector<store::pool_use>          pools_{};               ///< The most its steps may take of each pool.
 };
 
 // ---------------------------------------------------------------------------
