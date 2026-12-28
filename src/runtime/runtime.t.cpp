@@ -1,6 +1,7 @@
 // Verifies the runtime composition: bundle manifests and installation, input-contract admission,
 // script runs, startup recovery, running to settlement and read-only replay.
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <sqlite3.h>
 
 import centurion.engine.activity;
@@ -882,7 +883,7 @@ TEST_CASE("a bundle's pools are checked at its start and at each call", "[runtim
     manifest.erase(manifest.find(R"(,"pools")"), std::string_view{R"(,"pools":{"build":2})"}.size());
     fails_with(manifest, "{build = 1}", "states no use of pool build");
   }
-  SECTION("no such pool, too few slots and a wrong type fail the run") {
+  SECTION("a pool the database doesn't have fails the run") {
     fails_with(pooled_manifest, "{nothing = 1}", "there is no pool named nothing");
   }
   SECTION("more than the capacity fails the run") {
@@ -1038,6 +1039,82 @@ TEST_CASE("a worker at its activity limit holds nothing back in a pool's queue",
     return asked.has_value() && *asked == st::pool_request_state::held;
   }));
   REQUIRE(host.stop().has_value());
+}
+
+namespace {
+
+// `test.meet@1`: stays until two attempts run at once, or a while has passed, and notes the most that did.
+class meet_handler final : public centurion::engine::extension::activity_handler {
+  std::shared_ptr<std::atomic<int>> _running;
+  std::shared_ptr<std::atomic<int>> _most;
+
+public:
+  meet_handler(std::shared_ptr<std::atomic<int>> running, std::shared_ptr<std::atomic<int>> most)
+      : _running(std::move(running)), _most(std::move(most)) {
+  }
+
+  auto execute(centurion::engine::async::task_scope& /*owned_work*/, centurion::engine::activity::activity_context context)
+      -> centurion::engine::async::task<centurion::engine::activity::execution_result> override {
+    auto const running = _running->fetch_add(1) + 1;
+    _most->store(std::max(_most->load(), running));
+    for (auto left = 100; left != 0 && _most->load() < 2; --left) {
+      co_await centurion::engine::async::sleep_for(std::chrono::milliseconds{5}, context.cancellation_);
+    }
+    _running->fetch_sub(1);
+    co_return centurion::engine::activity::execution_result{.status_ = centurion::engine::activity::execution_status::succeeded,
+                                                            .result_json_   = R"({"ok":true})",
+                                                            .error_class_   = {},
+                                                            .error_message_ = {},
+                                                            .error_json_    = std::nullopt,
+                                                            .retry_after_   = std::nullopt};
+  }
+};
+
+} // namespace
+
+TEST_CASE("steps of two runs take turns in a pool of one and run together in a pool of two", "[runtime][pool]") {
+  auto const capacity   = GENERATE(1U, 2U);
+  auto       running    = std::make_shared<std::atomic<int>>(0);
+  auto       most       = std::make_shared<std::atomic<int>>(0);
+  auto       executor   = centurion::engine::async::thread_executor{};
+  auto       registry   = std::make_shared<centurion::engine::extension::registry>();
+  auto const descriptor = centurion::engine::extension::activity_descriptor{.namespace_               = "test",
+                                                                            .name_                    = "meet",
+                                                                            .contract_version_        = 1,
+                                                                            .input_schema_digest_     = std::string(64, 'a'),
+                                                                            .result_schema_digest_    = std::string(64, 'a'),
+                                                                            .result_nullable_         = false,
+                                                                            .effect_                  = st::activity_effect::pure,
+                                                                            .required_capabilities_   = {},
+                                                                            .max_concurrent_attempts_ = 4};
+  REQUIRE(
+      registry->register_extension(
+                  descriptor, [running, most] { return std::make_unique<meet_handler>(running, most); }, executor)
+          .has_value());
+  REQUIRE(registry->authorize(descriptor.qualified_name(), {}).has_value());
+  workspace space;
+  auto      options   = space.options();
+  options.pools_      = std::vector<st::pool_definition>{{.name_ = "heavy", .capacity_ = capacity}};
+  options.extensions_ = registry;
+  auto opened         = rt::runtime::open(std::move(options));
+  REQUIRE(opened.has_value());
+  auto& host = *opened;
+  auto  runs = std::vector<std::string>{};
+  for (auto const* name : {"one project", "another project"}) {
+    auto run = rt::start_script_run(
+        host, rt::script_start{.source_         = "return workflow.complete(workflow.activity('a', 'test.meet@1', '{}', "
+                                                  "{uses = {heavy = 1}}))",
+                               .name_           = name,
+                               .engine_version_ = "lua-5.5-v12",
+                               .principal_      = "local"});
+    REQUIRE(run.has_value());
+    runs.push_back(run->id_);
+  }
+  REQUIRE(host.drain().has_value());
+  for (auto const& id : runs) {
+    CHECK(run_of(host, id).status_ == st::run_status::completed);
+  }
+  CHECK(most->load() == static_cast<int>(capacity));
 }
 
 TEST_CASE("a child run is held to its own bundle's pools", "[runtime][pool][bundle][children]") {

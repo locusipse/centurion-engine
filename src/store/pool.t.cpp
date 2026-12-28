@@ -452,6 +452,31 @@ TEST_CASE("an activity keeps one request however many attempts it takes, with al
   sqlite3_finalize(row);
 }
 
+TEST_CASE("waiting for a slot uses no attempt and starts none of its deadlines", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 1}});
+  REQUIRE(e.ask("outside", {{.pool_ = "build", .slots_ = 1}}, 0, 10'000'000) == pool_request_state::held);
+  auto const waiting = e.queue(R"({"build":1})", 1);
+  for (auto const now : {10, 60'000, 3'600'000}) {
+    CHECK_FALSE(e.claim(now, "worker", 4'000'000));
+  }
+  auto const before = e.activities.find(waiting.id_);
+  REQUIRE((before.has_value() && before->has_value()));
+  CHECK((**before).status_ == activity_status::pending);
+  CHECK((**before).attempt_count_ == 0);
+  CHECK_FALSE((**before).lease_expires_at_);
+  CHECK(e.activities.attempts(waiting.id_).value().empty());
+
+  REQUIRE(e.pools.release("outside", at(3'600'001)).has_value());
+  auto const claimed = e.claim(3'600'002, "worker", 100);
+  REQUIRE(claimed);
+  CHECK(claimed->attempt_.ordinal_ == 1);
+  CHECK(claimed->attempt_.started_at_ == at(3'600'002));
+  CHECK(claimed->activity_.lease_expires_at_ == at(3'600'102));
+}
+
 TEST_CASE("a wait for a slot moves the run's deadline, once for waits that overlap", "[store][pool]") {
   testing::memory_database file("pool");
   engine                   e(file.database_path());
@@ -659,6 +684,8 @@ TEST_CASE("workers competing on one database never hold more than the capacity",
           } else {
             most = std::max(most.load(), static_cast<int>(listed->front().held_));
           }
+          // The attempt runs a while, so that others claim beside it.
+          std::this_thread::sleep_for(std::chrono::milliseconds{5});
           auto const settle = complete_activity_request{.activity_id_        = claim.activity_.id_,
                                                         .attempt_id_         = claim.attempt_.id_,
                                                         .worker_id_          = claim.attempt_.worker_id_,
@@ -687,6 +714,7 @@ TEST_CASE("workers competing on one database never hold more than the capacity",
   CHECK_FALSE(broken);
   CHECK(done == activities);
   CHECK(most <= capacity);
+  CHECK(most > 1);
 }
 
 TEST_CASE("cancelling and timing out give a slot and a place in line back", "[store][pool]") {
