@@ -634,6 +634,24 @@ TEST_CASE("a step waiting for a taken slot stops its run's clock while every wor
   CHECK(e.deadline(owner) == 6'000);
 }
 
+TEST_CASE("a slot granted outside a run stops the clock of an older step only full workers serve", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 1}});
+  CHECK_FALSE(e.claim(0, "worker", 100'000));
+  REQUIRE(e.activities.mark_pool_worker_full("worker").has_value());
+  auto const owner = e.run(std::nullopt, 1'000);
+  REQUIRE(e.schedule(owner, R"({"build":1})", 0).has_value());
+  REQUIRE(e.ask("outside", {{.pool_ = "build", .slots_ = 1}}, 10, 100'000) == pool_request_state::held);
+  // Nothing settles the queue again until the caller is done.
+  REQUIRE(e.pools.release("outside", at(5'000)).has_value());
+  auto const claimed = e.claim(5'001, "worker", 100'000);
+  REQUIRE(claimed);
+  CHECK_FALSE(claimed->refusal_);
+  CHECK(e.deadline(owner) == 5'990);
+}
+
 TEST_CASE("a claim and the pools' queue judge a run's bytes by the same reservation", "[store][pool]") {
   testing::memory_database file("pool");
   engine                   e(file.database_path());

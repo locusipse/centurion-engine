@@ -443,25 +443,36 @@ GROUP BY slot.pool
     return std::unexpected(std::move(queue.error()));
   }
 
-  auto         ahead = slot_counts{};
-  json::writer left;
-  left.begin_array();
-  for (auto const& request : *queue) {
-    auto const too_large =
-        std::ranges::any_of(request.uses_, [&](auto const& use) { return use.second > of(*capacities, use.first); });
-    auto const fits    = std::ranges::all_of(request.uses_, [&](auto const& use) {
+  auto const too_large = [&](waiting const& request) {
+    return std::ranges::any_of(request.uses_, [&](auto const& use) { return use.second > of(*capacities, use.first); });
+  };
+  auto const fits = [&](waiting const& request, slot_counts const& ahead) {
+    return std::ranges::all_of(request.uses_, [&](auto const& use) {
       return of(taken, use.first) + of(ahead, use.first) + use.second <= of(*capacities, use.first);
     });
+  };
+  // What a request keeps from those behind it: only while a worker can take it, so a full one holds nothing back.
+  auto const hold_place = [&](waiting const& request, slot_counts& ahead) {
+    if (!too_large(request) && !request.refused_ && request.room_) {
+      for (auto const& [pool, slots] : request.uses_) {
+        ahead[pool] += slots;
+      }
+    }
+  };
+
+  // First the grants to callers outside a run, so that every mark below counts the slots they took.
+  auto ahead     = slot_counts{};
+  auto ungranted = std::vector<waiting const*>{};
+  for (auto const& request : *queue) {
     auto const outside = !request.activity_id_;
-    if (too_large && outside) {
+    if (outside && too_large(request)) {
       // Its capacity was lowered below what it asks: it can never be granted, and its caller hears it is gone.
       if (auto dropped = change(connection, "DELETE FROM pool_requests WHERE position = ?1", {request.position_}); !dropped) {
         return std::unexpected(std::move(dropped.error()));
       }
       continue;
     }
-    auto const refused = too_large || request.refused_;
-    if (outside && fits) {
+    if (outside && fits(request, ahead)) {
       if (auto granted = change(connection, R"sql(
 UPDATE pool_requests
 SET state = 'held', granted_at = ?1, queued_at = coalesce(queued_at, ?1),
@@ -478,18 +489,22 @@ WHERE position = ?2
       observe_pool_grant(connection, request.position_, "caller", now);
       continue;
     }
-    if (!refused && !fits) {
-      if (request.activity_id_) {
-        left.value(*request.activity_id_);
-      }
+    hold_place(request, ahead);
+    ungranted.push_back(&request);
+  }
+
+  ahead.clear();
+  json::writer left;
+  left.begin_array();
+  for (auto const* waiter : ungranted) {
+    auto const& request = *waiter;
+    auto const  refused = too_large(request) || request.refused_;
+    auto const  blocked = !refused && !fits(request, ahead);
+    if (blocked && request.activity_id_) {
+      left.value(*request.activity_id_);
     }
-    auto const for_slot = !refused && !fits && request.ready_;
-    // It keeps its slots from those behind it only while a worker can take it, so a full one holds nothing back.
-    if (!refused && request.room_) {
-      for (auto const& [pool, slots] : request.uses_) {
-        ahead[pool] += slots;
-      }
-    }
+    auto const for_slot = blocked && request.ready_;
+    hold_place(request, ahead);
     if (auto marked = change(connection, R"sql(
 UPDATE pool_requests
 SET queued_at = coalesce(queued_at, ?1),
