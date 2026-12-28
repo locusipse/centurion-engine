@@ -338,10 +338,10 @@ auto scheduler::pass(limits const& bounds) -> std::expected<pass_report, error> 
     }
     ++report.activities_started_;
   }
-  // A worker at its limit claims nothing, so no request may wait behind one that only it could start.
+  // A worker at its limit claims nothing, so no request may be held behind one that only it could start.
   if (p.activity_worker_->active() >= bounds.activities_) {
-    if (auto withdrawn = p.activity_worker_->withdraw_offer(); !withdrawn) {
-      return std::unexpected(store_error("withdraw the worker from the pools", withdrawn.error().message()));
+    if (auto marked = p.activity_worker_->report_full(); !marked) {
+      return std::unexpected(store_error("mark the worker full for the pools", marked.error().message()));
     }
   }
   // Also when nothing more was claimed: what settled above may free or join the pools' queue.

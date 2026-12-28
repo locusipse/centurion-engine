@@ -363,9 +363,9 @@ auto activity_worker::create(store::activity_repository& repository, activity_re
   return activity_worker(repository, registry, std::move(configuration), std::move(clock), std::move(identifiers));
 }
 
-auto activity_worker::withdraw_offer() -> std::expected<void, error> {
-  if (auto withdrawn = _repository->withdraw_pool_worker(_configuration.worker_id_); !withdrawn) {
-    return std::unexpected(error(error_code::store, std::string(withdrawn.error().message())));
+auto activity_worker::report_full() -> std::expected<void, error> {
+  if (auto marked = _repository->mark_pool_worker_full(_configuration.worker_id_); !marked) {
+    return std::unexpected(error(error_code::store, std::string(marked.error().message())));
   }
   return {};
 }

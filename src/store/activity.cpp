@@ -108,23 +108,27 @@ WHERE id = (SELECT run_id FROM activities WHERE id = ?1) AND status = 'waiting_a
   return notified;
 }
 
-// Records what @p request's worker can take now: what it serves, without the types whose limit it already runs.
-// Only where there are pools, and only when it changed or is half way to expiring, so an idle claim writes nothing.
+// Records what @p request's worker serves, which of it it has room for (the types whose limit it doesn't already run),
+// and the bytes it reserves, so that the queue judges a request as this worker's claim will. Only where there are pools,
+// and only when it changed or is half way to expiring, so an idle claim writes nothing.
 auto offer_pool_worker(sqlite3* connection, const claim_activity_request& request) -> std::expected<void, error> {
   statement offer;
   if (auto prepared = offer.prepare(connection, R"sql(
-INSERT INTO pool_workers (worker_id, served_json, contracts_json, expires_at)
-SELECT ?1,
+INSERT INTO pool_workers (worker_id, served_json, room_json, contracts_json, result_bytes, evidence_bytes, expires_at)
+SELECT ?1, ?2,
        (SELECT json_group_array(json(served.value)) FROM json_each(?2) AS served
         WHERE json_extract(served.value, '$[2]') IS NULL
            OR (SELECT count(*) FROM activities AS held
                WHERE held.status = 'running' AND held.lease_owner = ?1
                  AND held.activity_type = json_extract(served.value, '$[0]')) < json_extract(served.value, '$[2]')),
-       ?3, ?4
+       ?3, ?6, ?7, ?4
 WHERE EXISTS (SELECT 1 FROM resource_pools)
 ON CONFLICT (worker_id) DO UPDATE SET
-  served_json = excluded.served_json, contracts_json = excluded.contracts_json, expires_at = excluded.expires_at
-WHERE served_json IS NOT excluded.served_json OR contracts_json IS NOT excluded.contracts_json OR expires_at < ?5
+  served_json = excluded.served_json, room_json = excluded.room_json, contracts_json = excluded.contracts_json,
+  result_bytes = excluded.result_bytes, evidence_bytes = excluded.evidence_bytes, expires_at = excluded.expires_at
+WHERE served_json IS NOT excluded.served_json OR room_json IS NOT excluded.room_json
+  OR contracts_json IS NOT excluded.contracts_json OR result_bytes IS NOT excluded.result_bytes
+  OR evidence_bytes IS NOT excluded.evidence_bytes OR expires_at < ?5
 )sql");
       !prepared) {
     return prepared;
@@ -135,6 +139,14 @@ WHERE served_json IS NOT excluded.served_json OR contracts_json IS NOT excluded.
                                     std::pair{3, std::string_view{contracts}}}) {
     if (auto bound = bind_text(connection, offer.get(), index, text, "bind a pool worker"); !bound) {
       return bound;
+    }
+  }
+  for (auto const& [index, value] :
+       {std::pair{6, request.result_bytes_reservation_}, std::pair{7, request.evidence_bytes_reservation_}}) {
+    auto const bound = value ? sqlite3_bind_int64(offer.get(), index, static_cast<sqlite3_int64>(*value))
+                             : sqlite3_bind_null(offer.get(), index);
+    if (bound != SQLITE_OK) {
+      return std::unexpected(sqlite_error(connection, "bind a pool worker's reservation"));
     }
   }
   auto const half = request.now_ + (request.lease_expires_at_ - request.now_) / 2;
@@ -190,21 +202,21 @@ LIMIT 1
 }
 
 // Gives the claimed attempt the slots its activity asks for, in the claim's transaction, and only while every pool
-// still has them: no more is ever held than a pool's capacity.
+// still has them: no more is ever held than a pool's capacity. False when they are not free.
 auto take_pool_slots(sqlite3* connection, std::string_view activity_id, std::string_view attempt_id, timestamp now)
-    -> std::expected<void, error> {
+    -> std::expected<bool, error> {
   statement find;
   if (auto prepared = find.prepare(
           connection, "SELECT position FROM pool_requests WHERE activity_id = ?1 AND state <> 'released' AND state = 'waiting'");
       !prepared) {
-    return prepared;
+    return std::unexpected(std::move(prepared.error()));
   }
   if (auto bound = bind_text(connection, find.get(), 1, activity_id, "bind activity for its slots"); !bound) {
-    return bound;
+    return std::unexpected(std::move(bound.error()));
   }
   auto const found = sqlite3_step(find.get());
   if (found == SQLITE_DONE) {
-    return {}; // it uses no pool
+    return true; // it uses no pool
   }
   if (found != SQLITE_ROW) {
     return std::unexpected(sqlite_error(connection, "read an activity's slots"));
@@ -224,20 +236,20 @@ WHERE position = ?3 AND NOT EXISTS (
     WHERE holder.state = 'held' AND other.pool = asked.pool), 0) > coalesce(pool.capacity, 0))
 )sql");
       !prepared) {
-    return prepared;
+    return std::unexpected(std::move(prepared.error()));
   }
   if (auto bound = bind_text(connection, take.get(), 1, attempt_id, "bind the attempt taking slots"); !bound) {
-    return bound;
+    return std::unexpected(std::move(bound.error()));
   }
   if (sqlite3_bind_int64(take.get(), 2, to_milliseconds(now)) != SQLITE_OK ||
       sqlite3_bind_int64(take.get(), 3, position) != SQLITE_OK || sqlite3_step(take.get()) != SQLITE_DONE) {
     return std::unexpected(sqlite_error(connection, "take pool slots"));
   }
   if (sqlite3_changes(connection) != 1) {
-    return std::unexpected(error(error_code::conflict, "a pool's slots were taken during the claim"));
+    return false;
   }
   observe_pool_grant(connection, position, "activity", now);
-  return {};
+  return true;
 }
 
 } // namespace
@@ -1316,9 +1328,14 @@ WHERE activity.id = ?1
     }
   }
   if (!refusal) {
-    if (auto taken = take_pool_slots(connection, candidate->id_, request.attempt_id_, request.now_); !taken) {
+    auto const taken = take_pool_slots(connection, candidate->id_, request.attempt_id_, request.now_);
+    if (!taken) {
       rollback(connection);
-      return std::unexpected(std::move(taken.error()));
+      return std::unexpected(taken.error());
+    }
+    if (!*taken) {
+      sqlite3_reset(select.get());
+      return claim_nothing();
     }
   }
   if (auto queue = settle_pool_queue(connection, request.now_); !queue) {

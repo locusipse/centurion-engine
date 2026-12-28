@@ -111,14 +111,16 @@ struct waiting {
   std::int64_t                                      position_{};
   std::optional<std::string>                        activity_id_;
   bool                                              ready_{};   // it could start but for the pools
+  bool                                              room_{};    // and some worker that serves it can take it now
   bool                                              refused_{}; // a claim fails it, whatever the pools hold
   std::vector<std::pair<std::string, std::int64_t>> uses_;
 };
 
-// The queue's waiting requests. An activity is ready when a claim would take it were its slots free: pending, not
-// paused or cancelled, inside its own timeout and its run's budget, and servable by a live worker. One whose run has
-// used up its attempts, deadline or bytes is claimed only to be failed, so it needs no slot. A caller outside a run
-// is always ready: its lease says it is still there.
+// The queue's waiting requests. An activity is ready when it waits for nothing but slots: pending, not paused or
+// cancelled, inside its own timeout and its run's budget, and served by a live worker, whether or not that worker has
+// room. It has room when such a worker could claim it now. The budget is judged by the numbers that worker's claim
+// uses. One a claim fails instead (its run used up its attempts, deadline or bytes) needs no slot. A caller outside a
+// run is always ready and has room: its request says it is there.
 auto read_waiting(sqlite3* connection, std::int64_t now) -> std::expected<std::vector<waiting>, error> {
   auto out = std::vector<waiting>{};
   if (auto read = each(connection, R"sql(
@@ -146,40 +148,63 @@ WITH queued AS (
          budget.run_deadline_at <= coalesce(budget.pool_waiting_since, ?1) AS late,
          budget.settled_attempts + coalesce(outstanding.attempts, 0) >= budget.attempt_ceiling AS spent,
          budget.input_bytes_used + coalesce(outstanding.input_bytes, 0) + queued.input_bytes <= budget.input_bytes_ceiling
-           AND budget.result_bytes_used + coalesce(outstanding.result_bytes, 0)
-               + budget.result_bytes_ceiling / budget.activity_concurrency_ceiling <= budget.result_bytes_ceiling
-           AND budget.evidence_bytes_used + coalesce(outstanding.evidence_bytes, 0)
-               + budget.evidence_bytes_ceiling / budget.activity_concurrency_ceiling <= budget.evidence_bytes_ceiling
-           AS bytes_fit
+           AS input_fits,
+         budget.result_bytes_ceiling - budget.result_bytes_used - coalesce(outstanding.result_bytes, 0) AS result_left,
+         budget.evidence_bytes_ceiling - budget.evidence_bytes_used - coalesce(outstanding.evidence_bytes, 0)
+           AS evidence_left,
+         budget.result_bytes_ceiling / budget.activity_concurrency_ceiling AS result_share,
+         budget.evidence_bytes_ceiling / budget.activity_concurrency_ceiling AS evidence_share
   FROM queued
   LEFT JOIN run_resource_budgets AS budget ON budget.run_id = queued.root_run_id
   LEFT JOIN outstanding ON outstanding.run_id = queued.root_run_id
-)
-SELECT queued.position, queued.activity_id,
-  queued.activity_id IS NULL OR (
+), serving AS (
+  -- Each live worker that serves a queued activity: whether it has room for it, and whether the bytes it reserves fit.
+  SELECT queued.position,
+         EXISTS (SELECT 1 FROM json_each(worker.room_json) AS free
+                 WHERE json_extract(free.value, '$[0]') = queued.activity_type
+                   AND json_extract(free.value, '$[1]') = queued.effect_class) AS room,
+         coalesce(budgeted.input_fits
+           AND coalesce(worker.result_bytes, budgeted.result_share) BETWEEN 1 AND budgeted.result_left
+           AND coalesce(worker.evidence_bytes, budgeted.evidence_share) BETWEEN 1 AND budgeted.evidence_left, 0) AS fits
+  FROM queued
+  INNER JOIN budgeted ON budgeted.position = queued.position
+  INNER JOIN pool_workers AS worker ON worker.expires_at > ?1
+    AND (queued.contract_id IS NULL OR queued.contract_id IN (SELECT value FROM json_each(worker.contracts_json)))
+    AND EXISTS (SELECT 1 FROM json_each(worker.served_json) AS served
+                WHERE json_extract(served.value, '$[0]') = queued.activity_type
+                  AND json_extract(served.value, '$[1]') = queued.effect_class)
+), judged AS (
+  SELECT queued.position, queued.activity_id,
+    queued.activity_id IS NULL AS outside,
     queued.status = 'pending' AND queued.control_intent IS NULL
-    AND queued.cancellation_generation = queued.run_cancellation
-    AND (queued.timeout_at IS NULL OR queued.timeout_at > ?1)
-    AND (budgeted.unbounded = 1 OR (budgeted.has_slot AND budgeted.bytes_fit))
-    AND EXISTS (
-      SELECT 1 FROM pool_workers AS worker, json_each(worker.served_json) AS served
-      WHERE worker.expires_at > ?1
-        AND json_extract(served.value, '$[0]') = queued.activity_type
-        AND json_extract(served.value, '$[1]') = queued.effect_class
-        AND (queued.contract_id IS NULL OR queued.contract_id IN (SELECT value FROM json_each(worker.contracts_json))))
-  ),
-  queued.activity_id IS NOT NULL AND budgeted.unbounded = 0
-    AND (budgeted.late OR budgeted.spent OR (budgeted.attempts = 0 AND NOT budgeted.bytes_fit))
-FROM queued
-INNER JOIN budgeted ON budgeted.position = queued.position
-ORDER BY queued.position
+      AND queued.cancellation_generation = queued.run_cancellation
+      AND (queued.timeout_at IS NULL OR queued.timeout_at > ?1)
+      AND (budgeted.unbounded = 1 OR budgeted.has_slot) AS open,
+    budgeted.unbounded, budgeted.late, budgeted.spent, budgeted.attempts
+  FROM queued
+  INNER JOIN budgeted ON budgeted.position = queued.position
+)
+SELECT judged.position, judged.activity_id,
+  judged.outside OR (judged.open AND EXISTS (
+    SELECT 1 FROM serving WHERE serving.position = judged.position AND (judged.unbounded = 1 OR serving.fits))),
+  judged.outside OR (judged.open AND EXISTS (
+    SELECT 1 FROM serving
+    WHERE serving.position = judged.position AND serving.room AND (judged.unbounded = 1 OR serving.fits))),
+  judged.activity_id IS NOT NULL AND judged.unbounded = 0
+    AND (judged.late OR judged.spent
+      OR (judged.attempts = 0
+        AND EXISTS (SELECT 1 FROM serving WHERE serving.position = judged.position)
+        AND NOT EXISTS (SELECT 1 FROM serving WHERE serving.position = judged.position AND serving.fits)))
+FROM judged
+ORDER BY judged.position
 )sql",
                        {now},
                        [&](sqlite3_stmt* row) {
                          out.push_back({.position_    = sqlite3_column_int64(row, 0),
                                         .activity_id_ = column_optional(row, 1),
                                         .ready_       = sqlite3_column_int(row, 2) != 0,
-                                        .refused_     = sqlite3_column_int(row, 3) != 0,
+                                        .room_        = sqlite3_column_int(row, 3) != 0,
+                                        .refused_     = sqlite3_column_int(row, 4) != 0,
                                         .uses_        = {}});
                        });
       !read) {
@@ -459,8 +484,8 @@ WHERE position = ?2
       }
     }
     auto const for_slot = !refused && !fits && request.ready_;
-    // What it keeps from those behind it.
-    if (!refused && request.ready_) {
+    // It keeps its slots from those behind it only while a worker can take it, so a full one holds nothing back.
+    if (!refused && request.room_) {
       for (auto const& [pool, slots] : request.uses_) {
         ahead[pool] += slots;
       }
@@ -563,22 +588,22 @@ auto valid_pool_name(std::string_view name) noexcept -> bool {
   });
 }
 
-auto activity_repository::withdraw_pool_worker(std::string_view worker_id) -> std::expected<void, error> {
+auto activity_repository::mark_pool_worker_full(std::string_view worker_id) -> std::expected<void, error> {
   if (!_database->is_open()) {
-    return std::unexpected(error(error_code::closed, "cannot withdraw a worker from a closed database"));
+    return std::unexpected(error(error_code::closed, "cannot mark a worker of a closed database"));
   }
   auto* connection = _database->native_handle();
-  auto  offered    = false;
-  // Read first: most passes find nothing to delete and take no write lock.
-  if (auto read = each(connection, "SELECT 1 FROM pool_workers WHERE worker_id = ?1", {worker_id},
-                       [&offered](sqlite3_stmt*) { offered = true; });
+  auto  roomy      = false;
+  // Read first: most passes find nothing to change and take no write lock.
+  if (auto read = each(connection, "SELECT 1 FROM pool_workers WHERE worker_id = ?1 AND room_json <> '[]'", {worker_id},
+                       [&roomy](sqlite3_stmt*) { roomy = true; });
       !read) {
     return read;
   }
-  if (!offered) {
+  if (!roomy) {
     return {};
   }
-  return change(connection, "DELETE FROM pool_workers WHERE worker_id = ?1", {worker_id});
+  return change(connection, "UPDATE pool_workers SET room_json = '[]' WHERE worker_id = ?1", {worker_id});
 }
 
 auto activity_repository::settle_pools(timestamp now) -> std::expected<void, error> {
@@ -760,15 +785,18 @@ auto pool_repository::abandon(std::span<const std::string> holder_ids, timestamp
     return std::unexpected(error(error_code::closed, "cannot let go of requests of a closed database"));
   }
   auto* connection = _database->native_handle();
+  // First, and outside the transaction: whether or not the rest is written, nothing extends these leases again.
+  for (auto const& holder : holder_ids) {
+    if (auto forgotten = forget(connection, holder); !forgotten) {
+      return forgotten;
+    }
+  }
   return settled(connection, now, [&]() -> std::expected<void, error> {
     for (auto const& holder : holder_ids) {
       if (auto left = change(connection, "DELETE FROM pool_requests WHERE holder_id = ?1 AND state = 'waiting'",
                              {std::string_view{holder}});
           !left) {
         return left;
-      }
-      if (auto forgotten = forget(connection, holder); !forgotten) {
-        return forgotten;
       }
     }
     return {};
@@ -780,10 +808,12 @@ auto pool_repository::release(std::string_view holder_id, timestamp now) -> std:
     return std::unexpected(error(error_code::closed, "cannot release slots of a closed database"));
   }
   auto* connection = _database->native_handle();
+  // First, and outside the transaction: a caller that is gone has its lease as the last resort, so nothing may
+  // extend it, also when the write below fails.
+  if (auto forgotten = forget(connection, holder_id); !forgotten) {
+    return forgotten;
+  }
   return settled(connection, now, [&]() -> std::expected<void, error> {
-    if (auto forgotten = forget(connection, holder_id); !forgotten) {
-      return forgotten;
-    }
     return change(connection, "DELETE FROM pool_requests WHERE holder_id = ?1", {holder_id});
   });
 }

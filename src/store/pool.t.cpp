@@ -1,6 +1,7 @@
 // Verifies pools of slots: the capacity, the queue's order, what gives a slot back, and the run deadline that a wait
 // for a slot moves.
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <sqlite3.h>
 
 import centurion.engine.crypto;
@@ -577,6 +578,116 @@ TEST_CASE("a request with a connected caller outlives a stall longer than its le
     CHECK_FALSE(e.pools.state("holder").has_value());
     CHECK(e.pools.state("next") == pool_request_state::held);
   }
+}
+
+TEST_CASE("a release that can't be written still lets the lease end the request", "[store][pool]") {
+  testing::file_database file("pool");
+  engine                 e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 1}});
+  auto daemon = database::open(options{.path_ = file.database_path(), .busy_timeout_ = milliseconds{20}, .create_ = false});
+  REQUIRE(daemon.has_value());
+  pool_repository     pools(*daemon);
+  activity_repository activities(*daemon);
+  REQUIRE(pools
+              .request(pool_request{.holder_id_        = "gone",
+                                    .label_            = "a command",
+                                    .uses_             = {{.pool_ = "build", .slots_ = 1}},
+                                    .now_              = at(0),
+                                    .lease_expires_at_ = at(100)})
+              .has_value());
+  REQUIRE(pools.attend("gone", milliseconds{100}).has_value());
+  auto const stop = GENERATE(false, true);
+
+  // Another process holds the database for longer than the daemon waits.
+  REQUIRE(sqlite3_exec(e.connection.native_handle(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
+  if (stop) {
+    CHECK_FALSE(pools.abandon(std::vector<std::string>{"gone"}, at(10)).has_value());
+  } else {
+    CHECK_FALSE(pools.release("gone", at(10)).has_value());
+  }
+  REQUIRE(sqlite3_exec(e.connection.native_handle(), "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK);
+
+  REQUIRE(activities.settle_pools(at(10'000)).has_value());
+  CHECK_FALSE(pools.state("gone").has_value());
+}
+
+TEST_CASE("a step waiting for a taken slot stops its run's clock while every worker is full", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 2}});
+  REQUIRE(e.ask("outside", {{.pool_ = "build", .slots_ = 1}}, 0, 100'000) == pool_request_state::held);
+  auto const owner = e.run(std::nullopt, 1'000);
+  REQUIRE(e.schedule(owner, R"({"build":2})", 0).has_value());
+  CHECK_FALSE(e.claim(0, "worker", 100'000));
+  REQUIRE(e.activities.mark_pool_worker_full("worker").has_value());
+  REQUIRE(e.activities.settle_pools(at(10)).has_value());
+  CHECK(e.pool("build", 10).waiters_.front().waits_for_slot_);
+  // It holds nothing back meanwhile: the free slot goes to one that asked after it.
+  CHECK(e.ask("later", {{.pool_ = "build", .slots_ = 1}}, 20, 100'000) == pool_request_state::held);
+  REQUIRE(e.pools.release("later", at(30)).has_value());
+  REQUIRE(e.pools.release("outside", at(5'000)).has_value());
+  auto const claimed = e.claim(5'001, "worker", 100'000);
+  REQUIRE(claimed);
+  CHECK_FALSE(claimed->refusal_);
+  CHECK(e.deadline(owner) == 6'000);
+}
+
+TEST_CASE("a claim and the pools' queue judge a run's bytes by the same reservation", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 1}});
+  // With a ceiling of one attempt, an attempt's default share is every byte, which no longer fits after the first.
+  auto const owner = e.run(std::nullopt, 60'000, 1);
+  REQUIRE(e.schedule(e.run(owner), "", 1).has_value());
+  auto const first = e.claim(2);
+  REQUIRE(first);
+  e.complete(*first, 3);
+  REQUIRE(e.ask("outside", {{.pool_ = "build", .slots_ = 1}}, 4, 100'000) == pool_request_state::held);
+  REQUIRE(e.schedule(e.run(owner), R"({"build":1})", 5).has_value());
+  CHECK_FALSE(e.claim(10));
+  CHECK(e.pool("build", 11).waiters_.front().waits_for_slot_);
+  REQUIRE(e.pools.release("outside", at(20)).has_value());
+  auto const claimed = e.claim(21);
+  REQUIRE(claimed);
+  CHECK_FALSE(claimed->refusal_);
+  CHECK(e.pool("build", 22).held_ == 1);
+}
+
+TEST_CASE("the pools' migration applied again keeps every activity to its pools", "[store][pool][schema]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 1}});
+  e.queue(R"({"build":1})", 1);
+  auto const retried = e.queue(R"({"build":1})", 2);
+  auto const waiting = e.queue(R"({"build":1})", 3);
+  auto const first   = e.claim(10);
+  REQUIRE(first);
+  e.fail(*first, 11, 1'000);
+  auto const second = e.claim(12);
+  REQUIRE(second);
+  REQUIRE(second->activity_.id_ == retried.id_);
+
+  auto migrations = engine_migrations();
+  REQUIRE(migrations.has_value());
+  REQUIRE(migrations->revert(e.connection).has_value());
+  REQUIRE(migrate(e.connection).has_value());
+  e.set({{.name_ = "build", .capacity_ = 1}}, 20);
+
+  // The running one holds its slot again, so nothing else starts until it ends.
+  CHECK(e.pool("build", 21).held_ == 1);
+  CHECK_FALSE(e.claim(22));
+  e.complete(*second, 23);
+  auto const third = e.claim(24);
+  REQUIRE(third);
+  CHECK(third->activity_.id_ == waiting.id_);
+  e.complete(*third, 25);
+  REQUIRE(e.activities.fire_due_timers(at(1'000)).has_value());
+  REQUIRE(e.claim(1'001));
+  CHECK(e.pool("build", 1'002).held_ == 1);
 }
 
 TEST_CASE("a request for two pools takes both or neither, so two cannot deadlock", "[store][pool]") {

@@ -403,7 +403,11 @@ erDiagram
   }
   pool_workers {
     text worker_id PK
-    text served_json
+    text served_json "what it serves"
+    text room_json "what it has room for now"
+    text contracts_json
+    integer result_bytes "what it reserves, when it says"
+    integer evidence_bytes
     integer expires_at
   }
   workflow_bundle_pools {

@@ -372,31 +372,40 @@ full.
 callers, in the order they asked: an activity when it is scheduled. One that
 returns to pending after a retry's backoff goes to the back. One that returns
 because its attempt's lease was released or lost, or after a reconciliation,
-keeps its place, so the oldest work goes first again. A request starts when, for every pool it
-names, the slots held, plus those of every older request that is *ready*, plus
-its own, are within the capacity. Nothing passes an older ready request, so
-one that asks every slot of a pool is not starved by small ones. A request is
-ready unless it waits for something else than a slot, and one that isn't ready
-holds nothing back and keeps its place:
+keeps its place, so the oldest work goes first again.
 
-- its run is paused, cancelled or stopping;
-- its `timeout_ms` has passed;
-- its run is at its own activity concurrency ceiling, or its bytes are all
-  reserved, or its budget can never admit it (it is then claimed only to be
-  failed);
-- no worker that has claimed or renewed a lease within one lease serves its
-  type and effect class. A worker that runs as many activities as it may, or as
-  many of that type, serves none until one ends, and others may pass it
-  meanwhile.
+The whole rule, for a waiting request:
 
-An outside caller is ready while its request exists. A request takes every pool it
-names at once, so two requests cannot deadlock. A holder that waits for a
+- It is **ready** when it waits for nothing but slots. An activity is not ready
+  while its run is paused, cancelled or stopping; once its `timeout_ms` has
+  passed; while its run is at its own activity concurrency ceiling or its bytes
+  are all reserved; when its budget can never admit it (it is then claimed only
+  to be failed); or while no worker that has claimed or renewed a lease within
+  one lease serves its type and effect class. An outside caller is ready while
+  its request exists.
+- It **holds its place** when it is ready and a worker that serves it has room:
+  fewer activities than it may run at once, in all and of that type. A caller
+  outside a run always has room.
+- It **starts** when, for every pool it names, the slots held, plus those of
+  every older request that holds its place, plus its own, are within the
+  capacity, and, for an activity, a worker with room claims it.
+- It **waits for a slot** while it is ready and that sum is over a capacity,
+  whether or not a worker has room. Only then does the run's deadline stand
+  still.
+
+So nothing passes an older request that could start once slots are free, and one
+that asks every slot of a pool is not starved by small ones. One that isn't
+ready, or that only full workers serve, holds nothing back and keeps its place:
+others may pass it until it holds its place again. A request takes every pool
+it names at once, so two requests cannot deadlock. A holder that waits for a
 second request can: a step that holds `build` and runs a program that asks for
 `build` again from outside may wait for itself. Ask for everything in one
-call.
+call. A remote worker serves a contract only while it holds an attempt of it or
+asks for work, so while it is busy with other contracts a step for this one is
+not ready.
 
 **The run's deadline** stands still while any activity of the run's tree waits
-for a slot and could start but for it: it moves by that time, counted once
+for a slot, as above: it moves by that time, counted once
 however many wait at once, also while other activities of the run are
 running. Time spent waiting for anything else does not move it, and a restart
 loses nothing. A call's own `timeout_ms` does not move: it counts from

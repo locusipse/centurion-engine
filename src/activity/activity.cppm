@@ -229,11 +229,11 @@ public:
   auto dispatch_one(async::task_scope& scope) -> std::expected<bool, error>;
 
   /**
-   * @brief Say that this worker takes nothing now, so that a pool's queue doesn't wait for it. Its owner calls this
-   *        when the worker runs as many activities as it may; the next `dispatch_one` says again what it serves.
+   * @brief Say that this worker takes nothing now, so that a pool's queue holds nothing back for it. Its owner calls
+   *        this when the worker runs as many activities as it may; the next `dispatch_one` says where it has room.
    * @return Success, or a store error.
    */
-  auto withdraw_offer() -> std::expected<void, error>;
+  auto report_full() -> std::expected<void, error>;
 
   /**
    * @brief Request cooperative stop for live activities owned by one run.

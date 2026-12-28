@@ -48,12 +48,17 @@ CREATE INDEX pool_requests_lease_idx ON pool_requests (lease_expires_at) WHERE l
 CREATE INDEX pool_requests_blocked_idx ON pool_requests (position) WHERE blocked_since IS NOT NULL;
 CREATE INDEX pool_requests_attempt_idx ON pool_requests (attempt_id) WHERE state = 'held';
 
--- What each worker can take now, so that a request no worker can take holds
--- nothing back. Refreshed by claims and heartbeats; it expires like a lease.
+-- What each worker serves (`served_json`), which of it it has room for now
+-- (`room_json`), and the bytes it reserves for an attempt, when it sets them. A
+-- request is waiting for a slot while a worker serves it, and holds its place
+-- while one has room. Refreshed by claims and heartbeats; it expires like a lease.
 CREATE TABLE pool_workers (
   worker_id text primary key not null,
   served_json text not null check (json_valid(served_json)),
+  room_json text not null check (json_valid(room_json)),
   contracts_json text not null check (json_valid(contracts_json)),
+  result_bytes integer,
+  evidence_bytes integer,
   expires_at integer not null
 ) without rowid;
 
@@ -128,3 +133,23 @@ BEGIN
   UPDATE pool_requests SET state = 'released', released_at = new.completed_at
   WHERE attempt_id = new.id AND state = 'held';
 END;
+
+-- Activities that name pools already, as after this migration was reverted: each
+-- gets its request again, so none passes a pool. A waiting one joins the line, a
+-- running one holds its slots, and the others keep theirs for when they return.
+INSERT INTO pool_requests (activity_id, attempt_id, state, queued_at, granted_at)
+SELECT activity.id, attempt.id,
+  CASE activity.status WHEN 'pending' THEN 'waiting' WHEN 'running' THEN 'held' ELSE 'released' END,
+  CASE activity.status WHEN 'pending' THEN activity.created_at END,
+  attempt.started_at
+FROM activities AS activity
+LEFT JOIN activity_attempts AS attempt ON attempt.activity_id = activity.id AND attempt.status = 'running'
+WHERE activity.status IN ('pending', 'running', 'waiting_retry', 'reconciliation_required')
+  AND json_type(activity.retry_policy_json, '$.uses') = 'object'
+ORDER BY activity.created_at, activity.id;
+
+INSERT INTO pool_request_slots (position, pool, slots)
+SELECT request.position, uses.key, uses.value
+FROM pool_requests AS request
+INNER JOIN activities AS activity ON activity.id = request.activity_id,
+  json_each(activity.retry_policy_json, '$.uses') AS uses;
