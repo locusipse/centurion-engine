@@ -93,9 +93,8 @@ using slot_counts = std::map<std::string, std::int64_t, std::less<>>;
 
 auto read_capacities(sqlite3* connection) -> std::expected<slot_counts, error> {
   auto out = slot_counts{};
-  if (auto read =
-          each(connection, "SELECT name, capacity FROM resource_pools", {},
-               [&](sqlite3_stmt* row) { out.emplace(column_text(row, 0), sqlite3_column_int64(row, 1)); });
+  if (auto read = each(connection, "SELECT name, capacity FROM resource_pools", {},
+                       [&](sqlite3_stmt* row) { out.emplace(column_text(row, 0), sqlite3_column_int64(row, 1)); });
       !read) {
     return std::unexpected(std::move(read.error()));
   }
@@ -257,14 +256,13 @@ auto settled(sqlite3* connection, timestamp now, std::invocable auto&& body) -> 
   return transaction.commit("commit a pool change");
 }
 
-auto read_state(sqlite3* connection, std::string_view holder_id, std::int64_t now)
-    -> std::expected<pool_request_state, error> {
+auto read_state(sqlite3* connection, std::string_view holder_id, std::int64_t now) -> std::expected<pool_request_state, error> {
   auto state = std::optional<pool_request_state>{};
-  if (auto read = each(connection, "SELECT state FROM pool_requests WHERE holder_id = ?1 AND lease_expires_at > ?2",
-                       {holder_id, now},
-                       [&](sqlite3_stmt* row) {
-                         state = column_text(row, 0) == "held" ? pool_request_state::held : pool_request_state::waiting;
-                       });
+  if (auto read =
+          each(connection, "SELECT state FROM pool_requests WHERE holder_id = ?1 AND lease_expires_at > ?2", {holder_id, now},
+               [&](sqlite3_stmt* row) {
+                 state = column_text(row, 0) == "held" ? pool_request_state::held : pool_request_state::waiting;
+               });
       !read) {
     return std::unexpected(std::move(read.error()));
   }
@@ -304,13 +302,13 @@ WHERE request.position = ?1
                          }));
   after_commit(connection, [grants = std::move(grants), holder = std::string{holder}, now] {
     for (auto const& [pool, waited] : grants) {
-      telemetry::emit(telemetry::metric_point{.name_       = "engine.pool.wait",
-                                              .unit_       = "ms",
-                                              .instrument_ = telemetry::instrument::histogram,
-                                              .value_      = waited,
-                                              .attributes_ = {{.key_ = "pool", .value_ = pool},
-                                                              {.key_ = "holder", .value_ = holder}},
-                                              .time_       = now});
+      telemetry::emit(
+          telemetry::metric_point{.name_       = "engine.pool.wait",
+                                  .unit_       = "ms",
+                                  .instrument_ = telemetry::instrument::histogram,
+                                  .value_      = waited,
+                                  .attributes_ = {{.key_ = "pool", .value_ = pool}, {.key_ = "holder", .value_ = holder}},
+                                  .time_       = now});
     }
   });
 }
@@ -358,13 +356,13 @@ GROUP BY slot.pool
     return std::unexpected(std::move(queue.error()));
   }
 
-  auto       ahead = slot_counts{};
+  auto         ahead = slot_counts{};
   json::writer left;
   left.begin_array();
   for (auto const& request : *queue) {
-    auto const too_large = std::ranges::any_of(
-        request.uses_, [&](auto const& use) { return use.second > of(*capacities, use.first); });
-    auto const fits = std::ranges::all_of(request.uses_, [&](auto const& use) {
+    auto const too_large =
+        std::ranges::any_of(request.uses_, [&](auto const& use) { return use.second > of(*capacities, use.first); });
+    auto const fits    = std::ranges::all_of(request.uses_, [&](auto const& use) {
       return of(taken, use.first) + of(ahead, use.first) + use.second <= of(*capacities, use.first);
     });
     auto const outside = !request.activity_id_;
@@ -588,8 +586,7 @@ auto pool_repository::request(const pool_request& request) -> std::expected<pool
       }
       if (std::int64_t{use.slots_} > of(*capacities, use.pool_)) {
         return std::unexpected(error(error_code::invalid_data, std::format("pool {} has {} slots, fewer than the {} asked",
-                                                                           use.pool_, of(*capacities, use.pool_),
-                                                                           use.slots_)));
+                                                                           use.pool_, of(*capacities, use.pool_), use.slots_)));
       }
     }
     auto const now = to_milliseconds(request.now_);
@@ -626,9 +623,8 @@ auto pool_repository::renew(std::string_view holder_id, timestamp now, timestamp
   }
   auto* connection = _database->native_handle();
   auto  renewed    = settled(connection, now, [&] {
-    return change(connection,
-                      "UPDATE pool_requests SET lease_expires_at = ?1 WHERE holder_id = ?2 AND lease_expires_at > ?3",
-                      {to_milliseconds(lease_expires_at), holder_id, to_milliseconds(now)});
+    return change(connection, "UPDATE pool_requests SET lease_expires_at = ?1 WHERE holder_id = ?2 AND lease_expires_at > ?3",
+                  {to_milliseconds(lease_expires_at), holder_id, to_milliseconds(now)});
   });
   if (!renewed) {
     return std::unexpected(std::move(renewed.error()));
@@ -648,9 +644,8 @@ auto pool_repository::release(std::string_view holder_id, timestamp now) -> std:
     return std::unexpected(error(error_code::closed, "cannot release slots of a closed database"));
   }
   auto* connection = _database->native_handle();
-  return settled(connection, now, [&] {
-    return change(connection, "DELETE FROM pool_requests WHERE holder_id = ?1", {holder_id});
-  });
+  return settled(connection, now,
+                 [&] { return change(connection, "DELETE FROM pool_requests WHERE holder_id = ?1", {holder_id}); });
 }
 
 auto pool_repository::list(timestamp now) const -> std::expected<std::vector<pool_state>, error> {

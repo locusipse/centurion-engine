@@ -727,3 +727,187 @@ TEST_CASE("a run paused while it waits on an answer resumes to waiting on it", "
   CHECK(drained.has_value());
   CHECK(read().status_ == st::run_status::waiting_user);
 }
+
+namespace {
+
+// The registry that serves `test.work@1`, and what runs it; declared before the runtime that uses it.
+struct work_extension {
+  centurion::engine::async::thread_executor               executor_;
+  std::shared_ptr<centurion::engine::extension::registry> registry_{std::make_shared<centurion::engine::extension::registry>()};
+
+  work_extension() {
+    auto const digest     = std::string(64, 'a');
+    auto const descriptor = centurion::engine::extension::activity_descriptor{.namespace_             = "test",
+                                                                              .name_                  = "work",
+                                                                              .contract_version_      = 1,
+                                                                              .input_schema_digest_   = digest,
+                                                                              .result_schema_digest_  = digest,
+                                                                              .result_nullable_       = false,
+                                                                              .effect_                = st::activity_effect::pure,
+                                                                              .required_capabilities_ = {},
+                                                                              .max_concurrent_attempts_ = 4};
+    REQUIRE(registry_
+                ->register_extension(
+                    descriptor, [] { return std::make_unique<wait_handler>(std::make_shared<std::atomic<int>>()); }, executor_)
+                .has_value());
+    REQUIRE(registry_->authorize(descriptor.qualified_name(), {}).has_value());
+  }
+};
+
+auto with_pools(workspace const& space, std::vector<st::pool_definition> pools, work_extension const& work) -> rt::runtime {
+  auto options        = space.options();
+  options.pools_      = std::move(pools);
+  options.extensions_ = work.registry_;
+  auto opened         = rt::runtime::open(std::move(options));
+  REQUIRE(opened.has_value());
+  return std::move(*opened);
+}
+
+constexpr std::string_view pooled_manifest =
+    R"({"schema_version":1,"name":"pooled","version":1,"entry":"main.lua","lua_version":"5.5",)"
+    R"("engine_version":"lua-5.5-v12","input_contract":{"schema_version":1,"additional_properties":false,"required":{}},)"
+    R"("authorized_principals":["local"],"pools":{"build":2}})";
+
+auto install_pooled(workspace const& space, rt::runtime& host, std::string_view manifest, std::string_view uses) -> void {
+  space.write("bundles/pooled/bundle.json", manifest);
+  space.write("bundles/pooled/main.lua",
+              std::format("return workflow.complete(workflow.activity('a', 'test.work@1', '{{}}', {{uses = {}}}))\n", uses));
+  auto installed =
+      rt::install_bundles(host.bundles(), space.path() / "bundles", [&host] { return host.new_identifier(); }, rt::utc_now());
+  INFO((installed ? std::string_view{} : installed.error().message()));
+  REQUIRE(installed.has_value());
+}
+
+auto start_pooled(rt::runtime& host, std::string key) -> std::expected<st::workflow_run, rt::error> {
+  return rt::start_bundle_run(
+      host, rt::bundle_start{.name_ = "pooled", .input_json_ = "{}", .principal_ = "local", .request_key_ = std::move(key)});
+}
+
+auto run_of(rt::runtime& host, std::string_view id) -> st::workflow_run {
+  auto run = host.workflows().run(id);
+  REQUIRE((run.has_value() && run->has_value()));
+  return **run;
+}
+
+} // namespace
+
+TEST_CASE("the host's pools are the database's, and a host that names none leaves them", "[runtime][pool]") {
+  workspace      space;
+  work_extension work;
+  {
+    auto host = with_pools(space, {{.name_ = "build", .capacity_ = 2}, {.name_ = "disk", .capacity_ = 1}}, work);
+  }
+  {
+    auto       host   = open(space);
+    auto const listed = host.pools().list(rt::utc_now());
+    REQUIRE(listed.has_value());
+    CHECK(listed->size() == 2);
+  }
+  auto       host   = with_pools(space, {{.name_ = "build", .capacity_ = 4}}, work);
+  auto const listed = host.pools().list(rt::utc_now());
+  REQUIRE(listed.has_value());
+  REQUIRE(listed->size() == 1);
+  CHECK(listed->front().capacity_ == 4);
+
+  auto options   = space.options();
+  options.pools_ = std::vector<st::pool_definition>{{.name_ = "No Good", .capacity_ = 1}};
+  auto refused   = rt::runtime::open(std::move(options));
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == rt::error_code::invalid);
+}
+
+TEST_CASE("a bundle's pools are checked at its start and at each call", "[runtime][pool][bundle]") {
+  CHECK_FALSE(rt::parse_bundle_manifest(
+                  R"({"schema_version":1,"name":"a","version":1,"entry":"m.lua","lua_version":"5.5",)"
+                  R"("engine_version":"lua-5.5-v12","input_contract":{},"authorized_principals":[],"pools":{"build":0}})")
+                  .has_value());
+  workspace      space;
+  work_extension work;
+
+  SECTION("a host without the pool refuses the start, naming it") {
+    auto host = open(space);
+    install_pooled(space, host, pooled_manifest, "{build = 1}");
+    auto refused = start_pooled(host, "k1");
+    INFO((refused ? std::string_view{} : refused.error().message()));
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().message().starts_with("pool_unavailable\n"));
+    CHECK(refused.error().message().find("build") != std::string_view::npos);
+  }
+  SECTION("a call within the manifest waits while the slots are taken, and runs once they are free") {
+    auto host = with_pools(space, {{.name_ = "build", .capacity_ = 4}}, work);
+    install_pooled(space, host, pooled_manifest, "{build = 2}");
+    REQUIRE(host.pools()
+                .request(st::pool_request{.holder_id_        = "outside",
+                                          .label_            = "a command",
+                                          .uses_             = {{.pool_ = "build", .slots_ = 3}},
+                                          .now_              = rt::utc_now(),
+                                          .lease_expires_at_ = rt::utc_now() + std::chrono::minutes{5}})
+                .has_value());
+    auto run = start_pooled(host, "k1");
+    INFO((run ? std::string_view{} : run.error().message()));
+    REQUIRE(run.has_value());
+    REQUIRE(host.drain().has_value());
+    CHECK(run_of(host, run->id_).status_ == st::run_status::waiting_activity);
+    auto const listed = host.pools().list(rt::utc_now());
+    REQUIRE(listed.has_value());
+    REQUIRE(listed->front().waiters_.size() == 1);
+    CHECK(listed->front().waiters_.front().slots_ == 2);
+    CHECK(listed->front().waiters_.front().waits_for_slot_);
+    REQUIRE(host.pools().release("outside", rt::utc_now()).has_value());
+    REQUIRE(host.drain().has_value());
+    CHECK(run_of(host, run->id_).status_ == st::run_status::completed);
+    CHECK(host.pools().list(rt::utc_now())->front().held_ == 0);
+  }
+  auto const fails_with = [&space, &work](std::string_view manifest, std::string_view uses, std::string_view why) {
+    auto host = with_pools(space, {{.name_ = "build", .capacity_ = 4}, {.name_ = "disk", .capacity_ = 4}}, work);
+    install_pooled(space, host, manifest, uses);
+    auto run = start_pooled(host, "k1");
+    INFO((run ? std::string_view{} : run.error().message()));
+    REQUIRE(run.has_value());
+    REQUIRE(host.drain().has_value());
+    auto const ended = run_of(host, run->id_);
+    CHECK(ended.status_ == st::run_status::failed);
+    INFO(ended.error_json_.value_or(""));
+    CHECK(ended.error_json_.value_or("").find(why) != std::string::npos);
+  };
+  SECTION("more than the manifest states fails the run") {
+    fails_with(pooled_manifest, "{build = 3}", "more than the 2 the bundle's manifest states");
+  }
+  SECTION("a pool the manifest doesn't state fails the run") {
+    fails_with(pooled_manifest, "{disk = 1}", "states no use of pool disk");
+  }
+  SECTION("a bundle without a pools line can't use pools") {
+    auto manifest = std::string{pooled_manifest};
+    manifest.erase(manifest.find(R"(,"pools")"), std::string_view{R"(,"pools":{"build":2})"}.size());
+    fails_with(manifest, "{build = 1}", "states no use of pool build");
+  }
+  SECTION("no such pool, too few slots and a wrong type fail the run") {
+    fails_with(pooled_manifest, "{nothing = 1}", "there is no pool named nothing");
+  }
+  SECTION("more than the capacity fails the run") {
+    fails_with(pooled_manifest, "{build = 5}", "more than the pool's capacity of 4");
+  }
+  SECTION("no slots fails the run") {
+    fails_with(pooled_manifest, "{build = 0}", "uses.build must be an integer");
+  }
+  SECTION("a wrong type fails the run") {
+    fails_with(pooled_manifest, "'build'", "uses must be a table");
+  }
+}
+
+TEST_CASE("an engine version without pools refuses the option as an unknown one", "[runtime][pool][script]") {
+  workspace      space;
+  work_extension work;
+  auto           host = with_pools(space, {{.name_ = "build", .capacity_ = 1}}, work);
+  auto           run  = rt::start_script_run(
+      host,
+      rt::script_start{.source_ = "return workflow.complete(workflow.activity('a', 'test.work@1', '{}', {uses = {build = 1}}))",
+                       .name_   = "old",
+                       .engine_version_ = "lua-5.5-v11",
+                       .principal_      = "local"});
+  REQUIRE(run.has_value());
+  REQUIRE(host.drain().has_value());
+  auto const ended = run_of(host, run->id_);
+  CHECK(ended.status_ == st::run_status::failed);
+  CHECK(ended.error_json_.value_or("").find("unknown option uses") != std::string::npos);
+}

@@ -271,4 +271,128 @@ auto hold::release() -> std::expected<void, error> {
   return {};
 }
 
+namespace {
+
+// The string member @p key of a result, or empty.
+auto result_text(std::string_view result_json, std::string_view key) -> std::string {
+  auto const document = json::document::parse(result_json);
+  if (!document) {
+    return {};
+  }
+  auto const found = document->at_key(key).and_then([](json::value const& value) { return value.get<std::string_view>(); });
+  return found ? std::string{*found} : std::string{};
+}
+
+auto request_args(std::string_view request_id) -> std::expected<std::string, error> {
+  auto args = json::writer{};
+  args.begin_object().key("request_id").value(request_id).end_object();
+  auto text = args.finish();
+  if (!text) {
+    return std::unexpected(error{error_code::invalid, std::string{text.error().message()}});
+  }
+  return std::move(*text);
+}
+
+} // namespace
+
+pool_slot::pool_slot(connection held_on, std::string id) noexcept : _connection(std::move(held_on)), _id(std::move(id)) {
+}
+
+auto pool_slot::take(connection held_on, std::vector<pool_use> const& uses, std::string_view label, std::stop_token stop,
+                     std::chrono::milliseconds poll) -> std::expected<pool_slot, error> {
+  auto args = json::writer{};
+  args.begin_object().key("label").value(label).key("uses").begin_object();
+  for (auto const& use : uses) {
+    args.key(use.pool_).value(std::uint64_t{use.slots_});
+  }
+  args.end_object().end_object();
+  auto args_json = args.finish();
+  if (!args_json) {
+    return std::unexpected(error{error_code::invalid, std::string{args_json.error().message()}});
+  }
+  auto answer = held_on.call("pool.acquire", *args_json);
+  if (!answer) {
+    return std::unexpected(answer.error());
+  }
+  auto id = result_text(*answer, "request_id");
+  if (id.empty()) {
+    return std::unexpected(error{error_code::protocol, "the daemon's pool.acquire result names no request_id"});
+  }
+  auto state = result_text(*answer, "state");
+  // From here the object gives the request back on every way out.
+  auto out    = pool_slot{std::move(held_on), std::move(id)};
+  auto asking = request_args(out._id);
+  if (!asking) {
+    return std::unexpected(asking.error());
+  }
+  std::mutex                  mutex;
+  std::condition_variable_any stopped;
+  while (state != "held") {
+    {
+      auto lock = std::unique_lock{mutex};
+      stopped.wait_for(lock, stop, poll, [] { return false; });
+    }
+    if (stop.stop_requested()) {
+      return std::unexpected(error{error_code::timeout, "stopped waiting for a slot"});
+    }
+    auto seen = out._connection.call("pool.status", *asking);
+    if (!seen) {
+      return std::unexpected(seen.error());
+    }
+    state = result_text(*seen, "state");
+  }
+  return out;
+}
+
+pool_slot::~pool_slot() {
+  static_cast<void>(release());
+}
+
+pool_slot::pool_slot(pool_slot&& other) noexcept : _connection(std::move(other._connection)), _id(std::exchange(other._id, {})) {
+}
+
+auto pool_slot::operator=(pool_slot&& other) noexcept -> pool_slot& {
+  if (this != &other) {
+    static_cast<void>(release());
+    _connection = std::move(other._connection);
+    _id         = std::exchange(other._id, {});
+  }
+  return *this;
+}
+
+auto pool_slot::id() const noexcept -> std::string const& {
+  return _id;
+}
+
+auto pool_slot::check() -> std::expected<void, error> {
+  auto args = request_args(_id);
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto answer = _connection.call("pool.status", *args);
+  if (!answer) {
+    return std::unexpected(answer.error());
+  }
+  if (result_text(*answer, "state") != "held") {
+    return std::unexpected(error{error_code::not_found, "the slots are not held"});
+  }
+  return {};
+}
+
+auto pool_slot::release() -> std::expected<void, error> {
+  if (_id.empty()) {
+    return {};
+  }
+  auto args = request_args(_id);
+  _id       = {};
+  if (!args) {
+    return std::unexpected(args.error());
+  }
+  auto answer = _connection.call("pool.release", *args, release_timeout);
+  if (!answer) {
+    return std::unexpected(answer.error());
+  }
+  return {};
+}
+
 } // namespace centurion::engine::client

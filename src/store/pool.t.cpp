@@ -68,19 +68,19 @@ struct engine {
 
   // The admission policy of a root run, whose fingerprint binds its budget.
   static auto policy(std::int64_t deadline_ms, int concurrency) -> std::string {
-    auto const fingerprint = centurion::engine::crypto::sha256_hex(std::format(
-        "startup_timeout=30000;idle_grace=60000;graceful_shutdown=30000;force_stop_grace=5000;input_bytes=1048576;"
-        "result_bytes=1048576;evidence_bytes=1048576;activity_concurrency={};attempt_ceiling=16;run_deadline={};"
-        "token_limit=none;",
-        concurrency, deadline_ms));
+    auto const fingerprint = centurion::engine::crypto::sha256_hex(
+        std::format("startup_timeout=30000;idle_grace=60000;graceful_shutdown=30000;force_stop_grace=5000;input_bytes=1048576;"
+                    "result_bytes=1048576;evidence_bytes=1048576;activity_concurrency={};attempt_ceiling=16;run_deadline={};"
+                    "token_limit=none;",
+                    concurrency, deadline_ms));
     return std::format(
         R"json({{"fingerprint":"{}","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{{"activity_concurrency":"defaults","attempt_ceiling":"defaults","evidence_bytes":"defaults","force_stop_grace":"defaults","graceful_shutdown":"defaults","idle_grace":"defaults","input_bytes":"defaults","result_bytes":"defaults","run_deadline":"defaults","startup_timeout":"defaults","token_limit":"defaults"}},"startup_timeout_ms":30000,"version":1}})json",
         fingerprint);
   }
 
   // A running run, a root or a child of @p parent, with a deadline @p deadline_ms after its start.
-  auto run(std::optional<workflow_run> const& parent = std::nullopt, std::int64_t deadline_ms = 60'000,
-           int concurrency = 4) -> workflow_run {
+  auto run(std::optional<workflow_run> const& parent = std::nullopt, std::int64_t deadline_ms = 60'000, int concurrency = 4)
+      -> workflow_run {
     auto const id      = name();
     auto       created = workflows.create_run(new_workflow_run{
         .id_                    = id,
@@ -91,12 +91,13 @@ struct engine {
         .history_generation_    = 0,
         .parent_command_key_    = parent ? std::optional{name()} : std::nullopt,
         .input_json_            = "{}",
-        .policy_snapshot_json_ = parent ? std::string{"{}"} : policy(deadline_ms, concurrency),
+        .policy_snapshot_json_  = parent ? std::string{"{}"} : policy(deadline_ms, concurrency),
         .budget_snapshot_json_ =
-            parent ? std::string{"{}"}
-                   : std::format(
-                         R"json({{"activity_concurrency":{},"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576,"run_deadline_ms":{}}})json",
-                         concurrency, deadline_ms),
+            parent
+                ? std::string{"{}"}
+                : std::format(
+                      R"json({{"activity_concurrency":{},"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576,"run_deadline_ms":{}}})json",
+                      concurrency, deadline_ms),
         .auto_resume_          = true,
         .event_id_             = name(),
         .correlation_id_       = std::string(correlation_id),
@@ -105,9 +106,9 @@ struct engine {
     });
     INFO((created ? std::string_view{} : created.error().message()));
     REQUIRE(created.has_value());
-    auto const steps = std::array{std::pair{run_status::pending, run_status::runnable},
-                                  std::pair{run_status::runnable, run_status::running}};
-    auto       out   = *created;
+    auto const steps =
+        std::array{std::pair{run_status::pending, run_status::runnable}, std::pair{run_status::runnable, run_status::running}};
+    auto out = *created;
     for (auto const [from, to] : steps) {
       auto moved = workflows.transition_run(run_transition{.run_id_             = id,
                                                            .expected_status_    = from,
@@ -164,14 +165,13 @@ struct engine {
 
   auto claim(std::int64_t now, std::string worker = "worker", std::int64_t lease = 30'000, std::string type = "work")
       -> std::optional<activity_claim> {
-    auto claimed = activities.claim_next(
-        claim_activity_request{.worker_id_                  = std::move(worker),
-                               .attempt_id_                 = name(),
-                               .now_                        = at(now),
-                               .lease_expires_at_           = at(now + lease),
-                               .result_bytes_reservation_   = 64U,
-                               .evidence_bytes_reservation_ = 64U,
-                               .served_                     = testing::every_effect(std::move(type))});
+    auto claimed = activities.claim_next(claim_activity_request{.worker_id_                  = std::move(worker),
+                                                                .attempt_id_                 = name(),
+                                                                .now_                        = at(now),
+                                                                .lease_expires_at_           = at(now + lease),
+                                                                .result_bytes_reservation_   = 64U,
+                                                                .evidence_bytes_reservation_ = 64U,
+                                                                .served_ = testing::every_effect(std::move(type))});
     INFO((claimed ? std::string_view{} : claimed.error().message()));
     REQUIRE(claimed.has_value());
     return std::move(*claimed);
@@ -193,27 +193,28 @@ struct engine {
 
   auto fail(activity_claim const& claim, std::int64_t now, std::optional<std::int64_t> retry_at) -> void {
     REQUIRE(activities
-                .fail(fail_activity_request{.activity_id_      = claim.activity_.id_,
-                                            .attempt_id_       = claim.attempt_.id_,
-                                            .worker_id_        = claim.attempt_.worker_id_,
-                                            .lease_generation_ = claim.activity_.lease_generation_,
-                                            .error_class_      = "unavailable",
-                                            .error_message_    = "unavailable",
-                                            .error_json_ = R"json({"code":"unavailable","retryable":true})json",
-                                            .timer_id_   = retry_at ? std::optional{name()} : std::nullopt,
-                                            .retry_at_   = retry_at ? std::optional{at(*retry_at)} : std::nullopt,
-                                            .event_id_   = name(),
+                .fail(fail_activity_request{.activity_id_        = claim.activity_.id_,
+                                            .attempt_id_         = claim.attempt_.id_,
+                                            .worker_id_          = claim.attempt_.worker_id_,
+                                            .lease_generation_   = claim.activity_.lease_generation_,
+                                            .error_class_        = "unavailable",
+                                            .error_message_      = "unavailable",
+                                            .error_json_         = R"json({"code":"unavailable","retryable":true})json",
+                                            .timer_id_           = retry_at ? std::optional{name()} : std::nullopt,
+                                            .retry_at_           = retry_at ? std::optional{at(*retry_at)} : std::nullopt,
+                                            .event_id_           = name(),
                                             .correlation_id_     = std::string(correlation_id),
                                             .event_payload_json_ = R"json({"schema_version":1,"error":{}})json",
                                             .failed_at_          = at(now)})
                 .has_value());
   }
 
-  auto ask(std::string id, std::vector<pool_use> uses, std::int64_t now, std::int64_t lease = 30'000)
-      -> pool_request_state {
-    auto asked = pools.request(pool_request{
-        .holder_id_ = std::move(id), .label_ = "a command", .uses_ = std::move(uses), .now_ = at(now),
-        .lease_expires_at_ = at(now + lease)});
+  auto ask(std::string id, std::vector<pool_use> uses, std::int64_t now, std::int64_t lease = 30'000) -> pool_request_state {
+    auto asked = pools.request(pool_request{.holder_id_        = std::move(id),
+                                            .label_            = "a command",
+                                            .uses_             = std::move(uses),
+                                            .now_              = at(now),
+                                            .lease_expires_at_ = at(now + lease)});
     INFO((asked ? std::string_view{} : asked.error().message()));
     REQUIRE(asked.has_value());
     return *asked;
@@ -237,8 +238,7 @@ struct engine {
 
 } // namespace
 
-TEST_CASE("no more slots are held than a pool's capacity, and one that uses none is claimed past a full pool",
-          "[store][pool]") {
+TEST_CASE("no more slots are held than a pool's capacity, and one that uses none is claimed past a full pool", "[store][pool]") {
   testing::memory_database file("pool");
   engine                   e(file.database_path());
   e.define();
@@ -425,8 +425,8 @@ TEST_CASE("a request for two pools takes both or neither, so two cannot deadlock
   engine                   e(file.database_path());
   e.define();
   e.set({{.name_ = "a", .capacity_ = 1}, {.name_ = "b", .capacity_ = 1}});
-  auto const one = e.queue(R"({"a":1,"b":1})", 1);
-  auto const two = e.queue(R"({"a":1,"b":1})", 2);
+  auto const one   = e.queue(R"({"a":1,"b":1})", 1);
+  auto const two   = e.queue(R"({"a":1,"b":1})", 2);
   auto const first = e.claim(10);
   REQUIRE(first);
   CHECK(first->activity_.id_ == one.id_);
@@ -496,19 +496,18 @@ TEST_CASE("workers competing on one database never hold more than the capacity",
         for (auto round = 0; done < activities && !broken && round < 20'000; ++round) {
           auto const attempt = std::format("01990000-0000-7000-8000-{:04x}{:08x}", worker + 1, round);
           auto const event   = std::format("01990000-0000-7000-9000-{:04x}{:08x}", worker + 1, round);
-          auto       claimed = repository.claim_next(
-              claim_activity_request{.worker_id_                  = std::format("worker-{}", worker),
-                                     .attempt_id_                 = attempt,
-                                     .now_                        = at(10),
-                                     .lease_expires_at_           = at(600'000),
-                                     .result_bytes_reservation_   = 64U,
-                                     .evidence_bytes_reservation_ = 64U,
-                                     .served_                     = testing::every_effect("work")});
+          auto       claimed = repository.claim_next(claim_activity_request{.worker_id_        = std::format("worker-{}", worker),
+                                                                            .attempt_id_       = attempt,
+                                                                            .now_              = at(10),
+                                                                            .lease_expires_at_ = at(600'000),
+                                                                            .result_bytes_reservation_   = 64U,
+                                                                            .evidence_bytes_reservation_ = 64U,
+                                                                            .served_ = testing::every_effect("work")});
           if (!claimed || !*claimed) {
             std::this_thread::yield();
             continue;
           }
-          auto const& claim = **claimed;
+          auto const&     claim = **claimed;
           pool_repository pools(*opened);
           auto            listed = pools.list(at(10));
           if (!listed || listed->front().held_ > capacity) {
@@ -516,16 +515,16 @@ TEST_CASE("workers competing on one database never hold more than the capacity",
           } else {
             most = std::max(most.load(), static_cast<int>(listed->front().held_));
           }
-          auto completed = repository.complete(
-              complete_activity_request{.activity_id_        = claim.activity_.id_,
-                                        .attempt_id_         = claim.attempt_.id_,
-                                        .worker_id_          = claim.attempt_.worker_id_,
-                                        .lease_generation_   = claim.activity_.lease_generation_,
-                                        .result_json_        = "{}",
-                                        .event_id_           = event,
-                                        .correlation_id_     = std::string(correlation_id),
-                                        .event_payload_json_ = R"json({"schema_version":1,"result":{}})json",
-                                        .completed_at_       = at(20)});
+          auto completed =
+              repository.complete(complete_activity_request{.activity_id_        = claim.activity_.id_,
+                                                            .attempt_id_         = claim.attempt_.id_,
+                                                            .worker_id_          = claim.attempt_.worker_id_,
+                                                            .lease_generation_   = claim.activity_.lease_generation_,
+                                                            .result_json_        = "{}",
+                                                            .event_id_           = event,
+                                                            .correlation_id_     = std::string(correlation_id),
+                                                            .event_payload_json_ = R"json({"schema_version":1,"result":{}})json",
+                                                            .completed_at_       = at(20)});
           if (completed) {
             ++done;
           } else {

@@ -199,6 +199,66 @@ public:
   auto release() -> std::expected<void, error>;
 };
 
+/// Slots of one pool.
+export struct pool_use {
+  std::string   pool_;    ///< The pool, as the daemon's host named it.
+  std::uint32_t slots_{}; ///< How many of its slots, at least 1.
+};
+
+/// How often a caller waiting for slots asks whether it has them.
+export inline constexpr std::chrono::milliseconds default_pool_poll{200};
+
+/// Slots of a pool held from outside a run (`pool.acquire`): no more run at once than the pool has, counting the
+/// activities that use it. It owns the connection it was asked on, so the slots are free once that connection ends,
+/// and destroying it gives them back (`pool.release`). A process that asks while it, or a step that waits for it,
+/// already holds slots of the same pool may wait for itself: name everything needed in one call. Move-only.
+export class pool_slot {
+  connection  _connection;
+  std::string _id;
+
+  pool_slot(connection held_on, std::string id) noexcept;
+
+public:
+  /// Asks for slots and waits, in turn behind every older request, until the caller has all of them.
+  /// @param held_on A connection to the daemon, which the result then owns.
+  /// @param uses The slots of each pool, taken together or not at all.
+  /// @param label What holds them, which the daemon only reports (`pool.list`), at most 256 bytes.
+  /// @param stop Ends the wait, giving up the place in line.
+  /// @param poll How often to ask whether the slots are granted.
+  /// @return The slots; `not_found` for a pool the daemon's database doesn't have, or when the request stopped
+  ///         existing because a capacity fell below it; `invalid` for more slots than a capacity; `timeout` when
+  ///         @p stop ended the wait; `unsupported` on a read-only socket; or a connection error. On an error the
+  ///         connection is closed.
+  [[nodiscard]] static auto take(connection held_on, std::vector<pool_use> const& uses, std::string_view label,
+                                 std::stop_token stop = {}, std::chrono::milliseconds poll = default_pool_poll)
+      -> std::expected<pool_slot, error>;
+
+  /// Gives the slots back and closes the connection.
+  ~pool_slot();
+  /// Moves held slots.
+  /// @param other What to move from.
+  pool_slot(pool_slot&& other) noexcept;
+  /// Moves held slots, giving back those this held.
+  /// @param other What to move from.
+  /// @return These slots.
+  auto operator=(pool_slot&& other) noexcept -> pool_slot&;
+  pool_slot(pool_slot const&)                    = delete;
+  auto operator=(pool_slot const&) -> pool_slot& = delete;
+
+  /// Returns the request's id, as `daemon.status` lists it.
+  /// @return The id; empty once released or moved from.
+  [[nodiscard]] auto id() const noexcept -> std::string const&;
+
+  /// Asks the daemon whether the slots are still held (`pool.status`).
+  /// @return Nothing while they are; `not_found` once they are not; or a connection error, after which they are not
+  ///         kept either.
+  auto check() -> std::expected<void, error>;
+
+  /// Gives the slots back now (`pool.release`). The connection stays open; later calls do nothing.
+  /// @return Nothing, or the daemon's refusal, or a connection error.
+  auto release() -> std::expected<void, error>;
+};
+
 /// The attempt a worker holds, as its claim named it. Every call about the attempt carries it.
 export struct fence {
   std::string   activity_id_;        ///< The activity.

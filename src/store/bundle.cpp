@@ -56,7 +56,7 @@ auto bundle_repository::install(const install_workflow_bundle_request& request)
     return std::unexpected(std::move(definition_version.error()));
   }
   const auto principals_json = canonical_principals_json(identity.authorized_principals_);
-  auto bundle_pools = identity.pools_;
+  auto       bundle_pools    = identity.pools_;
   std::ranges::sort(bundle_pools, {}, &pool_use::pool_);
   for (auto const& use : bundle_pools) {
     if (!valid_pool_name(use.pool_) || use.slots_ == 0U || use.slots_ > max_pool_slots) {
@@ -66,7 +66,7 @@ auto bundle_repository::install(const install_workflow_bundle_request& request)
   if (std::ranges::adjacent_find(bundle_pools, {}, &pool_use::pool_) != bundle_pools.end()) {
     return std::unexpected(error(error_code::invalid_data, "a workflow bundle names a pool twice"));
   }
-  auto       bundle_grants   = sorted_grants(identity.grants_);
+  auto bundle_grants = sorted_grants(identity.grants_);
   if (!bundle_grants) {
     return std::unexpected(std::move(bundle_grants.error()));
   }
@@ -199,7 +199,8 @@ INSERT INTO workflow_bundles (
 
   for (auto const& use : bundle_pools) {
     statement stated;
-    if (auto prepared = stated.prepare(connection, "INSERT INTO workflow_bundle_pools (bundle_id, pool, slots) VALUES (?1, ?2, ?3)");
+    if (auto prepared =
+            stated.prepare(connection, "INSERT INTO workflow_bundle_pools (bundle_id, pool, slots) VALUES (?1, ?2, ?3)");
         !prepared) {
       rollback(connection);
       return std::unexpected(std::move(prepared.error()));

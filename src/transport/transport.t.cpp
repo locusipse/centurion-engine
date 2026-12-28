@@ -266,7 +266,7 @@ TEST_CASE("a read-only socket serves scoped queries and refuses writes", "[trans
   auto       owner = client{served.server_->socket()};
   CHECK(owner.hello("owner").ops_ == std::vector<std::string>{"bundle.list", "bundle.get", "run.get", "run.list", "run.follow",
                                                               "interaction.list", "activity.pending", "run.effects",
-                                                              "daemon.status"});
+                                                              "daemon.status", "pool.list"});
   CHECK(owner.call(1, "run.get", args).outcome_.has_value());
   auto request = std::uint64_t{2};
   for (auto const* op :
@@ -333,10 +333,12 @@ TEST_CASE("the handshake answers welcome, or an error and a close", "[transport]
   auto const welcome = greeted.hello("app");
   CHECK(welcome.protocol_ == 1);
   CHECK(welcome.principal_ == principal("app"));
-  CHECK(welcome.ops_ == std::vector<std::string>{"bundle.list", "bundle.get", "run.start_bundle", "run.start_script", "run.get",
-                                                 "run.list", "run.follow", "run.pause", "run.resume", "run.cancel", "run.signal",
-                                                 "interaction.list", "interaction.answer", "activity.pending", "run.effects",
-                                                 "daemon.status", "daemon.stop", "daemon.hold", "daemon.release"});
+  CHECK(welcome.ops_ ==
+        std::vector<std::string>{"bundle.list",   "bundle.get",       "run.start_bundle",   "run.start_script", "run.get",
+                                 "run.list",      "run.follow",       "run.pause",          "run.resume",       "run.cancel",
+                                 "run.signal",    "interaction.list", "interaction.answer", "activity.pending", "run.effects",
+                                 "daemon.status", "daemon.stop",      "daemon.hold",        "daemon.release",   "pool.list",
+                                 "pool.acquire",  "pool.status",      "pool.release"});
   CHECK(welcome.limits_.max_frame_bytes_ == wire::default_max_frame_bytes);
   // The daemon names itself and digests the contracts it serves, here none.
   CHECK(welcome.server_ == std::format("centurion-engine {}", welcome.engine_));

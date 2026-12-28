@@ -2113,9 +2113,10 @@ auto read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<wo
   if (!parsed_principals) {
     return std::unexpected(std::move(parsed_principals.error()));
   }
-  auto pools = std::vector<pool_use>{};
+  auto      pools = std::vector<pool_use>{};
   statement stated;
-  if (auto prepared = stated.prepare(connection, "SELECT pool, slots FROM workflow_bundle_pools WHERE bundle_id = ?1 ORDER BY pool");
+  if (auto prepared =
+          stated.prepare(connection, "SELECT pool, slots FROM workflow_bundle_pools WHERE bundle_id = ?1 ORDER BY pool");
       !prepared) {
     return std::unexpected(std::move(prepared.error()));
   }

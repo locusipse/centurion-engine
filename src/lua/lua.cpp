@@ -462,8 +462,8 @@ auto call_policy(lua_State* state, int index, bool takes_uses, std::string& poli
     return false;
   }
   const auto options = lua_absindex(state, index);
-  auto unasked = takes_uses ? unknown_keys(state, options, {"retry", "attempt_timeout_ms", "timeout_ms", "uses"})
-                            : unknown_keys(state, options, {"retry", "attempt_timeout_ms", "timeout_ms"});
+  auto       unasked = takes_uses ? unknown_keys(state, options, {"retry", "attempt_timeout_ms", "timeout_ms", "uses"})
+                                  : unknown_keys(state, options, {"retry", "attempt_timeout_ms", "timeout_ms"});
   if (!unasked.empty()) {
     message = std::format("unknown option {}", unasked.front());
     return false;

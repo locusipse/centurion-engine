@@ -1233,19 +1233,19 @@ export struct pool_entry {
 
 /// One pool: its capacity, who holds its slots and who waits, in the queue's order.
 export struct pool_state {
-  std::string             name_;        ///< The pool.
-  std::uint32_t           capacity_{};  ///< Its slots; 0 for a pool the host no longer has but something still names.
-  std::uint32_t           held_{};      ///< Slots held now; above the capacity only after it was lowered.
-  std::vector<pool_entry> holders_{};   ///< Who holds them.
-  std::vector<pool_entry> waiters_{};   ///< Who waits, the first in line first.
+  std::string             name_;       ///< The pool.
+  std::uint32_t           capacity_{}; ///< Its slots; 0 for a pool the host no longer has but something still names.
+  std::uint32_t           held_{};     ///< Slots held now; above the capacity only after it was lowered.
+  std::vector<pool_entry> holders_{};  ///< Who holds them.
+  std::vector<pool_entry> waiters_{};  ///< Who waits, the first in line first.
 };
 
 /// A request for slots by a caller outside a run.
 export struct pool_request {
-  std::string           holder_id_;        ///< The caller's id for it, unique; every later call names it.
-  std::string           label_;            ///< Who it is, for `list`; at most 256 bytes.
-  std::vector<pool_use> uses_;             ///< What it needs, granted together or not at all.
-  timestamp             now_{};            ///< When it asks.
+  std::string           holder_id_;          ///< The caller's id for it, unique; every later call names it.
+  std::string           label_;              ///< Who it is, for `list`; at most 256 bytes.
+  std::vector<pool_use> uses_;               ///< What it needs, granted together or not at all.
+  timestamp             now_{};              ///< When it asks.
   timestamp             lease_expires_at_{}; ///< When it is dropped unless renewed.
 };
 
@@ -1282,8 +1282,7 @@ public:
   /// @param now When.
   /// @param lease_expires_at The new end of its lease.
   /// @return Its state; `not_found` when it is gone: released, its lease expired, or a capacity was lowered below it.
-  auto renew(std::string_view holder_id, timestamp now, timestamp lease_expires_at)
-      -> std::expected<pool_request_state, error>;
+  auto renew(std::string_view holder_id, timestamp now, timestamp lease_expires_at) -> std::expected<pool_request_state, error>;
 
   /// Returns a request's state without changing anything.
   /// @param holder_id The request.

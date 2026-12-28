@@ -15,6 +15,7 @@ export module centurion.engine.commands;
 export import centurion.engine.commands.context;
 export import centurion.engine.commands.tree;
 export import centurion.engine.commands.handlers.bundle;
+export import centurion.engine.commands.handlers.pool;
 export import centurion.engine.commands.handlers.db;
 export import centurion.engine.commands.handlers.definition;
 export import centurion.engine.commands.handlers.interaction;
@@ -42,6 +43,8 @@ export using handlers::interaction_family;
 export using handlers::interaction_entries;
 export using handlers::serve_family;
 export using handlers::serve_entries;
+export using handlers::pool_family;
+export using handlers::pool_entries;
 
 /// The handlers of every family, bound to @p host, for `handlers_of`. A consumer whose tree declares all seven families
 /// passes this and its own entries; one that declares some passes those families' `*_entries` instead.

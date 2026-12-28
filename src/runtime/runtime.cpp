@@ -654,9 +654,8 @@ struct internals {
       }
       if (auto pools = s.pools_->list(s.clock_())) {
         for (auto const& pool : *pools) {
-          if (std::ranges::any_of(pool.waiters_, [&](auto const& entry) {
-                return entry.run_id_ == run.id_ && entry.waits_for_slot_;
-              })) {
+          if (std::ranges::any_of(pool.waiters_,
+                                  [&](auto const& entry) { return entry.run_id_ == run.id_ && entry.waits_for_slot_; })) {
             return std::format("it waits for a slot of pool {}", pool.name_);
           }
         }
@@ -760,7 +759,7 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
       return std::unexpected(error(code, std::format("pools: {}", set.error().message())));
     }
   }
-  s.effects_      = std::make_unique<store::effect_repository>(s.database_);
+  s.effects_ = std::make_unique<store::effect_repository>(s.database_);
 
   auto const register_lua = [&s](lua::host_api api, std::expected<workflow::evaluator, std::string> evaluator,
                                  bool default_surface = true) -> std::expected<void, error> {

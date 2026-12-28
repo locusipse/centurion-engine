@@ -38,13 +38,22 @@ constexpr std::array operation_names{
     std::string_view{"run.cancel"},         std::string_view{"run.signal"},       std::string_view{"interaction.list"},
     std::string_view{"interaction.answer"}, std::string_view{"activity.pending"}, std::string_view{"run.effects"},
     std::string_view{"daemon.status"},      std::string_view{"daemon.stop"},      std::string_view{"daemon.hold"},
-    std::string_view{"daemon.release"},
+    std::string_view{"daemon.release"},     std::string_view{"pool.list"},        std::string_view{"pool.acquire"},
+    std::string_view{"pool.status"},        std::string_view{"pool.release"},
 };
 
 constexpr std::array read_operation_names{
     std::string_view{"bundle.list"},      std::string_view{"bundle.get"},  std::string_view{"run.get"},
     std::string_view{"run.list"},         std::string_view{"run.follow"},  std::string_view{"interaction.list"},
     std::string_view{"activity.pending"}, std::string_view{"run.effects"}, std::string_view{"daemon.status"},
+    std::string_view{"pool.list"},
+};
+
+// The operations on pools of slots that a connection makes for itself.
+constexpr std::array pool_request_names{
+    std::string_view{"pool.acquire"},
+    std::string_view{"pool.status"},
+    std::string_view{"pool.release"},
 };
 
 // The daemon's own operations, answered on the I/O thread from its state, never from the store.
@@ -66,8 +75,8 @@ constexpr std::array worker_operation_names{
 
 // The prefixes the engine's own operations use, which no consumer operation may take.
 constexpr std::array engine_prefixes{
-    std::string_view{"bundle"},   std::string_view{"run"},    std::string_view{"interaction"},
-    std::string_view{"activity"}, std::string_view{"worker"}, std::string_view{"daemon"},
+    std::string_view{"bundle"}, std::string_view{"run"},    std::string_view{"interaction"}, std::string_view{"activity"},
+    std::string_view{"worker"}, std::string_view{"daemon"}, std::string_view{"pool"},
 };
 
 // The longest consumer prefix, in bytes.
@@ -76,6 +85,9 @@ constexpr std::size_t max_consumer_prefix_bytes = 32;
 // The longest an `activity.claim` waits, and the most attempts it takes at once.
 constexpr std::uint64_t max_claim_wait_ms  = 30'000;
 constexpr std::uint64_t max_claim_attempts = 64;
+
+// The most pools one `pool.acquire` names.
+constexpr std::size_t max_pools_per_request = 16;
 
 // The longest request key a mutation accepts, in bytes.
 constexpr std::size_t max_request_key_bytes = 128;
@@ -359,16 +371,70 @@ struct reader {
   store::interaction_repository interactions_;
   store::bundle_repository      bundles_;
   store::effect_repository      effects_;
+  store::pool_repository        pools_;
   runtime::runtime*             host_;
   detail::hub const*            workers_;
 
   reader(store::database opened, runtime::runtime* host, detail::hub const* workers)
       : database_(std::move(opened)), workflows_(database_), activities_(database_), interactions_(database_),
-        bundles_(database_), effects_(database_), host_(host), workers_(workers) {
+        bundles_(database_), effects_(database_), pools_(database_), host_(host), workers_(workers) {
   }
   reader(reader const&)                    = delete;
   auto operator=(reader const&) -> reader& = delete;
 };
+
+// The store's refusals of a request for slots.
+auto pool_failure(store::error const& failed) -> failure {
+  if (failed.code() == store::error_code::not_found) {
+    return not_found_message(std::string{failed.message()});
+  }
+  if (failed.code() == store::error_code::invalid_data) {
+    return invalid(std::string{failed.message()});
+  }
+  return internal(failed.message());
+}
+
+auto pool_request_answer(std::string_view request_id, store::pool_request_state state) -> std::expected<std::string, failure> {
+  auto out = json::writer{};
+  out.begin_object().key("request_id").value(request_id);
+  out.key("state").value(state == store::pool_request_state::held ? "held" : "waiting").end_object();
+  return finished(out);
+}
+
+auto pool_list(reader& from, std::string_view, std::string_view args_json) -> std::expected<std::string, failure> {
+  if (auto args = arguments::parse(args_json, {}); !args) {
+    return std::unexpected(args.error());
+  }
+  auto pools = from.pools_.list(runtime::utc_now());
+  if (!pools) {
+    return std::unexpected(internal(pools.error().message()));
+  }
+  auto       out   = json::writer{};
+  auto const entry = [&out](store::pool_entry const& held) {
+    out.begin_object();
+    for (auto const& [name, value] :
+         {std::pair{"run_id", &held.run_id_}, std::pair{"activity_id", &held.activity_id_}, std::pair{"label", &held.label_}}) {
+      if (*value) {
+        out.key(name).value(**value);
+      }
+    }
+    out.key("slots").value(std::uint64_t{held.slots_}).key("since").value(timestamp_text(held.since_));
+    out.key("waited_ms").value(static_cast<std::uint64_t>(held.waited_.count()));
+    out.key("waits_for_slot").value(held.waits_for_slot_).end_object();
+  };
+  out.begin_object().key("pools").begin_array();
+  for (auto const& pool : *pools) {
+    out.begin_object().key("name").value(pool.name_);
+    out.key("capacity").value(std::uint64_t{pool.capacity_}).key("held").value(std::uint64_t{pool.held_});
+    out.key("holders").begin_array();
+    std::ranges::for_each(pool.holders_, entry);
+    out.end_array().key("waiters").begin_array();
+    std::ranges::for_each(pool.waiters_, entry);
+    out.end_array().end_object();
+  }
+  out.end_array().end_object();
+  return finished(out);
+}
 
 // The run, when @p principal owns it; otherwise `not_found`, the same answer as for a run that doesn't exist.
 auto owned_run_in(store::workflow_repository& workflows, std::string_view principal, std::string_view run_id)
@@ -1608,6 +1674,7 @@ struct server::state {
     std::map<std::uint64_t, consumer_stream> consumer_streams_; // by request id
     ::uid_t                                  uid_{};            // the peer's, from its credentials at accept
     std::map<std::string, hold>              holds_;            // by hold id; released when the session closes
+    std::map<std::string, hold>              slots_;            // its requests for pool slots, by id; likewise
     std::map<std::uint64_t, request_timing>  timings_;          // by request id, while telemetry is installed
   };
 
@@ -1623,6 +1690,7 @@ struct server::state {
     // A consumer stream's open (its poll, or the refusal that answers the request), or one of its polls.
     std::optional<std::expected<std::shared_ptr<stream_poll>, failure>> opened_{};
     std::optional<std::expected<stream_step, failure>>                  polled_{};
+    std::optional<std::string>                                          gone_{}; // a request for slots that no longer exists
   };
 
   // A unary answer for the I/O thread.
@@ -1635,7 +1703,8 @@ struct server::state {
                     .first_step_ = false,
                     .generation_ = 0,
                     .opened_     = std::nullopt,
-                    .polled_     = std::nullopt};
+                    .polled_     = std::nullopt,
+                    .gone_       = std::nullopt};
   }
 
   runtime::runtime*                                             host_;
@@ -1663,6 +1732,7 @@ struct server::state {
   // When the last hold was released, from which the cooldown runs again; I/O thread only.
   std::optional<std::chrono::steady_clock::time_point> unheld_since_;
   std::uint64_t                                        next_hold_{1};
+  std::optional<std::chrono::steady_clock::time_point> next_renewal_; // of the pool requests' leases; I/O thread only
   std::thread                                          io_;
   std::vector<std::thread>                             pool_;
 
@@ -1989,6 +2059,10 @@ struct server::state {
       worker_request(id, to, message);
       return;
     }
+    if (std::ranges::contains(pool_request_names, op)) {
+      pool_request(id, to, message);
+      return;
+    }
     using mutation   = std::function<std::expected<std::string, failure>(runtime::runtime&, std::string_view, std::string_view)>;
     auto write       = mutation{};
     using control_op = store::run_control_operation;
@@ -2047,6 +2121,8 @@ struct server::state {
       handler = run_effects;
     } else if (op == "activity.pending") {
       handler = activity_pending;
+    } else if (op == "pool.list") {
+      handler = pool_list;
     } else {
       answer(invalid(std::format("unknown op \"{}\"", op)));
       return;
@@ -2062,6 +2138,176 @@ struct server::state {
       }
       note_root(operation, args, from.workflows_);
       deliver(answered(id, request, std::move(outcome)));
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // slots of a pool held by a caller outside a run, on the I/O thread
+
+  // Runs @p work on the scheduler's thread, where `stop` waits for it.
+  auto post_write(std::function<void()> work) -> void {
+    {
+      auto const guard = std::lock_guard{writes_mutex_};
+      ++writes_;
+    }
+    host_->post([this, work = std::move(work)] {
+      try {
+        work();
+      } catch (...) { // NOLINT(bugprone-empty-catch): a lease that isn't written runs out by itself
+      }
+      {
+        auto const guard = std::lock_guard{writes_mutex_};
+        --writes_;
+      }
+      writes_done_.notify_all();
+    });
+  }
+
+  // Gives back the slots, or the places in line, of @p requests. What isn't written here ends with its lease.
+  auto release_slots(std::vector<std::string> requests) -> void {
+    if (requests.empty()) {
+      return;
+    }
+    post_write([this, requests = std::move(requests)] {
+      for (auto const& request : requests) {
+        static_cast<void>(host_->pools().release(request, runtime::utc_now()));
+      }
+    });
+  }
+
+  // Keeps the leases of every connected caller's requests, a third of a lease apart. Returns when to do it next.
+  auto renew_slots() -> std::optional<std::chrono::steady_clock::time_point> {
+    auto requests = std::vector<std::string>{};
+    for (auto const& [id, to] : sessions_) {
+      for (auto const& [request, held] : to.slots_) {
+        requests.push_back(request);
+      }
+    }
+    if (requests.empty()) {
+      next_renewal_.reset();
+      return std::nullopt;
+    }
+    auto const now   = std::chrono::steady_clock::now();
+    auto const every = std::max(host_->lease_duration() / 3, std::chrono::milliseconds{1});
+    if (next_renewal_ && now >= *next_renewal_) {
+      post_write([this, requests = std::move(requests)] {
+        for (auto const& request : requests) {
+          auto const at = runtime::utc_now();
+          static_cast<void>(host_->pools().renew(request, at, at + host_->lease_duration()));
+        }
+      });
+      next_renewal_.reset();
+    }
+    if (!next_renewal_) {
+      next_renewal_ = now + every;
+    }
+    return next_renewal_;
+  }
+
+  auto pool_request(std::uint64_t id, session& to, wire::request const& message) -> void {
+    auto const answer = [&](std::expected<std::string, failure> outcome) {
+      send(to, wire::response{.id_ = message.id_, .outcome_ = std::move(outcome)});
+    };
+    // A slot is the owner's resource, like a hold on the daemon.
+    if (to.uid_ != ::geteuid()) {
+      answer(std::unexpected(failure{.code_         = wire::status::unsupported,
+                                     .message_      = std::format("only the daemon's own uid may call {}", message.op_),
+                                     .details_json_ = "{}"}));
+      return;
+    }
+    if (message.op_ == "pool.acquire") {
+      pool_acquire(id, to, message);
+      return;
+    }
+    auto args = arguments::parse(message.args_json_, {"request_id"});
+    if (!args) {
+      answer(std::unexpected(args.error()));
+      return;
+    }
+    auto request_id = args->text("request_id", true);
+    if (!request_id) {
+      answer(std::unexpected(request_id.error()));
+      return;
+    }
+    // A connection sees only its own requests; another's is not found, as an unknown one is.
+    if (!to.slots_.contains(**request_id)) {
+      answer(std::unexpected(not_found_message(std::format("no request for slots named {}", **request_id))));
+      return;
+    }
+    to.open_.insert(message.id_);
+    if (message.op_ == "pool.status") {
+      post([this, id, request = message.id_, name = **request_id](reader& from) {
+        auto state = from.pools_.state(name, runtime::utc_now());
+        auto item =
+            answered(id, request, state ? pool_request_answer(name, *state) : std::unexpected(pool_failure(state.error())));
+        if (!state && state.error().code() == store::error_code::not_found) {
+          item.gone_ = name;
+        }
+        deliver(std::move(item));
+      });
+      return;
+    }
+    to.slots_.erase(**request_id);
+    released_hold();
+    post_write([this, id, request = message.id_, name = **request_id] {
+      auto released = host_->pools().release(name, runtime::utc_now());
+      deliver(answered(id, request,
+                       released ? std::expected<std::string, failure>{R"({"released":true})"}
+                                : std::unexpected(pool_failure(released.error()))));
+    });
+  }
+
+  auto pool_acquire(std::uint64_t id, session& to, wire::request const& message) -> void {
+    auto const answer = [&](failure refused) {
+      send(to, wire::response{.id_ = message.id_, .outcome_ = std::unexpected(std::move(refused))});
+    };
+    auto args = arguments::parse(message.args_json_, {"uses", "label"});
+    if (!args) {
+      answer(args.error());
+      return;
+    }
+    auto label = args->text("label", false);
+    if (!label) {
+      answer(label.error());
+      return;
+    }
+    auto const document = json::document::parse(message.args_json_);
+    auto const found    = document ? document->root().at_key("uses") : std::unexpected(document.error());
+    auto const members  = found ? found->get_object() : std::unexpected(found.error());
+    auto       uses     = std::vector<store::pool_use>{};
+    if (members) {
+      for (auto const& member : *members) {
+        auto const slots = member.value_.get<std::int64_t>();
+        if (!slots || *slots < 1 || *slots > std::int64_t{store::max_pool_slots}) {
+          uses.clear();
+          break;
+        }
+        uses.push_back({.pool_ = std::string{member.key_}, .slots_ = static_cast<std::uint32_t>(*slots)});
+      }
+    }
+    if (uses.empty() || uses.size() > max_pools_per_request) {
+      answer(invalid(std::format("arg \"uses\" is an object of 1 to {} pool names to slots", max_pools_per_request)));
+      return;
+    }
+    if (to.slots_.size() >= max_holds_per_connection) {
+      answer(failure{.code_    = wire::status::resource_exhausted,
+                     .message_ = std::format("a connection may make at most {} requests for slots", max_holds_per_connection),
+                     .details_json_ = "{}"});
+      return;
+    }
+    auto const name = std::format("slot-{}", crypto::random_hex_token());
+    auto const text = label->value_or(std::string{});
+    to.slots_.emplace(name, hold{.reason_ = text, .since_ = runtime::utc_now()});
+    to.open_.insert(message.id_);
+    post_write([this, id, request = message.id_, name, text, uses = std::move(uses)] {
+      auto const at    = runtime::utc_now();
+      auto       state = host_->pools().request(store::pool_request{
+          .holder_id_ = name, .label_ = text, .uses_ = uses, .now_ = at, .lease_expires_at_ = at + host_->lease_duration()});
+      auto item = answered(id, request, state ? pool_request_answer(name, *state) : std::unexpected(pool_failure(state.error())));
+      if (!state) {
+        item.gone_ = name;
+      }
+      deliver(std::move(item));
     });
   }
 
@@ -2536,6 +2782,9 @@ struct server::state {
       return; // the connection closed while the job ran
     }
     auto& to = found->second;
+    if (item.gone_ && to.slots_.erase(*item.gone_) != 0) {
+      released_hold();
+    }
     if (item.opened_ || item.polled_) {
       apply_consumer(item, to);
       return;
@@ -2672,12 +2921,17 @@ struct server::state {
     }
     ::close(found->second.descriptor_);
     connections_changed(-1.0);
-    auto const held = !found->second.holds_.empty();
+    auto const held  = !found->second.holds_.empty() || !found->second.slots_.empty();
+    auto       slots = std::vector<std::string>{};
+    for (auto const& [request, asked] : found->second.slots_) {
+      slots.push_back(request);
+    }
     sessions_.erase(found); // destroys the followers' notifier subscriptions, here on the I/O thread
-    // A hold lives no longer than its connection: closing releases every hold it took.
+    // A hold lives no longer than its connection: closing releases every hold it took, and its slots.
     if (held) {
       released_hold();
     }
+    release_slots(std::move(slots));
     if (hub_) {
       hub_->disconnect(id); // what a worker held is lost at once
     }
@@ -2712,6 +2966,7 @@ struct server::state {
                                                  .consumer_streams_ = {},
                                                  .uid_              = *uid,
                                                  .holds_            = {},
+                                                 .slots_            = {},
                                                  .timings_          = {}});
       connections_changed(1.0);
     }
@@ -2881,7 +3136,7 @@ struct server::state {
   auto holds() const -> std::size_t {
     auto count = std::size_t{};
     for (auto const& [id, to] : sessions_) {
-      count += to.holds_.size();
+      count += to.holds_.size() + to.slots_.size();
     }
     return count;
   }
@@ -2921,6 +3176,9 @@ struct server::state {
     for (auto const& [id, to] : sessions_) {
       for (auto const& [hold_id, held] : to.holds_) {
         listed.emplace_back(held.since_, hold_id, to.principal_, &held);
+      }
+      for (auto const& [request, held] : to.slots_) {
+        listed.emplace_back(held.since_, request, to.principal_, &held);
       }
     }
     std::ranges::sort(listed, {}, [](auto const& entry) { return std::pair{std::get<0>(entry), std::get<1>(entry)}; });
@@ -3052,7 +3310,8 @@ struct server::state {
         next_scan = std::chrono::steady_clock::now() + options_.follow_fallback_;
       }
       dispatch_dirty();
-      next_claim = serve_claims();
+      next_claim   = serve_claims();
+      auto renewal = renew_slots();
       for (auto const id : ids) {
         if (auto found = sessions_.find(id); found != sessions_.end()) {
           flush(id, found->second);
@@ -3061,13 +3320,20 @@ struct server::state {
       // Sessions accepted this round have nothing to flush yet; a session closing with output flushes above.
       // Retiring here queues `end` frames; the next round polls for output and flushes them.
       next_idle = check_idle();
+      if (renewal) {
+        next_idle = next_idle ? std::min(*next_idle, *renewal) : *renewal;
+      }
     }
     shutdown_sessions();
   }
 
   // Ends every stream with `shutdown` and its cursor, best effort, and closes every connection.
   auto shutdown_sessions() -> void {
+    auto slots = std::vector<std::string>{};
     for (auto& [id, to] : sessions_) {
+      for (auto const& [request, asked] : to.slots_) {
+        slots.push_back(request);
+      }
       for (auto const& [request, follow] : to.followers_) {
         end_stream(to, request, follow, wire::end_reason::shutdown);
       }
@@ -3105,6 +3371,7 @@ struct server::state {
       }
     }
     sessions_.clear();
+    release_slots(std::move(slots));
   }
 };
 

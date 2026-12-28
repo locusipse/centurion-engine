@@ -405,3 +405,107 @@ TEST_CASE("a follow that times out cancels its stream, so slices never exhaust t
   REQUIRE(ended.has_value());
   CHECK(ended->reason_ == wire::end_reason::terminal);
 }
+
+namespace {
+
+auto pooled_daemon(transport::serve_options options = {}) -> std::unique_ptr<served_daemon> {
+  auto served = std::make_unique<served_daemon>(std::move(options));
+  REQUIRE(served->caller_->pools().list(rt::utc_now()).has_value());
+  auto const set = std::vector<store::pool_definition>{{.name_ = "build", .capacity_ = 1}};
+  REQUIRE(served->caller_->pools().configure(set, rt::utc_now()).has_value());
+  return served;
+}
+
+auto pool_counts(client::connection& watcher) -> std::pair<std::size_t, std::size_t> {
+  auto listed = watcher.call("pool.list");
+  REQUIRE(listed.has_value());
+  auto document = json::document::parse(*listed);
+  REQUIRE(document.has_value());
+  auto const sizes = [&](std::string_view key) {
+    auto const found =
+        document->at_pointer(std::format("/pools/0/{}", key)).and_then([](json::value value) { return value.get_array(); });
+    REQUIRE(found.has_value());
+    return found->size();
+  };
+  return {sizes("holders"), sizes("waiters")};
+}
+
+// Waits, at most ten seconds, for the daemon to hold and queue as many as named.
+auto reaches(client::connection& watcher, std::size_t holders, std::size_t waiters) -> bool {
+  auto const until = std::chrono::steady_clock::now() + 10s;
+  while (std::chrono::steady_clock::now() < until) {
+    if (pool_counts(watcher) == std::pair{holders, waiters}) {
+      return true;
+    }
+    std::this_thread::sleep_for(10ms);
+  }
+  return false;
+}
+
+auto connect(served_daemon const& served) -> client::connection {
+  auto opened = client::connection::open(served.socket());
+  REQUIRE(opened.has_value());
+  return std::move(*opened);
+}
+
+} // namespace
+
+TEST_CASE("slots taken through the daemon are held in turn and freed with their connection", "[client][pool]") {
+  auto const served  = pooled_daemon();
+  auto       watcher = connect(*served);
+  auto       first   = client::pool_slot::take(connect(*served), {{.pool_ = "build", .slots_ = 1}}, "first", {}, 10ms);
+  REQUIRE(first.has_value());
+  CHECK(first->check().has_value());
+  CHECK(reaches(watcher, 1, 0));
+  auto status = watcher.call("daemon.status");
+  REQUIRE(status.has_value());
+  CHECK(status->find(first->id()) != std::string::npos); // it keeps the daemon up
+
+  auto second = std::optional<std::expected<client::pool_slot, client::error>>{};
+  {
+    auto waiting = std::jthread{[&, held_on = connect(*served)]() mutable {
+      second = client::pool_slot::take(std::move(held_on), {{.pool_ = "build", .slots_ = 1}}, "second", {}, 10ms);
+    }};
+    CHECK(reaches(watcher, 1, 1));
+    {
+      auto const gone = std::move(*first); // destroying it gives the slot to the next in line
+    }
+  }
+  REQUIRE((second && second->has_value()));
+  CHECK(reaches(watcher, 1, 0));
+
+  // A wait that is given up leaves the line.
+  auto stopped = std::stop_source{};
+  auto third   = std::optional<std::expected<client::pool_slot, client::error>>{};
+  {
+    auto waiting = std::jthread{[&, held_on = connect(*served)]() mutable {
+      third = client::pool_slot::take(std::move(held_on), {{.pool_ = "build", .slots_ = 1}}, "third", stopped.get_token(), 10ms);
+    }};
+    CHECK(reaches(watcher, 1, 1));
+    stopped.request_stop();
+  }
+  REQUIRE(third.has_value());
+  REQUIRE_FALSE(third->has_value());
+  CHECK(third->error().code() == client::error_code::timeout);
+  CHECK(reaches(watcher, 1, 0));
+  REQUIRE((*second)->release().has_value());
+  CHECK(reaches(watcher, 0, 0));
+}
+
+TEST_CASE("a request for slots that can't be met is refused, and another connection's is not found", "[client][pool]") {
+  auto const served  = pooled_daemon();
+  auto       unknown = client::pool_slot::take(connect(*served), {{.pool_ = "disk", .slots_ = 1}}, "a");
+  REQUIRE_FALSE(unknown.has_value());
+  CHECK(unknown.error().code() == client::error_code::not_found);
+  auto too_many = client::pool_slot::take(connect(*served), {{.pool_ = "build", .slots_ = 2}}, "a");
+  REQUIRE_FALSE(too_many.has_value());
+  CHECK(too_many.error().code() == client::error_code::invalid);
+
+  auto held = client::pool_slot::take(connect(*served), {{.pool_ = "build", .slots_ = 1}}, "a");
+  REQUIRE(held.has_value());
+  auto other = connect(*served);
+  auto args  = std::format(R"({{"request_id":"{}"}})", held->id());
+  auto seen  = other.call("pool.release", args);
+  REQUIRE_FALSE(seen.has_value());
+  CHECK(seen.error().code() == client::error_code::not_found);
+}

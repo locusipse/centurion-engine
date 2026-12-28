@@ -15,6 +15,7 @@ centurion_engine_add_module(commands
     handlers/definition/definition.cppm
     handlers/run/run.cppm
     handlers/interaction/interaction.cppm
+    handlers/pool/pool.cppm
     handlers/serve/serve.cppm
   SOURCES
     context.cpp
@@ -26,6 +27,7 @@ centurion_engine_add_module(commands
     handlers/definition/definition.cpp
     handlers/run/run.cpp
     handlers/interaction/interaction.cpp
+    handlers/pool/pool.cpp
     handlers/serve/serve.cpp
   DEPS
     etcli::etcli

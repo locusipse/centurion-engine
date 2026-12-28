@@ -857,8 +857,7 @@ auto make_child_resolver(store::bundle_repository& bundles, store::workflow_repo
     if (!missing)
       return refuse("internal_error", "the bundle's pools cannot be read");
     if (!missing->empty())
-      return refuse("pool_unavailable",
-                    std::format("the bundle names pool {}, which this host does not have", missing->front()));
+      return refuse("pool_unavailable", std::format("the bundle names pool {}, which this host does not have", missing->front()));
     auto contract = json::document::parse((**resolved).identity_.input_contract_json_);
     if (!contract || validate_contract(*contract))
       return refuse("internal_error", "the bundle's input contract is unusable");
@@ -957,9 +956,9 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
     return std::unexpected(from_store(missing.error()));
   }
   if (!missing->empty()) {
-    return std::unexpected(error(
-        error_code::refused,
-        std::format("pool_unavailable\nthe bundle names pool {}, which this host does not have", missing->front())));
+    return std::unexpected(
+        error(error_code::refused,
+              std::format("pool_unavailable\nthe bundle names pool {}, which this host does not have", missing->front())));
   }
 
   // A start through the bundle requests exactly the bundle's grants, subject to the host's policy.

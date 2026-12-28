@@ -193,8 +193,7 @@ LIMIT 1
 auto take_pool_slots(sqlite3* connection, std::string_view activity_id, std::string_view attempt_id, timestamp now)
     -> std::expected<void, error> {
   statement find;
-  if (auto prepared = find.prepare(connection,
-                                   "SELECT position FROM pool_requests WHERE activity_id = ?1 AND state = 'waiting'");
+  if (auto prepared = find.prepare(connection, "SELECT position FROM pool_requests WHERE activity_id = ?1 AND state = 'waiting'");
       !prepared) {
     return prepared;
   }
