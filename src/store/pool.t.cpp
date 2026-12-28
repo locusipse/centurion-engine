@@ -483,13 +483,20 @@ TEST_CASE("workers competing on one database never hold more than the capacity",
   std::atomic<int>  most{0};
   std::atomic<int>  done{0};
   std::atomic<bool> broken{false};
+  std::mutex        why_mutex;
+  std::string       why;
+  auto const        broke = [&](std::string_view what) {
+    auto const lock = std::scoped_lock{why_mutex};
+    why             = what;
+    broken          = true;
+  };
   {
     std::vector<std::jthread> workers;
     for (auto worker = 0; worker < 6; ++worker) {
       workers.emplace_back([&, worker] {
         auto opened = database::open(options{.path_ = file.database_path(), .create_ = false});
         if (!opened) {
-          broken = true;
+          broke(opened.error().message());
           return;
         }
         activity_repository repository(*opened);
@@ -504,36 +511,45 @@ TEST_CASE("workers competing on one database never hold more than the capacity",
                                                                             .evidence_bytes_reservation_ = 64U,
                                                                             .served_ = testing::every_effect("work")});
           if (!claimed || !*claimed) {
-            std::this_thread::yield();
+            // As an idle worker waits, so writers are not starved of the lock.
+            std::this_thread::sleep_for(std::chrono::milliseconds{2});
             continue;
           }
           auto const&     claim = **claimed;
           pool_repository pools(*opened);
           auto            listed = pools.list(at(10));
-          if (!listed || listed->front().held_ > capacity) {
-            broken = true;
+          if (!listed) {
+            broke(listed.error().message());
+          } else if (listed->front().held_ > capacity) {
+            broke("more slots held than the capacity");
           } else {
             most = std::max(most.load(), static_cast<int>(listed->front().held_));
           }
-          auto completed =
-              repository.complete(complete_activity_request{.activity_id_        = claim.activity_.id_,
-                                                            .attempt_id_         = claim.attempt_.id_,
-                                                            .worker_id_          = claim.attempt_.worker_id_,
-                                                            .lease_generation_   = claim.activity_.lease_generation_,
-                                                            .result_json_        = "{}",
-                                                            .event_id_           = event,
-                                                            .correlation_id_     = std::string(correlation_id),
-                                                            .event_payload_json_ = R"json({"schema_version":1,"result":{}})json",
-                                                            .completed_at_       = at(20)});
+          auto const settle = complete_activity_request{.activity_id_        = claim.activity_.id_,
+                                                        .attempt_id_         = claim.attempt_.id_,
+                                                        .worker_id_          = claim.attempt_.worker_id_,
+                                                        .lease_generation_   = claim.activity_.lease_generation_,
+                                                        .result_json_        = "{}",
+                                                        .event_id_           = event,
+                                                        .correlation_id_     = std::string(correlation_id),
+                                                        .event_payload_json_ = R"json({"schema_version":1,"result":{}})json",
+                                                        .completed_at_       = at(20)};
+          // A writer that finds the database locked tries again.
+          auto completed = repository.complete(settle);
+          for (auto again = 0; !completed && completed.error().message().find("locked") != std::string_view::npos && again < 20;
+               ++again) {
+            completed = repository.complete(settle);
+          }
           if (completed) {
             ++done;
           } else {
-            broken = true;
+            broke(completed.error().message());
           }
         }
       });
     }
   }
+  INFO(why);
   CHECK_FALSE(broken);
   CHECK(done == activities);
   CHECK(most <= capacity);

@@ -44,27 +44,27 @@ struct recorded_request {
   std::optional<std::string> error_message_;
 };
 
-/// Brings the pools' queue to @p now inside the caller's transaction: forgets expired outside requests, grants the
-/// outside callers whose turn it is, marks who waits for a slot and moves the deadlines of the runs that stopped
-/// waiting (pool.cpp).
-/// @param connection The connection, in a write transaction.
-/// @param now The time of the change.
-/// @return A JSON array of the ids of the activities a claim must leave waiting, or a store error.
-auto settle_pool_queue(sqlite3* connection, timestamp now) -> std::expected<std::string, error>;
-/// With telemetry installed, records how long a request waited for its slots, once the open transaction commits.
-/// @param connection The connection, in a write transaction.
-/// @param position The request's place in the queue.
-/// @param holder `activity` or `caller`.
-/// @param now The time of the grant.
-auto observe_pool_grant(sqlite3* connection, std::int64_t position, std::string_view holder, timestamp now) -> void;
-/// Why a call may not use what it names: an unknown pool, fewer than one slot, more than a capacity, or more than
-/// its bundle's manifest states.
-/// @param connection The connection.
-/// @param run_id The run that makes the call.
-/// @param retry_policy_json The call's frozen options.
-/// @return The reason, nothing when the call may be scheduled, or a store error.
-auto pool_use_refusal(sqlite3* connection, std::string_view run_id, std::string_view retry_policy_json)
-    -> std::expected<std::optional<std::string>, error>;
+auto insert_run_resource_budget(sqlite3* connection, std::string_view root_run_id, std::string_view policy_snapshot,
+                                std::string_view budget_snapshot) -> std::expected<void, error>;
+auto origin_name(workflow_origin origin) noexcept -> std::string_view;
+auto parse_origin(std::string_view value) -> std::expected<workflow_origin, error>;
+auto status_name(run_status status) noexcept -> std::string_view;
+auto parse_status(std::string_view value) -> std::expected<run_status, error>;
+auto parse_control_intent(std::string_view value) -> std::expected<run_control_intent, error>;
+auto is_terminal(run_status status) noexcept -> bool;
+auto transition_allowed(run_status from, run_status to) noexcept -> bool;
+auto read_definition_row(sqlite3_stmt* row) -> std::expected<workflow_definition, error>;
+auto read_definition_summary_row(sqlite3_stmt* row) -> std::expected<workflow_definition_summary, error>;
+auto read_run_row(sqlite3_stmt* row) -> std::expected<workflow_run, error>;
+auto initial_run_projection(sqlite3* connection, std::string_view id) -> std::expected<std::optional<workflow_run>, error>;
+auto read_event_row(sqlite3_stmt* row) -> std::expected<workflow_event, error>;
+auto insert_event(sqlite3* connection, const workflow_event& event) -> std::expected<void, error>;
+// With telemetry installed, makes the run lifecycle's spans and metrics from @p event, just appended on @p
+// connection, and queues them to be emitted once its transaction commits (telemetry.cpp).
+auto observe_event(sqlite3* connection, const workflow_event& event) -> void;
+// With telemetry installed and @p rows not zero, counts an effect log pruning and logs it, once the transaction commits.
+auto observe_pruned(sqlite3* connection, std::int64_t runs, std::int64_t rows, std::int64_t bytes) -> void;
+auto effect_name(activity_effect effect) noexcept -> std::string_view;
 auto parse_effect(std::string_view value) -> std::expected<activity_effect, error>;
 auto activity_status_name(activity_status status) noexcept -> std::string_view;
 auto parse_activity_status(std::string_view value) -> std::expected<activity_status, error>;
@@ -96,6 +96,27 @@ auto validate_admission_snapshots(sqlite3* connection, std::string_view policy_s
     -> std::expected<void, error>;
 auto validate_canonical_json_value(sqlite3* connection, std::string_view value, std::size_t maximum_bytes, std::string_view field)
     -> std::expected<void, error>;
+/// Brings the pools' queue to @p now inside the caller's transaction: forgets expired outside requests, grants the
+/// outside callers whose turn it is, marks who waits for a slot and moves the deadlines of the runs that stopped
+/// waiting (pool.cpp).
+/// @param connection The connection, in a write transaction.
+/// @param now The time of the change.
+/// @return A JSON array of the ids of the activities a claim must leave waiting, or a store error.
+auto settle_pool_queue(sqlite3* connection, timestamp now) -> std::expected<std::string, error>;
+/// With telemetry installed, records how long a request waited for its slots, once the open transaction commits.
+/// @param connection The connection, in a write transaction.
+/// @param position The request's place in the queue.
+/// @param holder `activity` or `caller`.
+/// @param now The time of the grant.
+auto observe_pool_grant(sqlite3* connection, std::int64_t position, std::string_view holder, timestamp now) -> void;
+/// Why a call may not use what it names: an unknown pool, fewer than one slot, more than a capacity, or more than
+/// its bundle's manifest states.
+/// @param connection The connection.
+/// @param run_id The run that makes the call.
+/// @param retry_policy_json The call's frozen options.
+/// @return The reason, nothing when the call may be scheduled, or a store error.
+auto pool_use_refusal(sqlite3* connection, std::string_view run_id, std::string_view retry_policy_json)
+    -> std::expected<std::optional<std::string>, error>;
 
 auto control_intent_name(run_control_intent intent) noexcept -> std::string_view;
 auto interaction_type_name(interaction_type value) noexcept -> std::string_view;

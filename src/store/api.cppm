@@ -1344,11 +1344,11 @@ export struct activity_attempt_resource_reservation {
   bool        overran_{};                 /**< Settled above its reservation: a proven or reconciled outcome charged in full. */
 };
 
-/** @brief Why a claimed attempt may not run: its root run's budget can no longer admit it. */
+/** @brief Why a claimed attempt may not run: its root run's budget, or a pool's capacity, can no longer admit it. */
 export struct budget_refusal {
-  std::string code_; /**< `resource_exhausted`, or `run_deadline_exceeded` once the run's deadline has passed. */
-  std::string
-      ceiling_; /**< The ceiling reached: `attempt_ceiling`, `input_bytes`, `result_bytes`, `evidence_bytes` or `run_deadline`. */
+  std::string code_;      /**< `resource_exhausted`, or `run_deadline_exceeded` once the run's deadline has passed. */
+  std::string ceiling_;   /**< The ceiling reached: `attempt_ceiling`, `input_bytes`, `result_bytes`, `evidence_bytes`,
+                             `run_deadline`, or `pool_capacity`, a pool that has fewer slots than the call asks. */
   std::uint64_t limit_{}; /**< Its value; for `run_deadline`, the deadline in Unix milliseconds. */
 };
 

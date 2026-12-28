@@ -405,8 +405,9 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
   if (auto const& budget = (**claimed).refusal_) {
     registration.reset();
     refusal_class   = budget->code_;
-    refusal_message = budget->ceiling_ == "run_deadline"
-                          ? std::string("the run's deadline has passed")
+    refusal_message = budget->ceiling_ == "run_deadline" ? std::string("the run's deadline has passed")
+                      : budget->ceiling_ == "pool_capacity"
+                          ? std::format("the call asks more of a pool than its capacity of {}", budget->limit_)
                           : std::format("the run's {} of {} is used up", budget->ceiling_, budget->limit_);
     refusal_json    = std::format(R"json({{"ceiling":"{}","code":"{}","limit":{},"message":"{}","retryable":false}})json",
                                   budget->ceiling_, budget->code_, budget->limit_, refusal_message);

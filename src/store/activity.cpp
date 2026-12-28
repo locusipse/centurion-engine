@@ -1290,21 +1290,6 @@ auto activity_repository::pool_refusal(std::string_view run_id, std::string_view
   return pool_use_refusal(_database->native_handle(), run_id, retry_policy_json);
 }
 
-auto activity_repository::settle_pools(timestamp now) -> std::expected<void, error> {
-  if (!_database->is_open()) {
-    return std::unexpected(error(error_code::closed, "cannot settle the pools of a closed database"));
-  }
-  auto*              connection = _database->native_handle();
-  writer_transaction transaction(connection);
-  if (auto begun = transaction.begin("begin settling the pools"); !begun) {
-    return std::unexpected(std::move(begun.error()));
-  }
-  if (auto queue = settle_pool_queue(connection, now); !queue) {
-    return std::unexpected(std::move(queue.error()));
-  }
-  return transaction.commit("commit the settled pools");
-}
-
 auto activity_repository::missing_grants(std::string_view activity_id) const -> std::expected<std::vector<std::string>, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot read grants from a closed database"));

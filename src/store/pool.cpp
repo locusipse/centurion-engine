@@ -241,6 +241,21 @@ WHERE pool_waiting_since IS NULL AND run_id IN (
                 {now});
 }
 
+// Whether there is a request, a mark or a stopped clock for the queue to work on.
+auto queue_in_use(sqlite3* connection) -> std::expected<bool, error> {
+  auto busy = false;
+  if (auto read = each(connection, R"sql(
+SELECT EXISTS (SELECT 1 FROM pool_requests WHERE state IN ('waiting', 'held'))
+    OR EXISTS (SELECT 1 FROM pool_requests WHERE blocked_since IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM run_resource_budgets WHERE pool_waiting_since IS NOT NULL)
+)sql",
+                       {}, [&](sqlite3_stmt* row) { busy = sqlite3_column_int(row, 0) != 0; });
+      !read) {
+    return std::unexpected(std::move(read.error()));
+  }
+  return busy;
+}
+
 // A transaction around one change of the pools, and the queue settled at its end.
 auto settled(sqlite3* connection, timestamp now, std::invocable auto&& body) -> std::expected<void, error> {
   writer_transaction transaction(connection);
@@ -327,17 +342,11 @@ WHERE request.position = ?1
 /// @return The activities a claim must leave waiting, as a JSON array, or a store error.
 auto settle_pool_queue(sqlite3* connection, timestamp now) -> std::expected<std::string, error> {
   auto const at   = to_milliseconds(now);
-  auto       busy = false;
-  if (auto read = each(connection, R"sql(
-SELECT EXISTS (SELECT 1 FROM pool_requests WHERE state IN ('waiting', 'held'))
-    OR EXISTS (SELECT 1 FROM pool_requests WHERE blocked_since IS NOT NULL)
-    OR EXISTS (SELECT 1 FROM run_resource_budgets WHERE pool_waiting_since IS NOT NULL)
-)sql",
-                       {}, [&](sqlite3_stmt* row) { busy = sqlite3_column_int(row, 0) != 0; });
-      !read) {
-    return std::unexpected(std::move(read.error()));
-  }
+  auto const busy = queue_in_use(connection);
   if (!busy) {
+    return std::unexpected(busy.error());
+  }
+  if (!*busy) {
     return std::string{"[]"};
   }
   if (auto expired = change(connection, "DELETE FROM pool_requests WHERE lease_expires_at <= ?1", {at}); !expired) {
@@ -507,6 +516,22 @@ auto valid_pool_name(std::string_view name) noexcept -> bool {
     return (letter >= 'a' && letter <= 'z') || (letter >= '0' && letter <= '9') || letter == '_' || letter == '.' ||
            letter == '-';
   });
+}
+
+auto activity_repository::settle_pools(timestamp now) -> std::expected<void, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot settle the pools of a closed database"));
+  }
+  auto* connection = _database->native_handle();
+  // Read first, so a pass over a database whose pools nothing uses takes no write lock.
+  auto const busy = queue_in_use(connection);
+  if (!busy) {
+    return std::unexpected(busy.error());
+  }
+  if (!*busy) {
+    return {};
+  }
+  return settled(connection, now, [] { return std::expected<void, error>{}; });
 }
 
 pool_repository::pool_repository(database& target) noexcept : _database(&target) {
