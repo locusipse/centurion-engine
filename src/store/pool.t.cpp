@@ -333,6 +333,42 @@ TEST_CASE("a request that waits for something else than a slot holds nothing bac
   }
 }
 
+TEST_CASE("a run at its own ceiling does not keep another run's activity from being claimed", "[store][activity]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+
+  SECTION("its concurrency ceiling") {
+    auto const full = e.run(std::nullopt, 60'000, 1);
+    for (int index = 0; index != 200; ++index) {
+      REQUIRE(e.schedule(e.run(full), "", 1).has_value());
+    }
+    auto const other = e.queue("", 2);
+    REQUIRE(e.claim(10));
+    auto const next = e.claim(11);
+    REQUIRE(next);
+    CHECK(next->activity_.id_ == other.id_);
+    CHECK_FALSE(e.claim(12));
+  }
+  SECTION("its bytes are all reserved") {
+    auto const full = e.run();
+    REQUIRE(e.schedule(e.run(full), "", 1).has_value());
+    REQUIRE(e.schedule(e.run(full), "", 1).has_value());
+    auto const other = e.queue("", 2);
+    auto const all   = e.activities.claim_next(claim_activity_request{.worker_id_                  = "worker",
+                                                                      .attempt_id_                 = e.name(),
+                                                                      .now_                        = at(10),
+                                                                      .lease_expires_at_           = at(30'010),
+                                                                      .result_bytes_reservation_   = 1'048'576U,
+                                                                      .evidence_bytes_reservation_ = 64U,
+                                                                      .served_ = testing::every_effect("work")});
+    REQUIRE((all.has_value() && all->has_value()));
+    auto const next = e.claim(11);
+    REQUIRE(next);
+    CHECK(next->activity_.id_ == other.id_);
+  }
+}
+
 TEST_CASE("a lost worker's slots are free once its lease is recovered", "[store][pool]") {
   testing::memory_database file("pool");
   engine                   e(file.database_path());
