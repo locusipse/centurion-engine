@@ -108,6 +108,137 @@ WHERE id = (SELECT run_id FROM activities WHERE id = ?1) AND status = 'waiting_a
   return notified;
 }
 
+// Records what @p request's worker can take now: what it serves, without the types whose limit it already runs.
+// Only where there are pools, and only when it changed or is half way to expiring, so an idle claim writes nothing.
+auto offer_pool_worker(sqlite3* connection, const claim_activity_request& request) -> std::expected<void, error> {
+  statement offer;
+  if (auto prepared = offer.prepare(connection, R"sql(
+INSERT INTO pool_workers (worker_id, served_json, contracts_json, expires_at)
+SELECT ?1,
+       (SELECT json_group_array(json(served.value)) FROM json_each(?2) AS served
+        WHERE json_extract(served.value, '$[2]') IS NULL
+           OR (SELECT count(*) FROM activities AS held
+               WHERE held.status = 'running' AND held.lease_owner = ?1
+                 AND held.activity_type = json_extract(served.value, '$[0]')) < json_extract(served.value, '$[2]')),
+       ?3, ?4
+WHERE EXISTS (SELECT 1 FROM resource_pools)
+ON CONFLICT (worker_id) DO UPDATE SET
+  served_json = excluded.served_json, contracts_json = excluded.contracts_json, expires_at = excluded.expires_at
+WHERE served_json IS NOT excluded.served_json OR contracts_json IS NOT excluded.contracts_json OR expires_at < ?5
+)sql");
+      !prepared) {
+    return prepared;
+  }
+  auto const served    = served_array(request.served_);
+  auto const contracts = contract_id_array(request.resolvable_contracts_);
+  for (auto const& [index, text] : {std::pair{1, std::string_view{request.worker_id_}}, std::pair{2, std::string_view{served}},
+                                    std::pair{3, std::string_view{contracts}}}) {
+    if (auto bound = bind_text(connection, offer.get(), index, text, "bind a pool worker"); !bound) {
+      return bound;
+    }
+  }
+  auto const half = request.now_ + (request.lease_expires_at_ - request.now_) / 2;
+  if (sqlite3_bind_int64(offer.get(), 4, to_milliseconds(request.lease_expires_at_)) != SQLITE_OK ||
+      sqlite3_bind_int64(offer.get(), 5, to_milliseconds(half)) != SQLITE_OK || sqlite3_step(offer.get()) != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, "record a pool worker"));
+  }
+  return {};
+}
+
+auto keep_pool_worker(sqlite3* connection, std::string_view worker_id, timestamp until) -> std::expected<void, error> {
+  statement keep;
+  if (auto prepared = keep.prepare(connection, "UPDATE pool_workers SET expires_at = ?1 WHERE worker_id = ?2"); !prepared) {
+    return prepared;
+  }
+  if (auto bound = bind_text(connection, keep.get(), 2, worker_id, "bind a pool worker"); !bound) {
+    return bound;
+  }
+  if (sqlite3_bind_int64(keep.get(), 1, to_milliseconds(until)) != SQLITE_OK || sqlite3_step(keep.get()) != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, "keep a pool worker"));
+  }
+  return {};
+}
+
+// The refusal for an activity that asks more of a pool than it has, or nothing.
+auto oversized_use(sqlite3* connection, std::string_view activity_id) -> std::expected<std::optional<budget_refusal>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT coalesce(pool.capacity, 0)
+FROM pool_requests AS request
+INNER JOIN pool_request_slots AS slot ON slot.position = request.position
+LEFT JOIN resource_pools AS pool ON pool.name = slot.pool
+WHERE request.activity_id = ?1 AND request.state = 'waiting' AND slot.slots > coalesce(pool.capacity, 0)
+LIMIT 1
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, activity_id, "bind activity for its pools"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  auto const step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<budget_refusal>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read an activity's pools"));
+  }
+  return std::optional{budget_refusal{.code_    = "resource_exhausted",
+                                      .ceiling_ = "pool_capacity",
+                                      .limit_   = static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 0))}};
+}
+
+// Gives the claimed attempt the slots its activity asks for, in the claim's transaction, and only while every pool
+// still has them: no more is ever held than a pool's capacity.
+auto take_pool_slots(sqlite3* connection, std::string_view activity_id, std::string_view attempt_id, timestamp now)
+    -> std::expected<void, error> {
+  statement find;
+  if (auto prepared = find.prepare(connection,
+                                   "SELECT position FROM pool_requests WHERE activity_id = ?1 AND state = 'waiting'");
+      !prepared) {
+    return prepared;
+  }
+  if (auto bound = bind_text(connection, find.get(), 1, activity_id, "bind activity for its slots"); !bound) {
+    return bound;
+  }
+  auto const found = sqlite3_step(find.get());
+  if (found == SQLITE_DONE) {
+    return {}; // it uses no pool
+  }
+  if (found != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read an activity's slots"));
+  }
+  auto const position = sqlite3_column_int64(find.get(), 0);
+  statement  take;
+  if (auto prepared = take.prepare(connection, R"sql(
+UPDATE pool_requests
+SET state = 'held', attempt_id = ?1, granted_at = ?2,
+    waited_ms = waited_ms + max(0, ?2 - coalesce(blocked_since, ?2)), blocked_since = NULL
+WHERE position = ?3 AND NOT EXISTS (
+  SELECT 1 FROM pool_request_slots AS asked
+  LEFT JOIN resource_pools AS pool ON pool.name = asked.pool
+  WHERE asked.position = ?3 AND asked.slots + coalesce((
+    SELECT sum(other.slots) FROM pool_request_slots AS other
+    INNER JOIN pool_requests AS holder ON holder.position = other.position
+    WHERE holder.state = 'held' AND other.pool = asked.pool), 0) > coalesce(pool.capacity, 0))
+)sql");
+      !prepared) {
+    return prepared;
+  }
+  if (auto bound = bind_text(connection, take.get(), 1, attempt_id, "bind the attempt taking slots"); !bound) {
+    return bound;
+  }
+  if (sqlite3_bind_int64(take.get(), 2, to_milliseconds(now)) != SQLITE_OK ||
+      sqlite3_bind_int64(take.get(), 3, position) != SQLITE_OK || sqlite3_step(take.get()) != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, "take pool slots"));
+  }
+  if (sqlite3_changes(connection) != 1) {
+    return std::unexpected(error(error_code::conflict, "a pool's slots were taken during the claim"));
+  }
+  observe_pool_grant(connection, position, "activity", now);
+  return {};
+}
+
 } // namespace
 
 activity_repository::activity_repository(database& target, event_hook hook) noexcept
@@ -310,6 +441,12 @@ WHERE run_id = ?1 AND command_key = ?2
     return std::unexpected(error(error_code::invalid_state, "workflow control intent prevents activity scheduling"));
   }
 
+  auto refusal = pool_use_refusal(connection, request.run_id_, request.retry_policy_json_);
+  if (!refusal || *refusal) {
+    rollback(connection);
+    return std::unexpected(!refusal ? std::move(refusal.error()) : error(error_code::invalid_data, std::move(**refusal)));
+  }
+
   statement insert;
   if (auto prepared = insert.prepare(connection, R"sql(
 INSERT INTO activities (
@@ -416,6 +553,11 @@ WHERE id = ?2 AND status = 'running' AND last_event_sequence = ?3
     auto failure = std::move(inserted_event.error());
     rollback(connection);
     return std::unexpected(std::move(failure));
+  }
+  // Its wait for a slot, if it has one, begins now.
+  if (auto queue = settle_pool_queue(connection, request.created_at_); !queue) {
+    rollback(connection);
+    return std::unexpected(std::move(queue.error()));
   }
   if (auto committed = execute_sql(connection, "COMMIT", "commit activity scheduling"); !committed) {
     rollback(connection);
@@ -727,6 +869,27 @@ auto activity_repository::claim_next(const claim_activity_request& request)
   if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin activity claim"); !begun) {
     return std::unexpected(std::move(begun.error()));
   }
+  // What this worker can take now, and the pools' queue as of now, are kept whether or not anything is claimed.
+  if (auto offered = offer_pool_worker(connection, request); !offered) {
+    rollback(connection);
+    return std::unexpected(std::move(offered.error()));
+  }
+  auto left_waiting = settle_pool_queue(connection, request.now_);
+  if (!left_waiting) {
+    rollback(connection);
+    return std::unexpected(std::move(left_waiting.error()));
+  }
+  if (auto saved = execute_sql(connection, "SAVEPOINT claim", "mark the activity claim"); !saved) {
+    rollback(connection);
+    return std::unexpected(std::move(saved.error()));
+  }
+  auto const claim_nothing = [connection]() -> std::expected<std::optional<activity_claim>, error> {
+    if (auto kept = execute_sql(connection, "ROLLBACK TO claim; RELEASE claim; COMMIT", "keep the pools' queue"); !kept) {
+      rollback(connection);
+      return std::unexpected(std::move(kept.error()));
+    }
+    return std::optional<activity_claim>{};
+  };
 
   statement select;
   if (auto prepared = select.prepare(connection, R"sql(
@@ -759,6 +922,8 @@ AND EXISTS (
     AND workflow_runs.control_intent IS NULL
     AND workflow_runs.cancellation_generation = activities.cancellation_generation
 )
+-- One that must wait for a slot is passed over, so it never keeps one that needs none from being claimed.
+AND id NOT IN (SELECT value FROM json_each(?5))
 ORDER BY COALESCE(next_attempt_at, created_at), created_at, id
 LIMIT 1
 )sql");
@@ -784,10 +949,14 @@ LIMIT 1
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
   }
+  if (auto bound = bind_text(connection, select.get(), 5, *left_waiting, "bind activities waiting for a slot"); !bound) {
+    rollback(connection);
+    return std::unexpected(std::move(bound.error()));
+  }
   const auto selected = sqlite3_step(select.get());
   if (selected == SQLITE_DONE) {
-    rollback(connection);
-    return std::optional<activity_claim>{};
+    sqlite3_reset(select.get());
+    return claim_nothing();
   }
   if (selected != SQLITE_ROW) {
     auto failure = sqlite_error(connection, "select eligible activity");
@@ -905,7 +1074,8 @@ INNER JOIN workflow_runs AS run ON run.id = activity.run_id
 INNER JOIN run_resource_budgets AS budget ON budget.run_id = run.root_run_id
 WHERE activity.id = ?2
   AND budget.legacy_unbounded = 0
-  AND budget.run_deadline_at > ?3
+  -- A deadline stands still while the run waits for a slot of a pool.
+  AND budget.run_deadline_at > coalesce(budget.pool_waiting_since, ?3)
   AND budget.settled_attempts + (
     SELECT count(*) FROM activity_attempt_resource_reservations AS reservation
     WHERE reservation.run_id = run.root_run_id AND reservation.status <> 'settled'
@@ -969,7 +1139,13 @@ WHERE activity.id = ?2
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
   }
-  if (sqlite3_step(reserve.get()) != SQLITE_DONE) {
+  // A pool that lost capacity, or went, since the call was scheduled can never admit it: claimed to be failed.
+  auto const too_large = oversized_use(connection, candidate->id_);
+  if (!too_large) {
+    rollback(connection);
+    return std::unexpected(too_large.error());
+  }
+  if (!*too_large && sqlite3_step(reserve.get()) != SQLITE_DONE) {
     auto failure = constraint_error(connection, "reserve activity resources");
     rollback(connection);
     return std::unexpected(std::move(failure));
@@ -978,12 +1154,12 @@ WHERE activity.id = ?2
   // claims nothing now. One that waiting can't fix (the deadline has passed, the attempts are used up, or the bytes
   // are spent with nothing outstanding) claims the activity without a reservation and carries the refusal, so the
   // worker fails it and the run sees why, instead of the claim failing and the run stalling.
-  std::optional<budget_refusal> refusal;
-  if (sqlite3_changes(connection) == 0) {
+  std::optional<budget_refusal> refusal = *too_large;
+  if (!refusal && sqlite3_changes(connection) == 0) {
     statement classify;
     if (auto prepared = classify.prepare(connection, R"sql(
 SELECT budget.legacy_unbounded,
-       budget.run_deadline_at > ?2,
+       budget.run_deadline_at > coalesce(budget.pool_waiting_since, ?2),
        budget.settled_attempts + outstanding.attempts < budget.attempt_ceiling,
        outstanding.attempts,
        budget.input_bytes_used + outstanding.input_bytes + length(CAST(activity.input_json AS BLOB))
@@ -1046,8 +1222,9 @@ WHERE activity.id = ?1
       } else if (outstanding > 0 || column(12) == 0) {
         // A slot or bytes held by an attempt still running: try again once it settles. Or this worker's share per
         // attempt is zero: a worker that reserves some may claim it.
-        rollback(connection);
-        return std::optional<activity_claim>{};
+        sqlite3_reset(classify.get());
+        sqlite3_reset(select.get());
+        return claim_nothing();
       } else if (column(4) == 0) {
         refusal = budget_refusal{.code_ = "resource_exhausted", .ceiling_ = "input_bytes", .limit_ = limit(8)};
       } else if (column(5) == 0) {
@@ -1056,6 +1233,16 @@ WHERE activity.id = ?1
         refusal = budget_refusal{.code_ = "resource_exhausted", .ceiling_ = "evidence_bytes", .limit_ = limit(10)};
       }
     }
+  }
+  if (!refusal) {
+    if (auto taken = take_pool_slots(connection, candidate->id_, request.attempt_id_, request.now_); !taken) {
+      rollback(connection);
+      return std::unexpected(std::move(taken.error()));
+    }
+  }
+  if (auto queue = settle_pool_queue(connection, request.now_); !queue) {
+    rollback(connection);
+    return std::unexpected(std::move(queue.error()));
   }
   if (auto committed = execute_sql(connection, "COMMIT", "commit activity claim"); !committed) {
     rollback(connection);
@@ -1080,6 +1267,29 @@ WHERE activity.id = ?1
                                                       .attempt_     = std::move(records->back()),
                                                       .reservation_ = std::move(*reservation),
                                                       .refusal_     = std::move(refusal)}};
+}
+
+auto activity_repository::pool_refusal(std::string_view run_id, std::string_view retry_policy_json) const
+    -> std::expected<std::optional<std::string>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read the pools of a closed database"));
+  }
+  return pool_use_refusal(_database->native_handle(), run_id, retry_policy_json);
+}
+
+auto activity_repository::settle_pools(timestamp now) -> std::expected<void, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot settle the pools of a closed database"));
+  }
+  auto*              connection = _database->native_handle();
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin settling the pools"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  if (auto queue = settle_pool_queue(connection, now); !queue) {
+    return std::unexpected(std::move(queue.error()));
+  }
+  return transaction.commit("commit the settled pools");
 }
 
 auto activity_repository::missing_grants(std::string_view activity_id) const -> std::expected<std::vector<std::string>, error> {
@@ -1246,6 +1456,10 @@ WHERE id = ?2 AND activity_id = ?3 AND worker_id = ?4
   if (sqlite3_changes(connection) != 1) {
     rollback(connection);
     return std::unexpected(error(error_code::conflict, "activity attempt heartbeat has stale ownership"));
+  }
+  if (auto kept = keep_pool_worker(connection, request.worker_id_, request.lease_expires_at_); !kept) {
+    rollback(connection);
+    return std::unexpected(std::move(kept.error()));
   }
   if (auto committed = execute_sql(connection, "COMMIT", "commit activity heartbeat"); !committed) {
     rollback(connection);
@@ -3042,6 +3256,10 @@ SELECT min(deadline) FROM (
     AND workflow_runs.status = 'waiting_activity'
     AND workflow_runs.control_intent IS NULL
     AND workflow_runs.cancellation_generation = activities.cancellation_generation
+  UNION ALL
+  SELECT min(lease_expires_at) AS deadline
+  FROM pool_requests
+  WHERE lease_expires_at IS NOT NULL AND EXISTS (SELECT 1 FROM pool_requests WHERE state = 'waiting')
   UNION ALL
   SELECT min(activity_park_deadlines.expires_at) AS deadline
   FROM activity_park_deadlines

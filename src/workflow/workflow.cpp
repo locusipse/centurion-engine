@@ -943,6 +943,24 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
         .debug("liveness decisions journaled", {{"run_id", state->run_.id_}, {"decisions", result.liveness_decisions_.size()}});
   }
 
+  // A call that asks for a pool or slots it can't have fails the run, as a bad option does.
+  if (result.status_ == evaluation_status::schedule_activity) {
+    auto refusal = _activities->pool_refusal(state->run_.id_, result.activity_->retry_policy_json_);
+    if (!refusal)
+      throw store_failure("check a workflow activity's pools", refusal.error());
+    if (*refusal) {
+      json::writer out;
+      out.begin_object();
+      out.key("code").value("invalid_argument");
+      out.key("message").value(std::format("workflow.activity: {}", **refusal));
+      out.key("retryable").value(false);
+      out.end_object();
+      result.status_     = evaluation_status::failed;
+      result.error_json_ = out.finish().value_or(R"json({"code":"invalid_argument","retryable":false})json");
+      result.activity_.reset();
+    }
+  }
+
   if (result.status_ == evaluation_status::schedule_activity) {
     const auto activity_id = _identifiers();
     auto       scheduled   = _activities->schedule(store::schedule_activity_request{

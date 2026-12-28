@@ -338,6 +338,10 @@ auto scheduler::pass(limits const& bounds) -> std::expected<pass_report, error> 
     }
     ++report.activities_started_;
   }
+  // Also when nothing more was claimed: what settled above may free or join the pools' queue.
+  if (auto queued = p.activities_->settle_pools(p.clock_()); !queued) {
+    return std::unexpected(store_error("settle the pools", queued.error().message()));
+  }
   report.evaluations_in_flight_ = p.workflow_worker_->active();
   report.activities_in_flight_  = p.activity_worker_->active();
 

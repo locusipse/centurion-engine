@@ -65,6 +65,15 @@ auto observe_event(sqlite3* connection, const workflow_event& event) -> void;
 // With telemetry installed and @p rows not zero, counts an effect log pruning and logs it, once the transaction commits.
 auto observe_pruned(sqlite3* connection, std::int64_t runs, std::int64_t rows, std::int64_t bytes) -> void;
 auto effect_name(activity_effect effect) noexcept -> std::string_view;
+// Brings the pools' queue up to date inside the open transaction (pool.cpp), and returns the ids, as a JSON array, of
+// the activities a claim must leave for now because a slot they need is taken or spoken for.
+auto settle_pool_queue(sqlite3* connection, timestamp now) -> std::expected<std::string, error>;
+// Why the `uses` of a call's options document can't be scheduled for @p run_id, or nothing when it can (pool.cpp).
+// With telemetry installed, records how long the request at @p position waited for its slots, once the open
+// transaction commits (pool.cpp).
+auto observe_pool_grant(sqlite3* connection, std::int64_t position, std::string_view holder, timestamp now) -> void;
+auto pool_use_refusal(sqlite3* connection, std::string_view run_id, std::string_view retry_policy_json)
+    -> std::expected<std::optional<std::string>, error>;
 auto parse_effect(std::string_view value) -> std::expected<activity_effect, error>;
 auto activity_status_name(activity_status status) noexcept -> std::string_view;
 auto parse_activity_status(std::string_view value) -> std::expected<activity_status, error>;
@@ -2104,6 +2113,29 @@ auto read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<wo
   if (!parsed_principals) {
     return std::unexpected(std::move(parsed_principals.error()));
   }
+  auto pools = std::vector<pool_use>{};
+  statement stated;
+  if (auto prepared = stated.prepare(connection, "SELECT pool, slots FROM workflow_bundle_pools WHERE bundle_id = ?1 ORDER BY pool");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, stated.get(), 1, *id, "bind bundle id for its pools"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  while (true) {
+    auto const step = sqlite3_step(stated.get());
+    if (step == SQLITE_DONE) {
+      break;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read a workflow bundle's pools"));
+    }
+    auto pool = required_text(stated.get(), 0, "workflow_bundle_pools.pool");
+    if (!pool) {
+      return std::unexpected(std::move(pool.error()));
+    }
+    pools.push_back({.pool_ = std::move(*pool), .slots_ = static_cast<std::uint32_t>(sqlite3_column_int64(stated.get(), 1))});
+  }
   auto grants = read_grants(connection, "workflow_bundle_grants", "bundle_id", *id);
   if (!grants) {
     return std::unexpected(std::move(grants.error()));
@@ -2118,6 +2150,7 @@ auto read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<wo
               .input_contract_sha256_ = std::move(*digest),
               .authorized_principals_ = std::move(*parsed_principals),
               .grants_                = std::move(*grants),
+              .pools_                 = std::move(pools),
           },
       .qualified_name_ = std::move(*qualified_name),
       .definition_id_  = std::move(*definition_id),

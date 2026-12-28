@@ -56,6 +56,16 @@ auto bundle_repository::install(const install_workflow_bundle_request& request)
     return std::unexpected(std::move(definition_version.error()));
   }
   const auto principals_json = canonical_principals_json(identity.authorized_principals_);
+  auto bundle_pools = identity.pools_;
+  std::ranges::sort(bundle_pools, {}, &pool_use::pool_);
+  for (auto const& use : bundle_pools) {
+    if (!valid_pool_name(use.pool_) || use.slots_ == 0U || use.slots_ > max_pool_slots) {
+      return std::unexpected(error(error_code::invalid_data, "a workflow bundle pool needs a pool name and at least one slot"));
+    }
+  }
+  if (std::ranges::adjacent_find(bundle_pools, {}, &pool_use::pool_) != bundle_pools.end()) {
+    return std::unexpected(error(error_code::invalid_data, "a workflow bundle names a pool twice"));
+  }
   auto       bundle_grants   = sorted_grants(identity.grants_);
   if (!bundle_grants) {
     return std::unexpected(std::move(bundle_grants.error()));
@@ -107,7 +117,7 @@ auto bundle_repository::install(const install_workflow_bundle_request& request)
       const auto unchanged = installed->identity_.input_contract_json_ == identity.input_contract_json_ &&
                              installed->identity_.input_contract_sha256_ == identity.input_contract_sha256_ &&
                              canonical_principals_json(installed->identity_.authorized_principals_) == principals_json &&
-                             installed->identity_.grants_ == *bundle_grants &&
+                             installed->identity_.grants_ == *bundle_grants && installed->identity_.pools_ == bundle_pools &&
                              same_definition_content(**installed_definition, request.definition_);
       if (!unchanged) {
         rollback(connection);
@@ -187,6 +197,24 @@ INSERT INTO workflow_bundles (
     return std::unexpected(std::move(granted.error()));
   }
 
+  for (auto const& use : bundle_pools) {
+    statement stated;
+    if (auto prepared = stated.prepare(connection, "INSERT INTO workflow_bundle_pools (bundle_id, pool, slots) VALUES (?1, ?2, ?3)");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    auto bound = bind_text(connection, stated.get(), 1, request.id_, "bind bundle pool owner");
+    if (bound) {
+      bound = bind_text(connection, stated.get(), 2, use.pool_, "bind bundle pool");
+    }
+    if (!bound || sqlite3_bind_int64(stated.get(), 3, use.slots_) != SQLITE_OK || sqlite3_step(stated.get()) != SQLITE_DONE) {
+      auto failure = constraint_error(connection, "insert workflow bundle pool");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+  }
+
   // Every installed bundle gets its lifecycle row in the installing transaction,
   // so a bundle can never exist in a state where nothing decides whether it
   // admits new runs. It starts merely `installed`: publication is a decision the
@@ -233,6 +261,7 @@ VALUES (?1, ?2, ?3, 'installed', ?4)
   const auto duplicates = std::ranges::unique(installed.identity_.authorized_principals_);
   installed.identity_.authorized_principals_.erase(duplicates.begin(), duplicates.end());
   installed.identity_.grants_ = std::move(*bundle_grants);
+  installed.identity_.pools_  = std::move(bundle_pools);
   if (auto committed = execute_sql(connection, "COMMIT", "commit workflow bundle installation"); !committed) {
     rollback(connection);
     return std::unexpected(std::move(committed.error()));
@@ -376,6 +405,40 @@ LIMIT ?3
     bundles.push_back(bundle_catalog_entry{.bundle_ = std::move(*record), .state_ = *state});
   }
   return bundles;
+}
+
+auto bundle_repository::missing_pools(std::string_view id) const -> std::expected<std::vector<std::string>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a workflow bundle from a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT pool FROM workflow_bundle_pools
+WHERE bundle_id = ?1 AND pool NOT IN (SELECT name FROM resource_pools)
+ORDER BY pool
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind bundle id for its pools"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  auto missing = std::vector<std::string>{};
+  while (true) {
+    auto const step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      return missing;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read a workflow bundle's pools"));
+    }
+    auto name = required_text(query.get(), 0, "workflow_bundle_pools.pool");
+    if (!name) {
+      return std::unexpected(std::move(name.error()));
+    }
+    missing.push_back(std::move(*name));
+  }
 }
 
 auto bundle_repository::admission_state(std::string_view id) const

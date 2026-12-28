@@ -101,6 +101,15 @@ export enum class host_api {
    * them all, as before. A name the parent doesn't hold refuses the child with `capability_not_granted`.
    */
   durable_v11,
+  /**
+   * @brief V11 plus pools of slots, for `lua-5.5-v12`.
+   *
+   * The options of `workflow.activity` and `workflow.try_activity` take `uses`, a table from pool name to slots, such
+   * as `{uses = {build = 1}}`. An attempt of the activity is claimed only when each pool has them, and holds them
+   * until it ends; until then the activity waits without an attempt. A pool the host doesn't have, more slots than its
+   * capacity, or more than the run's bundle states fails the run.
+   */
+  durable_v12,
 };
 
 /**

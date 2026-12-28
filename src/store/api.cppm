@@ -1182,6 +1182,127 @@ export struct pending_activity_group {
   timestamp                  oldest_created_at_{}; /**< When the oldest of them was scheduled. */
 };
 
+/// A pool of slots, as a host sets it.
+export struct pool_definition {
+  std::string   name_;       ///< 1 to 64 characters of `a-z`, `0-9`, `_`, `.` and `-`.
+  std::uint32_t capacity_{}; ///< Its slots, at least 1.
+  /// Compares every field.
+  /// @param other The definition compared against.
+  /// @return Whether both are the same.
+  [[nodiscard]] auto operator==(const pool_definition& other) const -> bool = default;
+};
+
+/// Slots of one pool: what an activity, a caller outside a run or a bundle's manifest asks for.
+export struct pool_use {
+  std::string   pool_;    ///< The pool's name.
+  std::uint32_t slots_{}; ///< How many of its slots, at least 1.
+  /// Compares every field.
+  /// @param other The use compared against.
+  /// @return Whether both are the same.
+  [[nodiscard]] auto operator==(const pool_use& other) const -> bool = default;
+};
+
+/// The most slots one use may name, and the largest capacity a pool may have.
+export inline constexpr std::uint32_t max_pool_slots = 1'000'000;
+
+/// Whether @p name can name a pool.
+/// @param name The name.
+/// @return Whether it is 1 to 64 characters of `a-z`, `0-9`, `_`, `.` and `-`.
+export [[nodiscard]] auto valid_pool_name(std::string_view name) noexcept -> bool;
+
+/// Whether a request for slots holds them yet.
+export enum class pool_request_state {
+  waiting, ///< It waits for its turn.
+  held,    ///< The caller holds the slots.
+};
+
+/// One request for slots, held or waiting: an activity's, or a caller's outside a run.
+export struct pool_entry {
+  std::optional<std::string> run_id_;      ///< The activity's run.
+  std::optional<std::string> activity_id_; ///< The activity.
+  std::optional<std::string> holder_id_;   ///< The id a caller outside a run asked under.
+  std::optional<std::string> label_;       ///< The label that caller gave.
+  std::uint32_t              slots_{};     ///< Its slots of the pool it is listed under.
+  timestamp                  since_{};     ///< Held: since when. Waiting: since when it has been in the queue.
+  /// Waiting only: it could start but for a slot. One that waits for something else, such as a worker for its type,
+  /// is false and holds nothing back.
+  bool waits_for_slot_{};
+  /// How long it has waited for a slot, up to the last time the queue was settled.
+  std::chrono::milliseconds waited_{};
+};
+
+/// One pool: its capacity, who holds its slots and who waits, in the queue's order.
+export struct pool_state {
+  std::string             name_;        ///< The pool.
+  std::uint32_t           capacity_{};  ///< Its slots; 0 for a pool the host no longer has but something still names.
+  std::uint32_t           held_{};      ///< Slots held now; above the capacity only after it was lowered.
+  std::vector<pool_entry> holders_{};   ///< Who holds them.
+  std::vector<pool_entry> waiters_{};   ///< Who waits, the first in line first.
+};
+
+/// A request for slots by a caller outside a run.
+export struct pool_request {
+  std::string           holder_id_;        ///< The caller's id for it, unique; every later call names it.
+  std::string           label_;            ///< Who it is, for `list`; at most 256 bytes.
+  std::vector<pool_use> uses_;             ///< What it needs, granted together or not at all.
+  timestamp             now_{};            ///< When it asks.
+  timestamp             lease_expires_at_{}; ///< When it is dropped unless renewed.
+};
+
+/// The pools of one database: what a host sets, the slots callers outside a run hold, and who holds and waits. An
+/// activity's slots need no call here: they are taken with its claim and given back when its attempt ends.
+export class pool_repository {
+  database* _database;
+
+public:
+  /// Attaches to an open database.
+  /// @param target Must outlive this repository.
+  explicit pool_repository(database& target) noexcept;
+
+  /// Makes @p pools the database's pools, and settles the queue. A pool not named is removed: what holds its slots
+  /// keeps them until it ends, and what waits for it is refused.
+  /// @param pools The pools.
+  /// @param now When.
+  /// @return Success, or `invalid_data` for a bad name or capacity or a name given twice.
+  auto configure(const std::vector<pool_definition>& pools, timestamp now) -> std::expected<void, error>;
+
+  /// Returns the pools and their capacities, by name.
+  /// @return The pools, or a store error.
+  [[nodiscard]] auto definitions() const -> std::expected<std::vector<pool_definition>, error>;
+
+  /// Asks for slots outside a run. It takes its place in the queue, and holds the slots at once when they are free
+  /// and nothing older waits for them.
+  /// @param request The request.
+  /// @return Its state; `not_found` for an unknown pool; `invalid_data` for a bad request or more than a capacity.
+  auto request(const pool_request& request) -> std::expected<pool_request_state, error>;
+
+  /// Extends a request's lease and settles the queue: a caller that waits calls this until it holds the slots, and
+  /// one that holds them calls it to keep them.
+  /// @param holder_id The request.
+  /// @param now When.
+  /// @param lease_expires_at The new end of its lease.
+  /// @return Its state; `not_found` when it is gone: released, its lease expired, or a capacity was lowered below it.
+  auto renew(std::string_view holder_id, timestamp now, timestamp lease_expires_at)
+      -> std::expected<pool_request_state, error>;
+
+  /// Returns a request's state without changing anything.
+  /// @param holder_id The request.
+  /// @param now When; an expired lease is gone.
+  /// @return The state, or `not_found`.
+  [[nodiscard]] auto state(std::string_view holder_id, timestamp now) const -> std::expected<pool_request_state, error>;
+
+  /// Gives slots back, or leaves the queue. Releasing a request that is gone does nothing.
+  /// @param holder_id The request.
+  /// @param now When.
+  /// @return Success, or a store error.
+  auto release(std::string_view holder_id, timestamp now) -> std::expected<void, error>;
+
+  /// Returns every pool with who holds its slots and who waits.
+  /// @param now When; expired leases are left out.
+  /// @return The pools by name, or a store error.
+  [[nodiscard]] auto list(timestamp now) const -> std::expected<std::vector<pool_state>, error>;
+};
+
 /** @brief Worker request to claim the next eligible durable activity. */
 export struct claim_activity_request {
   std::string                worker_id_;                    /**< Worker acquiring the lease. */
@@ -1517,6 +1638,24 @@ public:
    * @return Scheduled activity, existing replay-equivalent activity, or a classified error.
    */
   auto schedule(const schedule_activity_request& request) -> std::expected<activity, error>;
+
+  /**
+   * @brief Say why a call's `uses` can't be scheduled for a run.
+   * @param run_id The scheduling run.
+   * @param retry_policy_json The call's options document.
+   * @return Nothing when it can, else the reason: an unknown pool, more slots than its capacity, or, for a run of a
+   *         bundle, more than the bundle's manifest states; or a store error. `schedule` refuses the same.
+   */
+  [[nodiscard]] auto pool_refusal(std::string_view run_id, std::string_view retry_policy_json) const
+      -> std::expected<std::optional<std::string>, error>;
+
+  /**
+   * @brief Bring the pools' queue up to date: grant what callers outside a run wait for, note which requests wait for
+   *        a slot, and move the deadlines of the runs that waited. `claim_next` does this itself.
+   * @param now When.
+   * @return Success, or a store error.
+   */
+  auto settle_pools(timestamp now) -> std::expected<void, error>;
 
   /**
    * @brief Record one immutable contract tuple, or recover the row that already froze it.
@@ -2183,6 +2322,8 @@ export struct workflow_bundle_identity {
   std::vector<std::string>      authorized_principals_; /**< Exactly the principals allowed to start this bundle. */
   std::vector<capability_grant> grants_{};              /**< The grants every run started through it requests. */
 
+  /** The most its runs' steps may take of each pool, sorted by pool; none, and they use none. */
+  std::vector<pool_use> pools_{};
   /** @brief Compare two frozen identities field by field. @param other Identity to compare against. @return True when every
    * frozen field is equal. */
   [[nodiscard]] auto operator==(const workflow_bundle_identity& other) const -> bool = default;
@@ -2294,6 +2435,13 @@ public:
    */
   [[nodiscard]] auto authorized_bundles(std::string_view principal, std::optional<std::string_view> after_id,
                                         std::size_t limit) const -> std::expected<std::vector<bundle_catalog_entry>, error>;
+
+  /**
+   * @brief List the pools a bundle's manifest names that the database doesn't have.
+   * @param id Bundle identifier.
+   * @return Their names, sorted, or a store error.
+   */
+  [[nodiscard]] auto missing_pools(std::string_view id) const -> std::expected<std::vector<std::string>, error>;
 
   /**
    * @brief Read the mutable admission lifecycle state of one installed bundle.

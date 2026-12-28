@@ -1,0 +1,541 @@
+// Verifies pools of slots: the capacity, the queue's order, what gives a slot back, and the run deadline that a wait
+// for a slot moves.
+#include <catch2/catch_test_macros.hpp>
+
+import centurion.engine.crypto;
+import centurion.engine.store;
+import std;
+
+#include "store_testing.hpp"
+
+namespace {
+
+using namespace centurion::engine::store;
+using std::chrono::milliseconds;
+
+constexpr std::int64_t epoch = 1'760'000'000'000;
+
+constexpr auto at(std::int64_t offset) -> timestamp {
+  return timestamp(milliseconds(epoch + offset));
+}
+
+constexpr std::string_view definition_id  = "01990000-0000-7000-8000-000000000001";
+constexpr std::string_view correlation_id = "01990000-0000-7000-8000-000000000090";
+
+// An engine database with its repositories, and names for everything a test creates.
+struct engine {
+  database            connection;
+  workflow_repository workflows;
+  activity_repository activities;
+  pool_repository     pools;
+  int                 next{};
+
+  explicit engine(std::filesystem::path const& path)
+      : connection(open(path)), workflows(connection), activities(connection), pools(connection) {
+  }
+
+  static auto open(std::filesystem::path const& path) -> database {
+    auto opened = database::open(options{.path_ = path, .create_ = true});
+    REQUIRE(opened.has_value());
+    REQUIRE(migrate(*opened).has_value());
+    return std::move(*opened);
+  }
+
+  auto name() -> std::string {
+    return std::format("01990000-0000-7000-8000-{:012x}", ++next + 0x100);
+  }
+
+  auto set(std::vector<pool_definition> const& definitions, std::int64_t now = 0) -> void {
+    REQUIRE(pools.configure(definitions, at(now)).has_value());
+  }
+
+  auto define() -> void {
+    REQUIRE(workflows
+                .insert_definition(workflow_definition{.id_                    = std::string(definition_id),
+                                                       .name_                  = "pool-tests",
+                                                       .version_               = 1,
+                                                       .source_                = "return 1\n",
+                                                       .source_sha256_         = std::string(64, 'c'),
+                                                       .lua_version_           = "5.5",
+                                                       .engine_version_        = "1",
+                                                       .capabilities_json_     = "{}",
+                                                       .default_policy_json_   = "{}",
+                                                       .origin_                = workflow_origin::builtin,
+                                                       .created_by_session_id_ = std::nullopt,
+                                                       .created_at_            = at(0)})
+                .has_value());
+  }
+
+  // The admission policy of a root run, whose fingerprint binds its budget.
+  static auto policy(std::int64_t deadline_ms, int concurrency) -> std::string {
+    auto const fingerprint = centurion::engine::crypto::sha256_hex(std::format(
+        "startup_timeout=30000;idle_grace=60000;graceful_shutdown=30000;force_stop_grace=5000;input_bytes=1048576;"
+        "result_bytes=1048576;evidence_bytes=1048576;activity_concurrency={};attempt_ceiling=16;run_deadline={};"
+        "token_limit=none;",
+        concurrency, deadline_ms));
+    return std::format(
+        R"json({{"fingerprint":"{}","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{{"activity_concurrency":"defaults","attempt_ceiling":"defaults","evidence_bytes":"defaults","force_stop_grace":"defaults","graceful_shutdown":"defaults","idle_grace":"defaults","input_bytes":"defaults","result_bytes":"defaults","run_deadline":"defaults","startup_timeout":"defaults","token_limit":"defaults"}},"startup_timeout_ms":30000,"version":1}})json",
+        fingerprint);
+  }
+
+  // A running run, a root or a child of @p parent, with a deadline @p deadline_ms after its start.
+  auto run(std::optional<workflow_run> const& parent = std::nullopt, std::int64_t deadline_ms = 60'000,
+           int concurrency = 4) -> workflow_run {
+    auto const id      = name();
+    auto       created = workflows.create_run(new_workflow_run{
+        .id_                    = id,
+        .definition_id_         = std::string(definition_id),
+        .parent_run_id_         = parent ? std::optional{parent->id_} : std::nullopt,
+        .root_run_id_           = std::nullopt,
+        .continued_from_run_id_ = std::nullopt,
+        .history_generation_    = 0,
+        .parent_command_key_    = parent ? std::optional{name()} : std::nullopt,
+        .input_json_            = "{}",
+        .policy_snapshot_json_ = parent ? std::string{"{}"} : policy(deadline_ms, concurrency),
+        .budget_snapshot_json_ =
+            parent ? std::string{"{}"}
+                   : std::format(
+                         R"json({{"activity_concurrency":{},"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576,"run_deadline_ms":{}}})json",
+                         concurrency, deadline_ms),
+        .auto_resume_          = true,
+        .event_id_             = name(),
+        .correlation_id_       = std::string(correlation_id),
+        .started_payload_json_ = "{}",
+        .created_at_           = at(0),
+    });
+    INFO((created ? std::string_view{} : created.error().message()));
+    REQUIRE(created.has_value());
+    auto const steps = std::array{std::pair{run_status::pending, run_status::runnable},
+                                  std::pair{run_status::runnable, run_status::running}};
+    auto       out   = *created;
+    for (auto const [from, to] : steps) {
+      auto moved = workflows.transition_run(run_transition{.run_id_             = id,
+                                                           .expected_status_    = from,
+                                                           .expected_sequence_  = out.last_event_sequence_,
+                                                           .target_status_      = to,
+                                                           .result_json_        = std::nullopt,
+                                                           .error_json_         = std::nullopt,
+                                                           .event_id_           = name(),
+                                                           .event_type_         = "workflow.status_changed",
+                                                           .command_key_        = std::nullopt,
+                                                           .activity_id_        = std::nullopt,
+                                                           .causation_event_id_ = std::nullopt,
+                                                           .correlation_id_     = std::string(correlation_id),
+                                                           .payload_json_       = "{}",
+                                                           .created_at_         = at(0)});
+      REQUIRE(moved.has_value());
+      out = std::move(*moved);
+    }
+    return out;
+  }
+
+  // Schedules an activity of @p type on @p owner that uses @p uses, a JSON object, or nothing when empty.
+  auto schedule(workflow_run const& owner, std::string_view uses, std::int64_t now, std::string type = "work")
+      -> std::expected<activity, error> {
+    return activities.schedule(schedule_activity_request{
+        .id_                         = name(),
+        .run_id_                     = owner.id_,
+        .command_key_                = name(),
+        .activity_type_              = std::move(type),
+        .effect_                     = activity_effect::idempotent,
+        .idempotency_key_            = name(),
+        .reconciliation_policy_json_ = R"json({"strategy":"fake"})json",
+        .late_result_policy_json_    = R"json({"accept":false})json",
+        .input_json_                 = "{}",
+        .input_sha256_               = std::string(64, 'a'),
+        .retry_policy_json_          = uses.empty() ? std::string{R"json({"max_attempts":3})json"}
+                                                    : std::format(R"json({{"max_attempts":3,"uses":{}}})json", uses),
+        .timeout_at_                 = std::nullopt,
+        .expected_run_status_        = run_status::running,
+        .expected_run_sequence_      = owner.last_event_sequence_,
+        .event_id_                   = name(),
+        .correlation_id_             = std::string(correlation_id),
+        .event_payload_json_         = R"json({"schema_version":1})json",
+        .created_at_                 = at(now),
+    });
+  }
+
+  // A new root run with one activity: what most tests queue.
+  auto queue(std::string_view uses, std::int64_t now, std::string type = "work") -> activity {
+    auto scheduled = schedule(run(), uses, now, std::move(type));
+    REQUIRE(scheduled.has_value());
+    return *scheduled;
+  }
+
+  auto claim(std::int64_t now, std::string worker = "worker", std::int64_t lease = 30'000, std::string type = "work")
+      -> std::optional<activity_claim> {
+    auto claimed = activities.claim_next(
+        claim_activity_request{.worker_id_                  = std::move(worker),
+                               .attempt_id_                 = name(),
+                               .now_                        = at(now),
+                               .lease_expires_at_           = at(now + lease),
+                               .result_bytes_reservation_   = 64U,
+                               .evidence_bytes_reservation_ = 64U,
+                               .served_                     = testing::every_effect(std::move(type))});
+    INFO((claimed ? std::string_view{} : claimed.error().message()));
+    REQUIRE(claimed.has_value());
+    return std::move(*claimed);
+  }
+
+  auto complete(activity_claim const& claim, std::int64_t now) -> void {
+    REQUIRE(activities
+                .complete(complete_activity_request{.activity_id_        = claim.activity_.id_,
+                                                    .attempt_id_         = claim.attempt_.id_,
+                                                    .worker_id_          = claim.attempt_.worker_id_,
+                                                    .lease_generation_   = claim.activity_.lease_generation_,
+                                                    .result_json_        = "{}",
+                                                    .event_id_           = name(),
+                                                    .correlation_id_     = std::string(correlation_id),
+                                                    .event_payload_json_ = R"json({"schema_version":1,"result":{}})json",
+                                                    .completed_at_       = at(now)})
+                .has_value());
+  }
+
+  auto fail(activity_claim const& claim, std::int64_t now, std::optional<std::int64_t> retry_at) -> void {
+    REQUIRE(activities
+                .fail(fail_activity_request{.activity_id_      = claim.activity_.id_,
+                                            .attempt_id_       = claim.attempt_.id_,
+                                            .worker_id_        = claim.attempt_.worker_id_,
+                                            .lease_generation_ = claim.activity_.lease_generation_,
+                                            .error_class_      = "unavailable",
+                                            .error_message_    = "unavailable",
+                                            .error_json_ = R"json({"code":"unavailable","retryable":true})json",
+                                            .timer_id_   = retry_at ? std::optional{name()} : std::nullopt,
+                                            .retry_at_   = retry_at ? std::optional{at(*retry_at)} : std::nullopt,
+                                            .event_id_   = name(),
+                                            .correlation_id_     = std::string(correlation_id),
+                                            .event_payload_json_ = R"json({"schema_version":1,"error":{}})json",
+                                            .failed_at_          = at(now)})
+                .has_value());
+  }
+
+  auto ask(std::string id, std::vector<pool_use> uses, std::int64_t now, std::int64_t lease = 30'000)
+      -> pool_request_state {
+    auto asked = pools.request(pool_request{
+        .holder_id_ = std::move(id), .label_ = "a command", .uses_ = std::move(uses), .now_ = at(now),
+        .lease_expires_at_ = at(now + lease)});
+    INFO((asked ? std::string_view{} : asked.error().message()));
+    REQUIRE(asked.has_value());
+    return *asked;
+  }
+
+  auto pool(std::string_view named, std::int64_t now) -> pool_state {
+    auto listed = pools.list(at(now));
+    REQUIRE(listed.has_value());
+    auto const found = std::ranges::find(*listed, named, &pool_state::name_);
+    REQUIRE(found != listed->end());
+    return *found;
+  }
+
+  // The run's deadline, in milliseconds after its start.
+  auto deadline(workflow_run const& owner) -> std::int64_t {
+    auto budget = activities.resource_budget(owner.id_);
+    REQUIRE((budget.has_value() && budget->has_value()));
+    return (**budget).run_deadline_at_->time_since_epoch().count() - epoch;
+  }
+};
+
+} // namespace
+
+TEST_CASE("no more slots are held than a pool's capacity, and one that uses none is claimed past a full pool",
+          "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 1}});
+  auto const first  = e.queue(R"({"build":1})", 1);
+  auto const second = e.queue(R"({"build":1})", 2);
+  auto const plain  = e.queue("", 3);
+
+  auto const one = e.claim(10);
+  REQUIRE(one);
+  CHECK(one->activity_.id_ == first.id_);
+  auto const other = e.claim(11);
+  REQUIRE(other);
+  CHECK(other->activity_.id_ == plain.id_);
+  CHECK_FALSE(e.claim(12));
+
+  auto const full = e.pool("build", 13);
+  CHECK(full.held_ == 1);
+  REQUIRE(full.holders_.size() == 1);
+  CHECK(full.holders_.front().activity_id_ == first.id_);
+  REQUIRE(full.waiters_.size() == 1);
+  CHECK(full.waiters_.front().activity_id_ == second.id_);
+  CHECK(full.waiters_.front().waits_for_slot_);
+
+  e.complete(*one, 20);
+  auto const next = e.claim(21);
+  REQUIRE(next);
+  CHECK(next->activity_.id_ == second.id_);
+}
+
+TEST_CASE("nothing passes an older request, so one for every slot is not starved", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 4}});
+  e.queue(R"({"build":1})", 1);
+  auto const all   = e.queue(R"({"build":4})", 2);
+  auto const small = e.queue(R"({"build":1})", 3);
+
+  auto const one = e.claim(10);
+  REQUIRE(one);
+  CHECK_FALSE(e.claim(11));
+  CHECK(e.ask("outside", {{.pool_ = "build", .slots_ = 1}}, 12) == pool_request_state::waiting);
+  e.complete(*one, 20);
+  auto const large = e.claim(21);
+  REQUIRE(large);
+  CHECK(large->activity_.id_ == all.id_);
+  e.complete(*large, 30);
+  auto const last = e.claim(31);
+  REQUIRE(last);
+  CHECK(last->activity_.id_ == small.id_);
+  CHECK(e.pools.state("outside", at(32)) == pool_request_state::held);
+}
+
+TEST_CASE("a request that waits for something else than a slot holds nothing back", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 2}});
+
+  SECTION("no worker serves its type") {
+    auto const unserved = e.queue(R"({"build":2})", 1, "nobody");
+    auto const served   = e.queue(R"({"build":1})", 2);
+    auto const claimed  = e.claim(10);
+    REQUIRE(claimed);
+    CHECK(claimed->activity_.id_ == served.id_);
+    CHECK_FALSE(e.pool("build", 11).waiters_.front().waits_for_slot_);
+  }
+  SECTION("its retry backs off") {
+    auto const retried = e.queue(R"({"build":2})", 1);
+    auto const behind  = e.queue(R"({"build":1})", 2);
+    auto const claimed = e.claim(10);
+    REQUIRE(claimed);
+    e.fail(*claimed, 20, 5'000);
+    CHECK(e.pool("build", 21).held_ == 0);
+    auto const next = e.claim(22);
+    REQUIRE(next);
+    CHECK(next->activity_.id_ == behind.id_);
+    REQUIRE(e.activities.fire_due_timers(at(5'000)).has_value());
+    // Back in line, behind what queued while it backed off.
+    CHECK(e.pool("build", 5'001).waiters_.front().activity_id_ == retried.id_);
+  }
+  SECTION("its run is at its own concurrency ceiling") {
+    auto const owner = e.run(std::nullopt, 60'000, 1);
+    REQUIRE(e.schedule(owner, "", 1).has_value());
+    auto const running = e.claim(2);
+    REQUIRE(running);
+    auto const child = e.run(owner);
+    REQUIRE(e.schedule(child, R"({"build":2})", 3).has_value());
+    CHECK(e.ask("outside", {{.pool_ = "build", .slots_ = 1}}, 10) == pool_request_state::held);
+    CHECK_FALSE(e.pool("build", 11).waiters_.front().waits_for_slot_);
+  }
+}
+
+TEST_CASE("a lost worker's slots are free once its lease is recovered", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 1}});
+  e.queue(R"({"build":1})", 1);
+  auto const waiting = e.queue(R"({"build":1})", 2);
+  REQUIRE(e.claim(10, "lost", 100));
+  CHECK_FALSE(e.claim(50));
+  REQUIRE(e.activities.recover_expired(at(200)).has_value());
+  auto const claimed = e.claim(201);
+  REQUIRE(claimed);
+  // The recovered activity went to the back of the line.
+  CHECK(claimed->activity_.id_ == waiting.id_);
+  CHECK(e.pool("build", 202).held_ == 1);
+}
+
+TEST_CASE("a wait for a slot moves the run's deadline, once for waits that overlap", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 1}});
+  REQUIRE(e.ask("outside", {{.pool_ = "build", .slots_ = 1}}, 0, 100'000) == pool_request_state::held);
+  auto const owner = e.run(std::nullopt, 1'000);
+  auto const child = e.run(owner);
+  REQUIRE(e.schedule(owner, R"({"build":1})", 0).has_value());
+  REQUIRE(e.schedule(child, R"({"build":1})", 0).has_value());
+  CHECK_FALSE(e.claim(100));
+
+  // Both wait long past the deadline, and the run does not fail for it, also for what needs no slot.
+  REQUIRE(e.schedule(e.run(owner), "", 5'000).has_value());
+  auto const free = e.claim(5'000);
+  REQUIRE(free);
+  CHECK_FALSE(free->refusal_);
+  e.complete(*free, 5'001);
+  REQUIRE(e.pools.release("outside", at(6'100)).has_value());
+  auto const first = e.claim(6'100);
+  REQUIRE(first);
+  CHECK_FALSE(first->refusal_);
+  // The second still waits, so the clock still stands.
+  CHECK(e.deadline(owner) == 1'000);
+  e.complete(*first, 8'100);
+  auto const second = e.claim(8'100);
+  REQUIRE(second);
+  CHECK_FALSE(second->refusal_);
+  // Waited from 100 to 8100, however many waited: 8000 ms, once.
+  CHECK(e.deadline(owner) == 9'000);
+}
+
+TEST_CASE("time that is not a wait for a slot does not move the deadline", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 1}});
+  auto const owner = e.run(std::nullopt, 10'000);
+  REQUIRE(e.schedule(owner, R"({"build":1})", 0).has_value());
+  auto const claimed = e.claim(3'000);
+  REQUIRE(claimed);
+  e.fail(*claimed, 4'000, 6'000);
+  REQUIRE(e.activities.fire_due_timers(at(6'000)).has_value());
+  REQUIRE(e.claim(7'000));
+  CHECK(e.deadline(owner) == 10'000);
+}
+
+TEST_CASE("an outside caller waits its turn and frees its slot and place when it is gone", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 1}});
+  CHECK(e.ask("first", {{.pool_ = "build", .slots_ = 1}}, 0, 100) == pool_request_state::held);
+  CHECK(e.ask("second", {{.pool_ = "build", .slots_ = 1}}, 1, 100) == pool_request_state::waiting);
+  CHECK(e.ask("third", {{.pool_ = "build", .slots_ = 1}}, 2, 1'000) == pool_request_state::waiting);
+  REQUIRE(e.pools.renew("second", at(50), at(300)).has_value());
+
+  auto const held = e.pool("build", 60);
+  REQUIRE(held.holders_.size() == 1);
+  CHECK(held.holders_.front().label_ == "a command");
+  CHECK(held.waiters_.size() == 2);
+
+  // The first stops renewing: its lease runs out and the next in line has the slot.
+  CHECK(e.pools.renew("third", at(150), at(1'000)) == pool_request_state::waiting);
+  CHECK(e.pools.state("second", at(150)) == pool_request_state::held);
+  CHECK_FALSE(e.pools.state("first", at(150)).has_value());
+  REQUIRE(e.pools.release("second", at(160)).has_value());
+  CHECK(e.pools.state("third", at(160)) == pool_request_state::held);
+}
+
+TEST_CASE("a request for two pools takes both or neither, so two cannot deadlock", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "a", .capacity_ = 1}, {.name_ = "b", .capacity_ = 1}});
+  auto const one = e.queue(R"({"a":1,"b":1})", 1);
+  auto const two = e.queue(R"({"a":1,"b":1})", 2);
+  auto const first = e.claim(10);
+  REQUIRE(first);
+  CHECK(first->activity_.id_ == one.id_);
+  CHECK_FALSE(e.claim(11));
+  e.complete(*first, 20);
+  auto const second = e.claim(21);
+  REQUIRE(second);
+  CHECK(second->activity_.id_ == two.id_);
+}
+
+TEST_CASE("a lowered capacity leaves holders their slots and fails what can never fit", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 3}});
+  e.queue(R"({"build":2})", 1);
+  e.queue(R"({"build":3})", 2);
+  auto const holder = e.claim(10);
+  REQUIRE(holder);
+  CHECK(e.ask("outside", {{.pool_ = "build", .slots_ = 3}}, 11) == pool_request_state::waiting);
+  e.set({{.name_ = "build", .capacity_ = 1}}, 12);
+  CHECK(e.pool("build", 13).held_ == 2);
+  CHECK_FALSE(e.pools.state("outside", at(13)).has_value());
+  auto const refused = e.claim(14);
+  REQUIRE(refused);
+  REQUIRE(refused->refusal_);
+  CHECK(refused->refusal_->ceiling_ == "pool_capacity");
+  CHECK(e.pool("build", 15).held_ == 2);
+}
+
+TEST_CASE("a call that asks a pool for what it cannot have is not scheduled", "[store][pool]") {
+  testing::memory_database file("pool");
+  engine                   e(file.database_path());
+  e.define();
+  e.set({{.name_ = "build", .capacity_ = 2}});
+  CHECK_FALSE(e.schedule(e.run(), R"({"nothing":1})", 1).has_value());
+  CHECK_FALSE(e.schedule(e.run(), R"({"build":3})", 2).has_value());
+  CHECK_FALSE(e.schedule(e.run(), R"({"build":0})", 3).has_value());
+  CHECK(e.schedule(e.run(), R"({"build":2})", 4).has_value());
+}
+
+TEST_CASE("workers competing on one database never hold more than the capacity", "[store][pool][contention]") {
+  testing::file_database file("pool");
+  constexpr int          activities = 24;
+  constexpr int          capacity   = 3;
+  {
+    engine e(file.database_path());
+    e.define();
+    e.set({{.name_ = "build", .capacity_ = capacity}});
+    for (auto index = 0; index < activities; ++index) {
+      e.queue(index % 3 == 0 ? R"({"build":2})" : R"({"build":1})", 1);
+    }
+  }
+  std::atomic<int>  most{0};
+  std::atomic<int>  done{0};
+  std::atomic<bool> broken{false};
+  {
+    std::vector<std::jthread> workers;
+    for (auto worker = 0; worker < 6; ++worker) {
+      workers.emplace_back([&, worker] {
+        auto opened = database::open(options{.path_ = file.database_path(), .create_ = false});
+        if (!opened) {
+          broken = true;
+          return;
+        }
+        activity_repository repository(*opened);
+        for (auto round = 0; done < activities && !broken && round < 20'000; ++round) {
+          auto const attempt = std::format("01990000-0000-7000-8000-{:04x}{:08x}", worker + 1, round);
+          auto const event   = std::format("01990000-0000-7000-9000-{:04x}{:08x}", worker + 1, round);
+          auto       claimed = repository.claim_next(
+              claim_activity_request{.worker_id_                  = std::format("worker-{}", worker),
+                                     .attempt_id_                 = attempt,
+                                     .now_                        = at(10),
+                                     .lease_expires_at_           = at(600'000),
+                                     .result_bytes_reservation_   = 64U,
+                                     .evidence_bytes_reservation_ = 64U,
+                                     .served_                     = testing::every_effect("work")});
+          if (!claimed || !*claimed) {
+            std::this_thread::yield();
+            continue;
+          }
+          auto const& claim = **claimed;
+          pool_repository pools(*opened);
+          auto            listed = pools.list(at(10));
+          if (!listed || listed->front().held_ > capacity) {
+            broken = true;
+          } else {
+            most = std::max(most.load(), static_cast<int>(listed->front().held_));
+          }
+          auto completed = repository.complete(
+              complete_activity_request{.activity_id_        = claim.activity_.id_,
+                                        .attempt_id_         = claim.attempt_.id_,
+                                        .worker_id_          = claim.attempt_.worker_id_,
+                                        .lease_generation_   = claim.activity_.lease_generation_,
+                                        .result_json_        = "{}",
+                                        .event_id_           = event,
+                                        .correlation_id_     = std::string(correlation_id),
+                                        .event_payload_json_ = R"json({"schema_version":1,"result":{}})json",
+                                        .completed_at_       = at(20)});
+          if (completed) {
+            ++done;
+          } else {
+            broken = true;
+          }
+        }
+      });
+    }
+  }
+  CHECK_FALSE(broken);
+  CHECK(done == activities);
+  CHECK(most <= capacity);
+}
