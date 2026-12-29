@@ -149,7 +149,8 @@ auto check(json::value const& contract, json::value const& value, contract_subje
       return std::format("the bundle's {} is unusable", words.contract_);
     }
     if (expected != "any" && type_name(*supplied) != expected) {
-      return std::format("{} field {} must be a {}", words.value_, at, expected);
+      auto const article = expected == "object" || expected == "array" ? "an" : "a";
+      return std::format("{} field {} must be {} {}", words.value_, at, article, expected);
     }
     if (inner) {
       if (auto broken = check(*inner, *supplied, subject, at, {})) {

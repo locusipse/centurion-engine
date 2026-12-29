@@ -30,6 +30,9 @@ auto bundle_repository::install(const install_workflow_bundle_request& request)
   if (identity.version_ == 0U) {
     return std::unexpected(error(error_code::invalid_data, "a workflow bundle version must be greater than zero"));
   }
+  if (identity.manifest_json_.empty()) {
+    return std::unexpected(error(error_code::invalid_data, "a workflow bundle requires its manifest"));
+  }
   if (identity.input_contract_json_.empty()) {
     return std::unexpected(error(error_code::invalid_data, "a workflow bundle requires an input contract"));
   }
@@ -198,7 +201,7 @@ INSERT INTO workflow_bundles (
     return std::unexpected(std::move(granted.error()));
   }
 
-  if (!identity.manifest_json_.empty()) {
+  {
     statement kept;
     if (auto prepared =
             kept.prepare(connection, "INSERT INTO workflow_bundle_manifests (bundle_id, manifest_json) VALUES (?1, ?2)");

@@ -335,11 +335,13 @@ TEST_CASE("a bundle installed without a manifest is listed and read with none", 
   std::ofstream(dir / "bundle.json") << centurion::engine::testing::manifest_text(
       {.name_ = "old", .principals_ = R"(["owner"])"});
   std::ofstream(dir / "main.lua") << "return workflow.complete('{}')";
-  auto& host     = *served.caller_;
-  auto  manifest = rt::read_bundle(dir);
-  REQUIRE(manifest.has_value());
-  manifest->manifest_json_.clear();
-  REQUIRE(rt::install_bundle(host.bundles(), std::move(*manifest), [&host] { return host.new_identifier(); }, rt::utc_now()));
+  auto& host = *served.caller_;
+  REQUIRE(rt::install_bundles(host.bundles(), dir, [&host] { return host.new_identifier(); }, rt::utc_now()).has_value());
+  // Back to the schema before manifests and forward again, as a database from before them was upgraded.
+  auto const migrations = store::engine_migrations();
+  REQUIRE(migrations.has_value());
+  REQUIRE(migrations->revert(host.database()).has_value());
+  REQUIRE(store::migrate(host.database()).has_value());
   auto owner = client{served.server_->socket()};
   owner.hello("owner");
   auto entry = owner.call(1, "bundle.get", R"({"name":"old","version":1})");
@@ -348,6 +350,28 @@ TEST_CASE("a bundle installed without a manifest is listed and read with none", 
   auto listed = owner.call(2, "bundle.list");
   REQUIRE(listed.outcome_.has_value());
   CHECK(field(*listed.outcome_, "/bundles/0/purpose") == "null");
+}
+
+TEST_CASE("starting an earlier bundle over the socket names manifest_form", "[transport][socket]") {
+  auto served = served_daemon{};
+  auto dir    = served.space_.path_ / "bundle";
+  std::filesystem::create_directory(dir);
+  std::ofstream(dir / "bundle.json") << centurion::engine::testing::manifest_text(
+      {.name_ = "old", .principals_ = R"(["owner"])"});
+  std::ofstream(dir / "main.lua") << "return workflow.complete('{}')";
+  auto& host = *served.caller_;
+  REQUIRE(rt::install_bundles(host.bundles(), dir, [&host] { return host.new_identifier(); }, rt::utc_now()).has_value());
+  auto const migrations = store::engine_migrations();
+  REQUIRE(migrations.has_value());
+  REQUIRE(migrations->revert(host.database()).has_value());
+  REQUIRE(store::migrate(host.database()).has_value());
+  auto owner = client{served.server_->socket()};
+  owner.hello("owner");
+  auto refused = owner.call(1, "run.start_bundle", R"({"bundle":"old","request_key":"k"})");
+  REQUIRE_FALSE(refused.outcome_.has_value());
+  CHECK(refused.outcome_.error().code_ == wire::status::invalid);
+  CHECK(field(refused.outcome_.error().details_json_, "/reason") == R"("manifest_form")");
+  CHECK(refused.outcome_.error().message_.starts_with("bundle old@1 is in the earlier form."));
 }
 
 TEST_CASE("a socket path that is too long is refused, naming --socket", "[transport][socket]") {

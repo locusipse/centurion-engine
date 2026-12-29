@@ -806,7 +806,11 @@ auto from_runtime(runtime::error const& failed) -> failure {
     if (code == "resource_exhausted") {
       return failure{.code_ = wire::status::resource_exhausted, .message_ = reason, .details_json_ = "{}"};
     }
-    return invalid(reason);
+    auto refusal = invalid(reason);
+    if (code == "manifest_form") {
+      refusal.details_json_ = R"({"reason":"manifest_form"})";
+    }
+    return refusal;
   }
   default:
     return internal(message);

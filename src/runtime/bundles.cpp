@@ -464,6 +464,9 @@ auto read_bundle(std::filesystem::path const& directory, std::string_view conver
 auto install_bundle(store::bundle_repository& bundles, bundle_manifest manifest, const std::function<std::string()>& identifiers,
                     store::timestamp installed_at, std::span<const lua_module> host_modules)
     -> std::expected<installed_bundle_report, error> {
+  if (manifest.manifest_json_.empty()) {
+    return invalid("the bundle has no manifest; install what read_bundle returns");
+  }
   if (loads_modules(manifest.engine_version_)) {
     auto modules = with_host_modules(std::move(manifest.modules_), host_modules);
     if (!modules) {
@@ -586,6 +589,19 @@ auto make_child_resolver(store::bundle_repository& bundles, store::workflow_repo
         return refuse("invalid_argument", "a workflow reference is a bundle name or name@version");
       version = parsed;
     }
+    auto parent_manifest = workflows.definition_manifest(parent.definition_id_);
+    if (!parent_manifest)
+      return refuse("internal_error", "the parent's manifest cannot be read");
+    // For a parent with a manifest, a bare name is the version it lists, whatever is published now.
+    if (!version && *parent_manifest) {
+      auto const listed = listed_versions(**parent_manifest, name);
+      if (listed.size() > 1U)
+        return refuse("child_ambiguous", std::format("the parent's manifest lists more than one version of {} in children; "
+                                                     "name one, such as {}@{}",
+                                                     name, name, listed.front()));
+      if (!listed.empty())
+        version = listed.front();
+    }
     auto principals = workflows.run_principals(parent.root_run_id_);
     if (!principals)
       return refuse("internal_error", "the parent's owners cannot be read");
@@ -602,10 +618,7 @@ auto make_child_resolver(store::bundle_repository& bundles, store::workflow_repo
     if (!state || !*state || **state == store::bundle_admission_state::retired)
       return refuse("not_found", "host-installed workflow bundle does not exist");
     // A parent with a manifest starts only what its `children` names.
-    auto const& child           = (**resolved).identity_;
-    auto        parent_manifest = workflows.definition_manifest(parent.definition_id_);
-    if (!parent_manifest)
-      return refuse("internal_error", "the parent's manifest cannot be read");
+    auto const& child = (**resolved).identity_;
     if (*parent_manifest && !lists_child(**parent_manifest, (**resolved).qualified_name_))
       return refuse("child_not_listed", std::format("the parent's manifest does not list {} in children; add it there",
                                                     (**resolved).qualified_name_));

@@ -238,7 +238,8 @@ auto check_children(json::value const& element) -> refusal {
         auto const    digits      = text.substr(at + 1);
         std::uint64_t version     = 0;
         auto const [end, failure] = std::from_chars(digits.data(), digits.data() + digits.size(), version);
-        good                      = failure == std::errc{} && end == digits.data() + digits.size() && version > 0;
+        // A leading zero would name a version that no reference matches.
+        good = failure == std::errc{} && end == digits.data() + digits.size() && version > 0 && digits.front() != '0';
       }
     }
   }
@@ -350,6 +351,22 @@ auto refuse_earlier(json::value const& root, std::string_view convert_command, s
                                       convert_command, folder));
 }
 
+// The folder as one word of a shell command. `<folder>` stands for a folder nobody has named yet, and stays as it is.
+auto shell_word(std::string_view folder) -> std::string {
+  if (folder == "<folder>" || folder.find_first_of(" \t\n'\"\\$`&|;<>()*?[]{}#~!") == std::string_view::npos) {
+    return std::string{folder};
+  }
+  auto quoted = std::string{"'"};
+  for (auto const character : folder) {
+    if (character == '\'') {
+      quoted += "'\\''";
+    } else {
+      quoted += character;
+    }
+  }
+  return quoted + "'";
+}
+
 } // namespace
 
 auto earlier_form_refusal(std::string_view bundle, std::span<const std::string_view> missing, std::string_view convert_command,
@@ -362,8 +379,8 @@ auto earlier_form_refusal(std::string_view bundle, std::span<const std::string_v
     lacks += '.';
   }
   return std::format("manifest_form\n{} is in the earlier form.{}\n{}", bundle, lacks,
-                     convert_command.empty() ? std::string{"Convert the bundle to schema_version 2."}
-                                             : std::format("Convert it with: {} {}", convert_command, folder));
+                     convert_command.empty() ? std::string{"Convert the bundle to schema_version 2, under a new version."}
+                                             : std::format("Convert it with: {} {}", convert_command, shell_word(folder)));
 }
 
 auto earlier_form_fields(bool states_pools) -> std::vector<std::string_view> {
@@ -593,6 +610,29 @@ auto fill_options(std::string_view manifest_json, std::string_view input_json) -
     return std::unexpected("the input's options cannot be written");
   }
   return std::move(*filled);
+}
+
+auto listed_versions(std::string_view manifest_json, std::string_view name) -> std::vector<std::uint64_t> {
+  auto       versions = std::vector<std::uint64_t>{};
+  auto const manifest = json::document::parse(manifest_json);
+  if (!manifest) {
+    return versions;
+  }
+  auto const list = manifest->at_key("children").and_then([](json::value v) { return v.get_array(); });
+  if (!list) {
+    return versions;
+  }
+  for (auto const item : *list) {
+    auto const text = item.get<std::string_view>().value_or("");
+    auto const at   = text.rfind('@');
+    if (at == std::string_view::npos || text.substr(0, at) != name) {
+      continue;
+    }
+    std::uint64_t version = 0;
+    std::from_chars(text.data() + at + 1, text.data() + text.size(), version);
+    versions.push_back(version);
+  }
+  return versions;
 }
 
 auto lists_child(std::string_view manifest_json, std::string_view qualified_name) -> bool {

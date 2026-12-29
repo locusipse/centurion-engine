@@ -104,6 +104,7 @@ auto reindex_identity(std::vector<std::string> principals = {"centurion:host:a"}
       .input_contract_json_   = std::string(minimal_contract),
       .input_contract_sha256_ = std::string(64, 'c'),
       .authorized_principals_ = std::move(principals),
+      .manifest_json_         = "{}",
   };
 }
 
@@ -117,6 +118,24 @@ auto install_request(std::string id, centurion::engine::store::workflow_bundle_i
 }
 
 } // namespace
+
+TEST_CASE("a bundle without its manifest is not installed", "[store][bundle]") {
+  centurion::engine::store::testing::memory_database workspace("install-bare");
+  auto                                               connection = open_database(workspace.database_path());
+  auto                                               migrations = load_migrations();
+  REQUIRE(migrations.run(connection).has_value());
+  centurion::engine::store::bundle_repository bundles(connection);
+
+  auto identity = reindex_identity();
+  identity.manifest_json_.clear();
+  auto refused = bundles.install(install_request(bundle_uuid(0x10), identity, reindex_definition()));
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == centurion::engine::store::error_code::invalid_data);
+  CHECK(refused.error().message() == "a workflow bundle requires its manifest");
+  auto found = bundles.find("acme.reindex", 1);
+  REQUIRE(found.has_value());
+  CHECK_FALSE(found->has_value());
+}
 
 TEST_CASE("installing an unchanged bundle is idempotent and a changed one is refused", "[store][bundle]") {
   centurion::engine::store::testing::memory_database workspace("install");

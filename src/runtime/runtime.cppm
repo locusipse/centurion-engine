@@ -507,6 +507,12 @@ auto fill_options(std::string_view manifest_json, std::string_view input_json) -
 /// @return Whether it does.
 auto lists_child(std::string_view manifest_json, std::string_view qualified_name) -> bool;
 
+/// The versions of a bundle that a manifest's `children` names, in the order listed.
+/// @param manifest_json The manifest.
+/// @param name The bundle's name.
+/// @return The versions, none when the name is not listed.
+auto listed_versions(std::string_view manifest_json, std::string_view name) -> std::vector<std::uint64_t>;
+
 /// Reads one bundle directory (`bundle.json` and its entry file, which must stay inside it).
 /// @param directory The bundle directory.
 /// @param convert_command The host's command that converts a bundle, or empty.
@@ -521,8 +527,10 @@ export struct installed_bundle_report {
   bool        reinstalled_{};  ///< An identical bundle was already installed.
 };
 
-/// Installs and publishes one bundle that `read_bundle` read, keeping its manifest. A host that installs it under
-/// another name sets `name_` first. Installation is idempotent on the whole frozen tuple.
+/// Installs and publishes one bundle that `read_bundle` read, keeping its manifest; one without it is refused. A host
+/// that installs it under another name sets `name_` first. The manifest is stored as written, so its `name` stays the
+/// author's, and its `children` has to hold the names the children are installed under. Installation is idempotent on
+/// the whole frozen tuple.
 /// @param bundles The bundle repository.
 /// @param manifest The bundle.
 /// @param identifiers Identifier source.

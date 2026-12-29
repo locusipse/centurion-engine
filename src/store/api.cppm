@@ -2379,7 +2379,8 @@ export struct workflow_bundle_identity {
   /** The most its runs' steps may take of each pool, sorted by pool; none, and they use none. */
   std::vector<pool_use> pools_{};
 
-  /** The bundle's manifest as a JSON object, or empty for one installed without, which admits no start. */
+  /** The bundle's manifest as a JSON object. An install requires it; a row from before manifests reads as empty and
+   * admits no start. */
   std::string manifest_json_{};
   /** @brief Compare two frozen identities field by field. @param other Identity to compare against. @return True when every
    * frozen field is equal. */

@@ -356,7 +356,8 @@ waiting for the fallback scan.
 `input.options` sets the bundle's [options](cli.md#options).
 
 Result: `{"run": <run>}`. The run holds the bundle's grants. A bundle installed in the
-[earlier form](cli.md#the-earlier-form) is refused with `manifest_form`. A bundle that doesn't exist, that the principal
+[earlier form](cli.md#the-earlier-form) is refused as `invalid`, with
+`{"reason": "manifest_form"}` in `details`. A bundle that doesn't exist, that the principal
 isn't authorized for, or that is retired is `not_found`. An input the
 contract refuses is `invalid`, and one over the input byte ceiling is
 `resource_exhausted`.

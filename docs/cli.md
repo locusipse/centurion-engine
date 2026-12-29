@@ -121,8 +121,12 @@ or `{}`). A missing one is named.
 The entry has to stay inside the bundle directory. Installing is idempotent
 over the whole frozen tuple: the source and the manifest. A
 changed bundle under an installed `name@version` is refused, which catches
-"edited the Lua but forgot to bump the version". The stored manifest is what
-[`bundle.get`](protocol.md#bundleget) returns.
+"edited the Lua but forgot to bump the version". Any edit of the manifest needs
+a new version, reordered keys included. A bundle without its manifest is not
+installed. The stored manifest is what [`bundle.get`](protocol.md#bundleget)
+returns. A host that installs a bundle under another name stores the manifest
+as written, so its `name` stays the author's, and its `children` has to hold
+the names the children are installed under.
 
 #### Contracts
 
@@ -130,7 +134,9 @@ A contract is `{"required": {…}}`. Each required field has a type (`null`,
 `number`, `string`, `boolean`, `object`, `array` or `any`), or is
 `{"type": "object", "fields": <contract>}` for an object with a shape of its
 own. `additional_properties: false` refuses fields that `required` does not
-name. The input contract has to give `schema_version` 1 and
+name. In Lua an empty table encodes as `{}`, so a list that may be empty has
+to be made with `json.array` (`lua-5.5-v5` and later) to pass as an `array`.
+The input contract has to give `schema_version` 1 and
 `additional_properties`; the output contract and nested ones may leave both
 out, and then admit other fields. A contract of an output may give `states`:
 the values its required string field `state` may have.
@@ -168,8 +174,10 @@ input as it was sent.
 
 A run of a bundle starts, with `workflow.child`, `workflow.children` or
 `workflow.start`, only bundles its manifest's `children` names, by
-`name@version`; a bare name in the script is matched by the version it
-resolves to. Another is refused with `child_not_listed`. A child's options
+`name@version`. A bare name in the script means the version `children` lists,
+whatever is published. When it lists more than one, the script has to name the
+version, and a bare name is refused with `child_ambiguous`. A bundle that is
+not listed is refused with `child_not_listed`. A child's options
 are checked and filled as a start's are. A script run has no manifest and no
 such list.
 
@@ -178,12 +186,18 @@ such list.
 A manifest of `schema_version` 1 is refused when it is installed, with
 `manifest_form`, the fields it lacks and how to convert it: the host's
 command (`runtime_options::convert_command_`) with the bundle's folder, or
-the bare instruction when the host gives none. A bundle that was installed in
-that form stays listed, and its runs can still be read, replayed and
-exported, but a start is refused the same way, and so is a child of a run
-that is not of its own time. A run that was open when the database gained
-manifests, and the runs it starts, may still start such child bundles, so it
-ends as it began.
+the bare instruction when the host gives none. The converted bundle needs a new
+version.
+
+A bundle that was installed in the earlier form stays listed, and its runs can
+still be read, replayed and exported. It can't be started: a start is refused
+with `manifest_form`, and so is a child started by a run that began after the
+database gained manifests.
+
+A run that was open at that moment ends as it began: it, and the runs it
+starts, may still start such child bundles. That includes runs started with
+`workflow.start` and continued runs, so an earlier bundle that keeps starting
+itself this way goes on running until someone cancels it.
 
 An unknown bundle, an unauthorized principal and a retired version all get
 the same `not_found` answer, so a start can't discover what is installed.
