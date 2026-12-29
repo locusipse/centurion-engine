@@ -71,7 +71,7 @@ ignored:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "greet",
   "version": 1,
   "entry": "main.lua",
@@ -83,25 +83,107 @@ ignored:
     "required": { "who": "string" }
   },
   "authorized_principals": ["local"],
-  "grants": [{ "capability": "clock" }]
+  "purpose": "Greets a person by name.",
+  "requires": [],
+  "output_contract": { "required": { "greeting": "string" } },
+  "needs": [{ "capability": "clock" }],
+  "pools": {},
+  "options": { "times": { "default": 1, "min": 1, "max": 3 } },
+  "steps": [],
+  "gates": [],
+  "children": [],
+  "effects": { "writes": [], "never": [] },
+  "slots": []
 }
 ```
 
-`grants` is optional: the [capability grants](#capabilities-and-grants)
-every run started through the bundle requests. `pools` is optional too: the
-most each of its steps may take of each [pool](#pools), such as
-`"pools": {"build": 2}`.
+Every field but `authorized_principals` is required, and may be empty (`[]`
+or `{}`). A missing one is named.
+
+| Field | Holds | What the engine does with it |
+|---|---|---|
+| `schema_version` | 2 | the manifest's form; see [the earlier form](#the-earlier-form) |
+| `name`, `version`, `entry`, `lua_version`, `engine_version` | the bundle, its version, its Lua entry, the Lua version and the [host surface](#host-surfaces) | installs the definition |
+| `input_contract` | a [contract](#contracts) | checks a start's input |
+| `authorized_principals` | who may start it; without them, nobody | checks a start |
+| `purpose` | 1 to 500 characters: what the workflow does | keeps it |
+| `requires` | texts: what must be true before it starts | keeps them |
+| `output_contract` | a [contract](#contracts), which may give `states` | checks the result a run completes with |
+| `needs` | `{"capability", "limits"}` entries | requests these [capability grants](#capabilities-and-grants) for every run started through the bundle |
+| `pools` | the most each step may take of each [pool](#pools), such as `{"build": 2}` | checks each activity call |
+| `options` | settings, each with a default and bounds | [checks and fills them](#options) at a start |
+| `steps` | `{"id", "kind"}` entries with unique ids, and optionally `repeats`, `gate` and `bundle` | checks the form; what a kind means is the host's and the author's |
+| `gates` | `{"name", "kind", "shows"}` entries with unique names, and optionally `repeats` | checks the form |
+| `children` | `name@version` references: the bundles its runs start | [refuses a child](#children-of-a-bundle) that is not listed |
+| `effects` | `{"writes": [text], "never": [text]}` | keeps them |
+| `slots` | `{"name", "input", "output"}` entries with unique names, `input` and `output` objects | checks the form |
 
 The entry has to stay inside the bundle directory. Installing is idempotent
-over the whole frozen tuple: the source, the contract, the principals,
-the grants and the pools. A
+over the whole frozen tuple: the source and the manifest. A
 changed bundle under an installed `name@version` is refused, which catches
-"edited the Lua but forgot to bump the version".
+"edited the Lua but forgot to bump the version". The stored manifest is what
+[`bundle.get`](protocol.md#bundleget) returns.
 
-A start checks the input against the contract. The input must be a JSON
-object with every required field present and of its declared type (`null`,
-`number`, `string`, `boolean`, `object`, `array` or `any`), and with no other
-fields unless `additional_properties` is true.
+#### Contracts
+
+A contract is `{"required": {…}}`. Each required field has a type (`null`,
+`number`, `string`, `boolean`, `object`, `array` or `any`), or is
+`{"type": "object", "fields": <contract>}` for an object with a shape of its
+own. `additional_properties: false` refuses fields that `required` does not
+name. The input contract has to give `schema_version` 1 and
+`additional_properties`; the output contract and nested ones may leave both
+out, and then admit other fields. A contract of an output may give `states`:
+the values its required string field `state` may have.
+
+```json
+{
+  "required": {
+    "report": {
+      "type": "object",
+      "fields": { "required": { "state": "string" }, "states": ["done", "waiting"] }
+    }
+  }
+}
+```
+
+A start checks the input against the input contract, and a refused one is
+`invalid_argument`. When a run would complete, its result, the JSON the
+script passes to `workflow.complete`, has to be an object that meets the
+output contract. Otherwise the run fails with `output_contract` and a
+message that names the field. `run replay` reaches the same verdict.
+
+#### Options
+
+An option is `{"default", "min", "max"}` for a number, `{"default",
+"values"}` for a text, or `{"default"}` for a boolean. A start gives the ones
+it sets in the member `options` of its input, so no input contract may
+declare a field of that name. A value of the wrong type or out of bounds, or
+a name the manifest does not declare, refuses the start with
+`invalid_argument`. When the manifest declares any option, the run's input
+holds every one of them under `options`, with the defaults filled in; the
+script reads them from `workflow.input()`. A request key still compares the
+input as it was sent.
+
+#### Children of a bundle
+
+A run of a bundle starts, with `workflow.child`, `workflow.children` or
+`workflow.start`, only bundles its manifest's `children` names, by
+`name@version`; a bare name in the script is matched by the version it
+resolves to. Another is refused with `child_not_listed`. A child's options
+are checked and filled as a start's are. A script run has no manifest and no
+such list.
+
+#### The earlier form
+
+A manifest of `schema_version` 1 is refused when it is installed, with
+`manifest_form`, the fields it lacks and how to convert it: the host's
+command (`runtime_options::convert_command_`) with the bundle's folder, or
+the bare instruction when the host gives none. A bundle that was installed in
+that form stays listed, and its runs can still be read, replayed and
+exported, but a start is refused the same way, and so is a child of a run
+that is not of its own time. A run that was open when the database gained
+manifests, and the runs it starts, may still start such child bundles, so it
+ends as it began.
 
 An unknown bundle, an unauthorized principal and a retired version all get
 the same `not_found` answer, so a start can't discover what is installed.
@@ -235,7 +317,7 @@ capability enforces, as `[{"capability": "kv.lookup", "limits": {"keys":
 `0-9`, `_` and `.`. Grants are fixed when the run starts:
 
 - a script run holds what `--grants` (or `run.start_script`'s `grants`)
-  gives it, and a bundle run what the bundle's manifest declares;
+  gives it, and a bundle run what the manifest's `needs` declares;
 - a child run and a run started with `workflow.start` hold what their parent
   holds. A child may drop grants but never add one or change its limits. On
   `lua-5.5-v11` the workflow names what it keeps: `grants = {...}`, a list of
@@ -353,7 +435,7 @@ workflow.activity("compile", "example.compile@1", input, { uses = { build = 1 } 
 
 An unknown pool, fewer than one slot, more than the capacity or a wrong type
 fails the run with `invalid_argument`. A run started through a bundle may use
-only what the bundle's `pools` states, and no pool at all without that line; a
+only what the manifest's `pools` states, and none of a pool it leaves out; a
 start of a bundle that names a pool the database doesn't have is refused with
 `pool_unavailable`. A child run is held to its own bundle, not its parent's.
 A script run may use any pool.
