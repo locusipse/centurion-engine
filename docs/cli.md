@@ -1287,7 +1287,7 @@ etcli refuses a tree with a command path or an option name declared twice
 (`tree_capacities`) holds 40 commands, 8 options and 3 positionals for each,
 names and values of 32 characters (`max_name_`: command, option and variable
 names, defaults, candidates) and 80 characters of help text (`max_text_`:
-summaries and descriptions); the root and the eight families use 33 of the
+summaries and descriptions); the root and the eight families use 35 of the
 commands. The two bounds are separate, so a long help text does not widen every
 name in the tree. A consumer that needs more room, such as a binary with ten commands
 of its own beside every family, declares a profile with the sizes it needs and
