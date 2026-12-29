@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "ingest",
   "version": 1,
   "entry": "main.lua",
@@ -10,5 +10,19 @@
     "additional_properties": false,
     "required": { "gallery": "string" }
   },
-  "authorized_principals": ["local"]
+  "authorized_principals": ["local"],
+  "purpose": "Ingests a gallery and starts its thumbnail warm-up without waiting.",
+  "requires": [],
+  "output_contract": { "required": { "gallery": "string", "images": "number", "warmup_run": "string" } },
+  "needs": [],
+  "pools": {},
+  "options": {},
+  "steps": [
+    { "id": "scan", "kind": "activity" },
+    { "id": "start-warmup", "kind": "activity" }
+  ],
+  "gates": [],
+  "children": [],
+  "effects": { "writes": ["a warm-up run"], "never": [] },
+  "slots": []
 }

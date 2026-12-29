@@ -896,7 +896,8 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
       *s.workflows_, *s.activities_, s.evaluators_, s.clock_, s.identifiers_, s.interactions_.get(),
       workflow::workflow_worker_options{.worker_id_        = s.options_.worker_id_,
                                         .evaluation_lease_ = s.options_.evaluation_lease_,
-                                        .child_resolver_   = make_child_resolver(*s.bundles_, *s.workflows_)});
+                                        .child_resolver_ =
+                                            make_child_resolver(*s.bundles_, *s.workflows_, s.options_.convert_command_)});
   if (!workflow_worker) {
     return std::unexpected(error(error_code::registration, std::string(workflow_worker.error().message())));
   }
@@ -1352,6 +1353,10 @@ auto runtime::lua_modules() const noexcept -> std::span<const lua_module> {
 
 auto runtime::capabilities() const noexcept -> capability::registry const& {
   return _state->capabilities_;
+}
+
+auto runtime::convert_command() const -> std::string_view {
+  return _state->options_.convert_command_;
 }
 
 auto runtime::admit_grants(std::string_view principal, std::span<const store::capability_grant> grants) const

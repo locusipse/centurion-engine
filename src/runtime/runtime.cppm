@@ -161,6 +161,9 @@ export struct runtime_options {
   /// makes them the database's pools, so the last host to open with one decides for every process on the database; a
   /// pool it leaves out is removed, and an empty list removes all. Without a value, opening leaves them as they are.
   std::optional<std::vector<store::pool_definition>> pools_{};
+  /// The host's command that rewrites a bundle of the earlier form, without the folder, which a refusal of such a
+  /// bundle names after it. Empty, a refusal only says to convert the bundle.
+  std::string convert_command_{};
 };
 
 /// Whether a run has stopped needing the engine: it is terminal, or waits on something outside it
@@ -396,6 +399,10 @@ public:
   /// @return The calls, holding the run's grants, or a `store` error when the grants can't be read.
   [[nodiscard]] auto attempt_calls_for(store::activity_claim const& claim, std::stop_token cancellation)
       -> std::expected<capability::attempt_calls, error>;
+  /// The host's command that converts a bundle, from `runtime_options::convert_command_`.
+  /// @return The command, or empty when the host names none.
+  [[nodiscard]] auto convert_command() const -> std::string_view;
+
   /// Applies `runtime_options::grant_policy_` to a root run's requested grants.
   /// @param principal Who starts the run.
   /// @param grants The grants requested.
@@ -422,6 +429,7 @@ export struct bundle_manifest {
   std::vector<store::definition_module> modules_{};             ///< Its other `.lua` files, on `lua-5.5-v10` or later.
   std::vector<store::capability_grant>  grants_{};              ///< The grants every run started through it requests.
   std::vector<store::pool_use>          pools_{};               ///< The most its steps may take of each pool.
+  std::string                           manifest_json_{};       ///< The whole manifest, compact.
 };
 
 // ---------------------------------------------------------------------------
@@ -453,23 +461,64 @@ export [[nodiscard]] auto with_host_modules(std::vector<store::definition_module
     -> std::expected<std::vector<store::definition_module>, error>;
 
 /// Parses a list of grants: a JSON array of `{"capability": NAME, "limits": {…}}`, where `limits` is optional and
-/// defaults to `{}`. The same shape as a manifest's `grants` and the protocol's.
+/// defaults to `{}`. The same shape as a manifest's `needs` and the protocol's grants.
 /// @param text The JSON array.
 /// @return The grants, sorted by capability with canonical limits, or an `invalid` error: a bad name, limits that
 /// aren't an object, an unknown key, or a capability named twice.
 export [[nodiscard]] auto parse_grants_json(std::string_view text) -> std::expected<std::vector<store::capability_grant>, error>;
 
-/// Validates a manifest against the closed schema: `schema_version` 1, `name`, `version`,
-/// `entry`, `lua_version`, `engine_version`, `input_contract`, optional `authorized_principals` and `grants`;
-/// unknown keys are refused. The digests are left empty.
+/// Validates a manifest against its one form, which is closed: `schema_version` 2; `name`, `version`, `entry`,
+/// `lua_version`, `engine_version` and `input_contract`; `purpose` (1 to 500 characters), `requires`,
+/// `output_contract`, `needs`, `pools`, `options`, `steps`, `gates`, `children`, `effects` and `slots`, each of which
+/// may be empty; and optionally `authorized_principals`. Unknown keys are refused. A manifest of `schema_version` 1
+/// is refused with `manifest_form`, the fields it lacks and how to convert it. The digests are left empty.
 /// @param text The manifest JSON.
+/// @param convert_command The host's command that converts a bundle, or empty.
+/// @param folder The bundle's folder as the refusal names it after the command.
 /// @return The manifest, or an `invalid` error.
-export [[nodiscard]] auto parse_bundle_manifest(std::string_view text) -> std::expected<bundle_manifest, error>;
+export [[nodiscard]] auto parse_bundle_manifest(std::string_view text, std::string_view convert_command = {},
+                                                std::string_view folder = "<folder>") -> std::expected<bundle_manifest, error>;
+
+/// The `manifest_form` refusal of a bundle in the earlier form: that code on a line of its own, then the bundle, the
+/// fields it lacks and how to convert it.
+/// @param bundle The bundle as the message names it.
+/// @param missing The fields it lacks.
+/// @param convert_command The host's command that converts a bundle, or empty.
+/// @param folder The folder named after the command.
+/// @return The message.
+auto earlier_form_refusal(std::string_view bundle, std::span<const std::string_view> missing, std::string_view convert_command,
+                          std::string_view folder) -> std::string;
+
+/// The fields a bundle stored without a manifest lacks.
+/// @param states_pools Whether it was installed with pools, which it then has.
+/// @return Their names, in the manifest's order.
+auto earlier_form_fields(bool states_pools) -> std::vector<std::string_view>;
+
+/// Checks a start's `options` against the manifest's and fills in the defaults.
+/// @param manifest_json The bundle's manifest.
+/// @param input_json The input, a compact JSON object.
+/// @return The input the run is created with, the same one when the manifest declares no options; or why an option is
+/// refused.
+auto fill_options(std::string_view manifest_json, std::string_view input_json) -> std::expected<std::string, std::string>;
+
+/// Whether a manifest's `children` names a bundle.
+/// @param manifest_json The manifest.
+/// @param qualified_name The bundle, as `name@version`.
+/// @return Whether it does.
+auto lists_child(std::string_view manifest_json, std::string_view qualified_name) -> bool;
+
+/// The versions of a bundle that a manifest's `children` names, in the order listed.
+/// @param manifest_json The manifest.
+/// @param name The bundle's name.
+/// @return The versions, none when the name is not listed.
+auto listed_versions(std::string_view manifest_json, std::string_view name) -> std::vector<std::uint64_t>;
 
 /// Reads one bundle directory (`bundle.json` and its entry file, which must stay inside it).
 /// @param directory The bundle directory.
+/// @param convert_command The host's command that converts a bundle, or empty.
 /// @return The manifest with source and digests, or a `not_found` or `invalid` error.
-export [[nodiscard]] auto read_bundle(std::filesystem::path const& directory) -> std::expected<bundle_manifest, error>;
+export [[nodiscard]] auto read_bundle(std::filesystem::path const& directory, std::string_view convert_command = {})
+    -> std::expected<bundle_manifest, error>;
 
 /// What installing one bundle did.
 export struct installed_bundle_report {
@@ -477,6 +526,20 @@ export struct installed_bundle_report {
   std::string source_sha256_;  ///< Digest of the installed source.
   bool        reinstalled_{};  ///< An identical bundle was already installed.
 };
+
+/// Installs and publishes one bundle that `read_bundle` read, keeping its manifest; one without it is refused. A host
+/// that installs it under another name sets `name_` first. The manifest is stored as written, so its `name` stays the
+/// author's, and its `children` has to hold the names the children are installed under. Installation is idempotent on
+/// the whole frozen tuple.
+/// @param bundles The bundle repository.
+/// @param manifest The bundle.
+/// @param identifiers Identifier source.
+/// @param installed_at Installation time.
+/// @param host_modules Host modules, added to a `lua-5.5-v10` or later bundle's own.
+/// @return What installing it did, or why it was refused; the message does not name the bundle.
+export auto install_bundle(store::bundle_repository& bundles, bundle_manifest manifest,
+                           const std::function<std::string()>& identifiers, store::timestamp installed_at,
+                           std::span<const lua_module> host_modules = {}) -> std::expected<installed_bundle_report, error>;
 
 /// Installs and publishes a bundle directory, or every bundle directory directly under @p directory.
 /// Installation is idempotent on the whole frozen tuple; a changed bundle under an installed
@@ -487,9 +550,10 @@ export struct installed_bundle_report {
 /// @param installed_at Installation time.
 /// @return One report per bundle in name order, or the first failure, naming its bundle.
 /// @param host_modules Host modules, added to a `lua-5.5-v10` or later bundle's own.
+/// @param convert_command The host's command that converts a bundle, or empty.
 export auto install_bundles(store::bundle_repository& bundles, std::filesystem::path const& directory,
                             const std::function<std::string()>& identifiers, store::timestamp installed_at,
-                            std::span<const lua_module> host_modules = {})
+                            std::span<const lua_module> host_modules = {}, std::string_view convert_command = {})
     -> std::expected<std::vector<installed_bundle_report>, error>;
 
 /// A request to start a bundle run.
@@ -507,7 +571,9 @@ export struct bundle_start {
 /// Starts a bundle run with Centurion's admission rules on engine types: an unknown, unauthorized or
 /// retired bundle is the same durable `not_found` refusal; the input must be a JSON object that
 /// satisfies the bundle's input contract (required fields and their types, and whether other fields
-/// are allowed). Refusals are recorded under the request identity and replayed on retry.
+/// are allowed) and whose `options` are within their bounds; the run is created with the defaults filled in. A bundle
+/// installed without a manifest is refused with `manifest_form`. Refusals are recorded under the request identity and
+/// replayed on retry, but for those the host sets right: a missing pool and an earlier manifest.
 /// @param host The runtime.
 /// @param request The start.
 /// @return The created (or replayed) run, a `refused` error, or another error.
@@ -515,11 +581,15 @@ export auto start_bundle_run(runtime& host, bundle_start const& request) -> std:
 
 /// Resolves child workflow references against the installed bundles, for the runtime's own worker. `name`
 /// is the published version and `name@N` one version; one of the parent's root owners must be authorized for it, it
-/// must not be retired, and the input must meet its contract. Anything else is a refusal, never an error.
+/// must not be retired, a parent with a manifest must list it in `children`, the input must meet its contract and its
+/// options their bounds, and it must have a manifest unless the parent's lineage was open before bundles had them.
+/// Anything else is a refusal, never an error.
 /// @param bundles The installed bundles; must outlive the resolver.
 /// @param workflows The runs, for the parent's owners; must outlive the resolver.
 /// @return The resolver.
-auto make_child_resolver(store::bundle_repository& bundles, store::workflow_repository& workflows) -> workflow::child_resolver;
+/// @param convert_command The host's command that converts a bundle, or empty.
+auto make_child_resolver(store::bundle_repository& bundles, store::workflow_repository& workflows, std::string convert_command)
+    -> workflow::child_resolver;
 
 /// A request to run a Lua script directly, as a generated definition.
 export struct script_start {

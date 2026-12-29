@@ -11,6 +11,8 @@ import centurion.engine.runtime;
 import centurion.engine.store;
 import std;
 
+#include "manifest_testing.hpp"
+
 namespace {
 
 namespace cap  = centurion::engine::capability;
@@ -62,11 +64,10 @@ public:
   }
 };
 
-auto manifest(std::string_view name, std::string_view engine_version, std::string_view grants) -> std::string {
-  return std::format(R"({{"schema_version":1,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5",)"
-                     R"("engine_version":"{}","input_contract":{{"schema_version":1,"additional_properties":true,)"
-                     R"("required":{{}}}},"authorized_principals":["local"]{}}})",
-                     name, engine_version, grants.empty() ? std::string{} : std::format(R"(,"grants":{})", grants));
+// Every bundle may start `leaf`, which is what the parents here start.
+auto manifest(std::string_view name, std::string_view engine_version, std::string_view needs) -> std::string {
+  return centurion::engine::testing::manifest_text(
+      {.name_ = name, .engine_version_ = engine_version, .needs_ = needs.empty() ? "[]" : needs, .children_ = R"(["leaf@1"])"});
 }
 
 auto open(rt::runtime_options options = {}) -> rt::runtime {

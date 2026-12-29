@@ -5,7 +5,7 @@ centurion_engine_add_module(runtime
   LAYER domain
   DOMAIN runtime
   INTERFACES runtime.cppm
-  SOURCES runtime.cpp bundles.cpp
+  SOURCES runtime.cpp bundles.cpp manifest.cpp
   DEPS centurion_engine::async centurion_engine::error centurion_engine::extension centurion_engine::store centurion_engine::workflow
        centurion_engine::capability
        centurion_engine::activity centurion_engine::scheduler centurion_engine::notify

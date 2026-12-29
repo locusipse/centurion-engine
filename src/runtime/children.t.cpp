@@ -11,6 +11,8 @@ import centurion.engine.telemetry;
 import centurion.engine.workflow;
 import std;
 
+#include "manifest_testing.hpp"
+
 namespace {
 
 namespace rt        = centurion::engine::runtime;
@@ -65,10 +67,8 @@ public:
 };
 
 // One gallery: fails for n = 2, waits on an answer for n = 9, otherwise completes.
-constexpr std::string_view gallery_manifest =
-    R"({"schema_version":1,"name":"gallery","version":1,"entry":"main.lua","lua_version":"5.5",)"
-    R"("engine_version":"lua-5.5-v5","input_contract":{"schema_version":1,"additional_properties":false,)"
-    R"("required":{"n":"number"}},"authorized_principals":["local"]})";
+auto const gallery_manifest = centurion::engine::testing::manifest_text(
+    {.name_ = "gallery", .engine_version_ = "lua-5.5-v5", .required_ = R"({"n":"number"})", .additional_ = false});
 constexpr std::string_view gallery_source = R"lua(
 local input = json.decode(workflow.input())
 if input.n == 2 then error("boom") end
@@ -79,10 +79,11 @@ return workflow.complete(json.encode({ n = input.n }))
 )lua";
 
 // A scan fans out one gallery per number; 0 names a workflow that isn't installed.
-constexpr std::string_view scan_manifest =
-    R"({"schema_version":1,"name":"scan","version":1,"entry":"main.lua","lua_version":"5.5",)"
-    R"("engine_version":"lua-5.5-v6","input_contract":{"schema_version":1,"additional_properties":false,)"
-    R"("required":{"mode":"string","ns":"array"}},"authorized_principals":["local"]})";
+auto const scan_manifest = centurion::engine::testing::manifest_text({.name_           = "scan",
+                                                                      .engine_version_ = "lua-5.5-v6",
+                                                                      .required_       = R"({"mode":"string","ns":"array"})",
+                                                                      .additional_     = false,
+                                                                      .children_       = R"(["gallery@1"])"});
 constexpr std::string_view scan_source = R"lua(
 local spec = json.decode(workflow.input())
 local items = {}

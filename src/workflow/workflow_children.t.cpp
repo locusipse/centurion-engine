@@ -296,3 +296,36 @@ return workflow.complete(json.encode({ failed = outcome.failed })))lua"};
   REQUIRE(none.has_value());
   CHECK(none->empty());
 }
+
+TEST_CASE("a run that closes over a live child is held to its output contract too",
+          "[workflow][worker][children][closing][contract]") {
+  harness at{R"lua(
+local outcome = workflow.children("pair", { workflow = "child.wf", concurrency = 2, on_failure = "fail_fast",
+  items = { { key = "a", input = "{}" }, { key = "b", input = "{}" } } })
+return workflow.complete(json.encode({ failed = outcome.failed })))lua"};
+  execute_sql(at.workspace_.database_path(), std::format(R"sql(
+insert into workflow_bundles (id, bundle_name, bundle_version, qualified_name, definition_id, input_contract_json,
+  input_contract_sha256, authorized_principals_json, installed_at)
+select '019d0000-0000-7000-8000-000000000090', 'held', 1, 'held@1', definition_id, '{{}}', '{}', '[]', 1
+  from workflow_runs where id = '{}';
+insert into workflow_bundle_manifests (bundle_id, manifest_json)
+values ('019d0000-0000-7000-8000-000000000090', '{{"output_contract":{{"required":{{"failed":"string"}}}}}}');
+)sql",
+                                                         std::string(64, '0'), at.run_id_));
+  at.pass();
+  auto a = at.start("pair");
+  auto b = at.start("pair");
+  at.finish(*a.child_run_id_, st::run_status::failed, R"({"code":"boom"})");
+  at.resolve("pair");
+  at.pass();
+  auto history = at.workflows_.events(at.run_id_);
+  REQUIRE(history.has_value());
+  CHECK(history->back().event_type_ == "workflow.closing");
+  CHECK(history->back().payload_json_.contains(R"("outcome":"failed")"));
+  at.finish(*b.child_run_id_, st::run_status::failed, R"({"code":"late"})");
+  auto finished = at.workflows_.finish_closing(at.run_id_, at.identifiers_(), workflow_time(15));
+  REQUIRE((finished.has_value() && finished->has_value()));
+  CHECK((**finished).status_ == st::run_status::failed);
+  CHECK_FALSE((**finished).result_json_.has_value());
+  CHECK((**finished).error_json_.value_or("").contains("result field failed must be a string"));
+}

@@ -428,6 +428,32 @@ auto expected_command_order(std::span<const store::workflow_event> history)
   return order;
 }
 
+// Turns a completion whose result breaks the output contract of the run's bundle into a failure, which names the
+// field. A run of no bundle, or of a bundle without a manifest, is held to nothing.
+auto hold_to_contract(const store::workflow_repository& workflows, std::string_view definition_id, evaluation_result& result)
+    -> std::expected<void, store::error> {
+  if (result.status_ != evaluation_status::completed || !result.result_json_)
+    return {};
+  auto manifest = workflows.definition_manifest(definition_id);
+  if (!manifest)
+    return std::unexpected(std::move(manifest.error()));
+  if (!*manifest)
+    return {};
+  auto broken = check_result(**manifest, *result.result_json_);
+  if (!broken)
+    return {};
+  json::writer out;
+  out.begin_object();
+  out.key("code").value("output_contract");
+  out.key("message").value(std::format("the result breaks the bundle's output contract: {}", *broken));
+  out.key("retryable").value(false);
+  out.end_object();
+  result.status_     = evaluation_status::failed;
+  result.error_json_ = out.finish().value_or(R"json({"code":"output_contract","retryable":false})json");
+  result.result_json_.reset();
+  return {};
+}
+
 auto replay_matches(const evaluation_result& result, std::span<const store::activity> activities,
                     std::span<const store::interaction> interactions, std::span<const store::workflow_event> history,
                     std::span<const liveness_decision> journal, const recorded_children& children) -> bool {
@@ -1038,9 +1064,10 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
     auto const& command = *result.children_;
     auto        items   = item_requests(command);
     for (auto& item : items) {
-      auto resolved       = resolve_child(state->run_, item.workflow_ref_, item.input_json_);
-      item.definition_id_ = std::move(resolved.definition_id_);
-      item.refusal_json_  = std::move(resolved.refusal_json_);
+      auto resolved        = resolve_child(state->run_, item.workflow_ref_, item.input_json_);
+      item.definition_id_  = std::move(resolved.definition_id_);
+      item.refusal_json_   = std::move(resolved.refusal_json_);
+      item.run_input_json_ = std::move(resolved.input_json_);
     }
     auto requested = _repository->request_children(store::request_children_request{
         .run_id_            = state->run_.id_,
@@ -1119,6 +1146,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
         .command_key_       = command.command_key_,
         .workflow_ref_      = command.workflow_ref_,
         .input_json_        = command.input_json_,
+        .run_input_json_    = std::move(resolved.input_json_),
         .definition_id_     = std::move(resolved.definition_id_),
         .refusal_json_      = std::move(resolved.refusal_json_),
         .child_run_id_      = _identifiers(),
@@ -1134,6 +1162,10 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
     }
     co_return;
   }
+
+  // A result that breaks the bundle's output contract fails the run, however it would have ended.
+  if (auto broken = hold_to_contract(*_repository, state->run_.definition_id_, result); !broken)
+    throw store_failure("check a workflow result against its bundle's contract", broken.error());
 
   const auto completed = result.status_ == evaluation_status::completed;
   // A run finishes only after its owned children: with any still live, the outcome is recorded as
@@ -1376,6 +1408,9 @@ auto replay(store::workflow_repository& workflows, store::activity_repository& a
     result = validate_result(std::move(result));
   } catch (...) {
     result = internal_failure();
+  }
+  if (auto broken = hold_to_contract(workflows, (**run).definition_id_, result); !broken) {
+    co_return std::unexpected(error(error_code::store, std::string(broken.error().message())));
   }
   auto const commands = result.replayed_commands_.size() + result.replayed_interactions_.size() +
                         result.replayed_children_.size() + result.replayed_starts_.size() + result.replayed_timers_.size() +

@@ -621,6 +621,18 @@ auto bundle_list(reader& from, std::string_view principal, std::string_view args
       out.key("definition_id").value(entry.bundle_.definition_id_);
       out.key("published").value(entry.state_ == store::bundle_admission_state::published).key("input_contract");
       embed(out, entry.bundle_.identity_.input_contract_json_);
+      auto purpose = std::optional<std::string>{};
+      if (auto const manifest = json::document::parse(entry.bundle_.identity_.manifest_json_)) {
+        if (auto const text = manifest->at_key("purpose").and_then([](json::value v) { return v.get<std::string_view>(); })) {
+          purpose = std::string{*text};
+        }
+      }
+      out.key("purpose");
+      if (purpose) {
+        out.value(std::string_view{*purpose});
+      } else {
+        out.null();
+      }
       out.end_object();
     }
     if (page->size() < page_size) {
@@ -679,6 +691,12 @@ auto bundle_get(reader& from, std::string_view principal, std::string_view args_
       .value(def.lua_version_);
   out.key("input_contract");
   embed(out, (**bundle).identity_.input_contract_json_);
+  out.key("manifest");
+  if ((**bundle).identity_.manifest_json_.empty()) {
+    out.null();
+  } else {
+    embed(out, (**bundle).identity_.manifest_json_);
+  }
   out.key("source").value(source).key("sha256").value(digest).key("modules").begin_array();
   for (auto const& item : def.modules_)
     out.value(item.name_);
@@ -788,7 +806,11 @@ auto from_runtime(runtime::error const& failed) -> failure {
     if (code == "resource_exhausted") {
       return failure{.code_ = wire::status::resource_exhausted, .message_ = reason, .details_json_ = "{}"};
     }
-    return invalid(reason);
+    auto refusal = invalid(reason);
+    if (code == "manifest_form") {
+      refusal.details_json_ = R"({"reason":"manifest_form"})";
+    }
+    return refusal;
   }
   default:
     return internal(message);

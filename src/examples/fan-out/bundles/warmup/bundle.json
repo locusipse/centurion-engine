@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "warmup",
   "version": 1,
   "entry": "main.lua",
@@ -10,5 +10,16 @@
     "additional_properties": false,
     "required": { "images": "number" }
   },
-  "authorized_principals": ["local"]
+  "authorized_principals": ["local"],
+  "purpose": "Warms the thumbnails of a scan's images.",
+  "requires": [],
+  "output_contract": { "required": { "thumbnails": "number" } },
+  "needs": [],
+  "pools": {},
+  "options": {},
+  "steps": [],
+  "gates": [],
+  "children": [],
+  "effects": { "writes": [], "never": [] },
+  "slots": []
 }

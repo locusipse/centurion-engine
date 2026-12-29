@@ -2125,6 +2125,20 @@ auto read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<wo
   if (!parsed_principals) {
     return std::unexpected(std::move(parsed_principals.error()));
   }
+  auto      manifest = std::string{};
+  statement kept;
+  if (auto prepared = kept.prepare(connection, "SELECT manifest_json FROM workflow_bundle_manifests WHERE bundle_id = ?1");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, kept.get(), 1, *id, "bind bundle id for its manifest"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto const step = sqlite3_step(kept.get()); step == SQLITE_ROW) {
+    manifest = optional_text(kept.get(), 0).value_or(std::string{});
+  } else if (step != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, "read a workflow bundle's manifest"));
+  }
   auto      pools = std::vector<pool_use>{};
   statement stated;
   if (auto prepared =
@@ -2164,6 +2178,7 @@ auto read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<wo
               .authorized_principals_ = std::move(*parsed_principals),
               .grants_                = std::move(*grants),
               .pools_                 = std::move(pools),
+              .manifest_json_         = std::move(manifest),
           },
       .qualified_name_ = std::move(*qualified_name),
       .definition_id_  = std::move(*definition_id),

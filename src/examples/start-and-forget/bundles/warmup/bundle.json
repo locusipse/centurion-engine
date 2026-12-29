@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "warmup",
   "version": 1,
   "entry": "main.lua",
@@ -10,5 +10,18 @@
     "additional_properties": false,
     "required": { "gallery": "string" }
   },
-  "authorized_principals": ["local"]
+  "authorized_principals": ["local"],
+  "purpose": "Warms a gallery's thumbnails.",
+  "requires": [],
+  "output_contract": { "required": { "gallery": "string", "warmed": "number" } },
+  "needs": [],
+  "pools": {},
+  "options": {},
+  "steps": [
+    { "id": "warm", "kind": "activity" }
+  ],
+  "gates": [],
+  "children": [],
+  "effects": { "writes": ["a gallery's thumbnails"], "never": [] },
+  "slots": []
 }

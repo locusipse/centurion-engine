@@ -16,7 +16,7 @@ same change.
 
 ## Overview
 
-Thirty-five tables in six areas. Arrows point from a table to the table it
+Thirty-seven tables in six areas. Arrows point from a table to the table it
 references.
 
 ```mermaid
@@ -28,6 +28,7 @@ flowchart LR
     workflow_bundles
     workflow_bundle_lifecycle
     workflow_bundle_grants
+    workflow_bundle_manifests
   end
   subgraph runs [Runs and history]
     workflow_runs
@@ -39,6 +40,7 @@ flowchart LR
     run_effect_settings
     workflow_child_groups
     workflow_child_items
+    workflow_runs_before_manifests
   end
   subgraph activities [Activities]
     activities_t[activities]
@@ -87,6 +89,8 @@ flowchart LR
   activity_park_deadlines --> activities_t
   activity_park_deadlines --> activity_attempts
   workflow_bundle_grants --> workflow_bundles
+  workflow_bundle_manifests --> workflow_bundles
+  workflow_runs_before_manifests --> workflow_runs
   workflow_child_groups --> workflow_runs
   workflow_child_items --> workflow_child_groups
   workflow_child_items --> workflow_runs
@@ -139,6 +143,8 @@ erDiagram
   workflow_runs ||--o| run_effect_settings : "records calls as"
   activity_attempts ||--o{ capability_calls : "made"
   workflow_bundles ||--o{ workflow_bundle_grants : "requests for its runs"
+  workflow_bundles ||--o| workflow_bundle_manifests : "says of itself"
+  workflow_runs ||--o| workflow_runs_before_manifests : "was open before"
   workflow_runs ||--o{ workflow_signal_waits : "receives"
   workflow_signals |o--o| workflow_signal_waits : "consumed by"
 
@@ -201,6 +207,7 @@ erDiagram
     integer settle_ordinal "settlement order in the group"
     text terminal_status "or refused"
     text grant_names_json "capabilities it may hold; null for all (lua-5.5-v11)"
+    text run_input_json "input with options filled in; null when as given"
   }
   workflow_signals {
     text id PK "UUIDv7"
@@ -249,6 +256,13 @@ erDiagram
     integer bundle_version
     text authorized_principals_json "sorted, de-duplicated"
   }
+  workflow_bundle_manifests {
+    text bundle_id PK, FK
+    text manifest_json "the whole manifest"
+  }
+  workflow_runs_before_manifests {
+    text run_id PK, FK
+  }
   workflow_bundle_lifecycle {
     text bundle_id PK, FK
     text bundle_name "one published per name"
@@ -272,6 +286,8 @@ erDiagram
 | `workflow_bundles` | A host-installed bundle: its frozen definition, input contract and authorized principals | Immutable once installed; reinstalling identical content is idempotent |
 | `workflow_bundle_lifecycle` | Whether new starts may use a bundle version | At most one `published` version per name; `retired` is terminal |
 | `workflow_bundle_grants` | The grants every run started through a bundle requests | `(bundle_id, capability)` unique; immutable, and part of the bundle's frozen identity |
+| `workflow_bundle_manifests` | Each bundle's manifest, which its starts, children and results are held to | One row per bundle; immutable and never deleted (schema triggers). A bundle without one starts no run |
+| `workflow_runs_before_manifests` | The runs that were open when bundles gained manifests | Written once, by the migration. They and the runs they start may still start child bundles that have none |
 
 ## Activities
 

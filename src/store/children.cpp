@@ -333,8 +333,8 @@ VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7)
     statement   insert;
     if (auto prepared = insert.prepare(connection, R"sql(
 INSERT INTO workflow_child_items (parent_run_id, command_key, item_key, ordinal, workflow_ref, definition_id, input_json,
-  input_sha256, status, grant_names_json)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'waiting', ?9)
+  input_sha256, status, grant_names_json, run_input_json)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'waiting', ?9, ?10)
 )sql");
         !prepared)
       return std::unexpected(std::move(prepared.error()));
@@ -361,6 +361,8 @@ VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'waiting', ?9)
       names = names_json(sorted);
     }
     if (auto bound = bind_optional_text(connection, insert.get(), 9, names, "bind child item grants"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_optional_text(connection, insert.get(), 10, item.run_input_json_, "bind child item run input"); !bound)
       return std::unexpected(std::move(bound.error()));
     if (sqlite3_bind_int64(insert.get(), 4, static_cast<std::int64_t>(ordinal)) != SQLITE_OK ||
         sqlite3_step(insert.get()) != SQLITE_DONE)
@@ -574,6 +576,25 @@ WHERE parent_run_id = ?1 AND command_key = ?2 AND item_key = ?3 AND grant_names_
     child_grants = std::move(*narrowed);
   }
 
+  // What the script gave, unless resolving the child filled it in.
+  statement given;
+  if (auto prepared = given.prepare(connection, R"sql(
+SELECT coalesce(run_input_json, input_json) FROM workflow_child_items
+WHERE parent_run_id = ?1 AND command_key = ?2 AND item_key = ?3
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (int index = 0; auto value : named_values) {
+    if (auto bound = bind_text(connection, given.get(), ++index, value, "bind child input"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_step(given.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read child input"));
+  auto child_input = optional_text(given.get(), 0);
+  if (!child_input)
+    return std::unexpected(error(error_code::invalid_data, "a child item has no input"));
+  sqlite3_reset(given.get());
+
   auto created = create_run(new_workflow_run{
       .id_                    = std::string(child_run_id),
       .definition_id_         = *next->definition_id_,
@@ -582,7 +603,7 @@ WHERE parent_run_id = ?1 AND command_key = ?2 AND item_key = ?3 AND grant_names_
       .continued_from_run_id_ = std::nullopt,
       .history_generation_    = 0,
       .parent_command_key_    = std::string(command_key),
-      .input_json_            = next->input_json_,
+      .input_json_            = std::move(*child_input),
       .policy_snapshot_json_  = "{}",
       .budget_snapshot_json_  = "{}",
       .auto_resume_           = (**parent).auto_resume_,
@@ -896,7 +917,7 @@ auto workflow_repository::start_detached(const start_detached_request& original)
         .continued_from_run_id_ = std::nullopt,
         .history_generation_    = 0,
         .parent_command_key_    = std::nullopt,
-        .input_json_            = request.input_json_,
+        .input_json_            = request.run_input_json_.value_or(request.input_json_),
         .policy_snapshot_json_  = (**root).policy_snapshot_json_,
         .budget_snapshot_json_  = (**root).budget_snapshot_json_,
         .auto_resume_           = (**parent).auto_resume_,

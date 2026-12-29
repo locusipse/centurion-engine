@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "notify",
   "version": 1,
   "entry": "main.lua",
@@ -10,5 +10,18 @@
     "additional_properties": false,
     "required": { "to": "string", "text": "string" }
   },
-  "authorized_principals": ["local"]
+  "authorized_principals": ["local"],
+  "purpose": "Sends one notification, at most once.",
+  "requires": [],
+  "output_contract": { "required": {} },
+  "needs": [],
+  "pools": {},
+  "options": {},
+  "steps": [
+    { "id": "send", "kind": "activity" }
+  ],
+  "gates": [],
+  "children": [],
+  "effects": { "writes": ["one notification"], "never": ["a second send of it"] },
+  "slots": []
 }

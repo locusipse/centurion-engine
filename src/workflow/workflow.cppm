@@ -30,6 +30,47 @@ export enum class error_code {
 /** @brief Classified workflow runtime error. */
 export using error = centurion::engine::error::basic_error<error_code>;
 
+/** @brief Which of a bundle's two contracts is meant. */
+export enum class contract_subject {
+  input,  /**< What a run is started with. */
+  output, /**< What a run completes with. */
+};
+
+/**
+ * @brief Say why a declared contract can't be used.
+ *
+ * A contract is `{"required": {name: type}}` with `additional_properties`, and `schema_version` 1. A type is `null`,
+ * `number`, `string`, `boolean`, `object`, `array` or `any`, or `{"type": "object", "fields": contract}`. The outermost
+ * input contract has to give `schema_version` and `additional_properties`; elsewhere they may be left out, and other
+ * fields are then admitted. An output contract may give `states`, the values its required string field `state` may have.
+ *
+ * @param contract_json The contract.
+ * @param subject Which contract it is.
+ * @return Nothing when it can, else what is wrong with it.
+ */
+export [[nodiscard]] auto validate_contract(std::string_view contract_json, contract_subject subject)
+    -> std::optional<std::string>;
+
+/**
+ * @brief Say why a value breaks a contract.
+ * @param contract_json The contract.
+ * @param value_json The value.
+ * @param subject Which contract it is.
+ * @param exempt Fields of the value's top level that a closed contract admits without declaring.
+ * @return Nothing when it meets it, else the field and what it has to be.
+ */
+export [[nodiscard]] auto check_contract(std::string_view contract_json, std::string_view value_json, contract_subject subject,
+                                         std::span<const std::string_view> exempt = {}) -> std::optional<std::string>;
+
+/**
+ * @brief Say why a run's result breaks the output contract of its bundle.
+ * @param manifest_json The bundle's stored manifest.
+ * @param result_json The result the run completes with.
+ * @return Nothing when it meets it, else the field and what it has to be.
+ */
+export [[nodiscard]] auto check_result(std::string_view manifest_json, std::string_view result_json)
+    -> std::optional<std::string>;
+
 /** @brief Terminal disposition returned by one workflow evaluation. */
 export enum class evaluation_status {
   completed,           /**< Complete the durable run with result JSON. */
@@ -137,6 +178,7 @@ export struct recorded_detached_start {
 export struct child_resolution {
   std::optional<std::string> definition_id_; /**< The frozen definition to run. */
   std::optional<std::string> refusal_json_;  /**< Or why it can't run: `{"code","message","schema_version"}`. */
+  std::optional<std::string> input_json_{};  /**< The input the child runs with, when resolving filled it in. */
 };
 
 /**

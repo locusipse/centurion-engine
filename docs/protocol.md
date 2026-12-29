@@ -310,13 +310,14 @@ doesn't own is `not_found`, as for `run.get`. A call has `id`,
 ### `bundle.list`
 
 No args. Result: `{"bundles": [{"name", "version", "published",
-"definition_id", "input_contract"}…]}`, the bundles the principal may start, by name and
-version. `published` marks the version a start without `version` selects.
+"definition_id", "input_contract", "purpose"}…]}`, the bundles the principal may start, by name and
+version. `purpose` is the manifest's, or null for a bundle installed in the
+[earlier form](cli.md#the-earlier-form). `published` marks the version a start without `version` selects.
 Retired versions aren't listed. Older daemons omit `definition_id`.
 
 ### `bundle.get`
 
-Read an authorized catalog version by `name` and positive integer `version`. Omit `module` to read the installed entry, or pass a frozen module name. The response contains `name`, `version`, `published`, `definition_id`, `engine_version`, `lua_version`, `input_contract`, the list of module names in `modules`, and the selected `source` and `sha256`. Absent, unauthorized and retired bundles return `not_found`. Clients discover this optional operation in the handshake.
+Read an authorized catalog version by `name` and positive integer `version`. Omit `module` to read the installed entry, or pass a frozen module name. The response contains `name`, `version`, `published`, `definition_id`, `engine_version`, `lua_version`, `input_contract`, `manifest` (the whole stored [manifest](cli.md#bundles), or null for a bundle installed in the earlier form), the list of module names in `modules`, and the selected `source` and `sha256`. Absent, unauthorized and retired bundles return `not_found`. Clients discover this optional operation in the handshake.
 
 ### `interaction.list`
 
@@ -352,7 +353,11 @@ waiting for the fallback scan.
 | `auto_resume` | no, default true | resume the run after a restart |
 | `effects` | no | what the run's [effect log](cli.md#the-effect-log) records: any of `capture` (`full` or `metadata`), `retention_ms`, `unclear` (`park` or `fail`) and `park_timeout_ms` |
 
-Result: `{"run": <run>}`. The run holds the bundle's grants. A bundle that doesn't exist, that the principal
+`input.options` sets the bundle's [options](cli.md#options).
+
+Result: `{"run": <run>}`. The run holds the bundle's grants. A bundle installed in the
+[earlier form](cli.md#the-earlier-form) is refused as `invalid`, with
+`{"reason": "manifest_form"}` in `details`. A bundle that doesn't exist, that the principal
 isn't authorized for, or that is retired is `not_found`. An input the
 contract refuses is `invalid`, and one over the input byte ceiling is
 `resource_exhausted`.

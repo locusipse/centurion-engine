@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "process",
   "version": 1,
   "entry": "main.lua",
@@ -10,5 +10,18 @@
     "additional_properties": false,
     "required": { "chunks": "number" }
   },
-  "authorized_principals": ["local"]
+  "authorized_principals": ["local"],
+  "purpose": "Processes a list of items in chunks, checkpointing after each.",
+  "requires": [],
+  "output_contract": { "required": {} },
+  "needs": [],
+  "pools": {},
+  "options": {},
+  "steps": [
+    { "id": "process", "kind": "activity" }
+  ],
+  "gates": [],
+  "children": [],
+  "effects": { "writes": [], "never": [] },
+  "slots": []
 }
