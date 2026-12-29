@@ -372,6 +372,33 @@ capability enforces, as `[{"capability": "kv.lookup", "limits": {"keys":
   requested grants of every root start, and may refuse them. The start then
   fails with `grant_refused` and the policy's reason. The engine has no
   policy of its own.
+- after the policy, the host's `runtime_options::start_check_` sees each root
+  bundle run about to start and may [hold it](#held-starts) until a person has
+  answered.
+
+#### Held starts
+
+A host that knows a start asks for more than it may give without a person
+answers the start check with a question, and optionally a time limit (at most
+365 days; without one, the run's deadline). The run then exists and waits, in
+`waiting_user`, with a pending approval under the command key `start.grants`,
+which no workflow can use. Nothing of the workflow runs while it waits, across
+restarts too.
+
+The host settles it with `runtime::settle_start`, for a principal that owns the
+run:
+
+| Decision | Result |
+|---|---|
+| admit | the check is asked again with the run's grants, and only no question admits: the run becomes `pending`, and its deadline moves by the time it was held. Otherwise `still_held`, and it stays held. A host with no start check admits none |
+| refuse | the run fails with `grant_refused`, without having run |
+
+An ordinary answer to the question (`interaction.answer`) is refused with
+`held_start`. A start nobody settles within its limit fails with
+`grant_unanswered`: the run never runs and nothing is granted, and an answer
+given after the limit is refused. A held run can be cancelled, or paused; a
+pause does not stop the limit, and a paused start is resumed before it is
+settled. A start request repeated with its key returns the same held run.
 
 A call reaches the capability with its **context**: the
 run, activity, attempt and position, a cancellation token and deadline, and

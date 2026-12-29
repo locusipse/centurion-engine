@@ -435,6 +435,10 @@ Refusals:
 | `request_key` | yes | |
 | `expected_sequence` | no | answer only if the run's `last_event_sequence` is still this |
 
+The question of a [held start](cli.md#held-starts) is refused as `conflict`,
+with `{"reason": "held_start"}` in `details`: the program that serves the
+daemon settles it with an operation of its own.
+
 Result: `{"id", "run_id", "outcome", "replayed", "released"}`. `outcome` is
 `answered`, or `achieved` when the same answer was already given. `released`
 is true when the answer made the run runnable. An interaction of a run the

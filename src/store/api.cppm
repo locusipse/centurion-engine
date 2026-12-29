@@ -240,6 +240,46 @@ export struct new_workflow_run {
   std::optional<effect_settings> effects_{};
 };
 
+/** @brief The command key of the question a held start waits on. No workflow may use it for a question of its own. */
+export inline constexpr std::string_view held_start_command_key = "start.grants";
+
+/** @brief A root run that is created held: it waits for an answer before its first step. */
+export struct new_start_hold {
+  std::string interaction_id_; /**< The question's UUIDv7. */
+  std::string event_id_;       /**< The `interaction.requested` event's UUIDv7. */
+  std::string prompt_;         /**< What the person is asked. */
+  std::string spec_json_;      /**< The canonical approval envelope, with `expires_at`. */
+  timestamp   expires_at_;     /**< When an unanswered start fails; `spec_json_` states it too. */
+};
+
+/** @brief What became of a held start. Only `admitted` lets the run run. */
+export enum class start_hold_state {
+  held,      /**< Waiting for an answer. */
+  admitted,  /**< Admitted: the run runs as any other. */
+  refused,   /**< Refused: the run failed without running. */
+  expired,   /**< Nobody answered in time: the run failed without running. */
+  cancelled, /**< The run was cancelled while it was held. */
+};
+
+/** @brief How a held start is settled. */
+export enum class start_decision {
+  admit,  /**< Let the run start. */
+  refuse, /**< Fail the run; it never runs. */
+};
+
+/** @brief The hold of one run's start. */
+export struct start_hold {
+  std::string      interaction_id_; /**< The question. */
+  start_hold_state state_;          /**< What became of it. */
+};
+
+/** @brief Who started a bundle run, and which bundle. */
+export struct bundle_starter {
+  std::string   principal_;      /**< The principal of the start. */
+  std::string   bundle_name_;    /**< The bundle's name. */
+  std::uint64_t bundle_version_; /**< Its version. */
+};
+
 /** @brief Current durable projection of one workflow run. */
 export struct workflow_run {
   std::string                       id_;                            /**< Run identifier. */
@@ -628,13 +668,16 @@ public:
    * @param bundle_admission Optional bundle admission committed in the same transaction as
    *                         the run, its request row and its owner row; it
    *                         requires a request identity whose scope is the principal.
+   * @param hold Optional hold of a root run's start: the run, its question and the question's event are committed
+   *             with it, and the run waits in `waiting_user` until the start is settled.
    * @return Created (or replayed) projection, or a classified store error. A recorded or
    *         replayed refusal is `invalid_state` with the message `"<code>\n<message>"`.
    */
   auto create_run(const new_workflow_run& request, std::optional<request_identity> idempotency = std::nullopt,
                   started_payload_factory             payload_factory       = {},
                   std::optional<request_failure>      deterministic_failure = std::nullopt,
-                  std::optional<new_bundle_admission> bundle_admission      = std::nullopt) -> std::expected<workflow_run, error>;
+                  std::optional<new_bundle_admission> bundle_admission      = std::nullopt,
+                  std::optional<new_start_hold>       hold                  = std::nullopt) -> std::expected<workflow_run, error>;
 
   /**
    * @brief Store a consumer's built-in definition, or confirm it is already stored unchanged.
@@ -804,6 +847,20 @@ public:
    * @return Whether it or one of its parents, starters or predecessors was; or a store error.
    */
   [[nodiscard]] auto started_before_manifests(std::string_view run_id) const -> std::expected<bool, error>;
+
+  /**
+   * @brief The hold of a run's start.
+   * @param run_id The run.
+   * @return Empty when the run's start was never held, or a classified error.
+   */
+  [[nodiscard]] auto start_hold_of(std::string_view run_id) const -> std::expected<std::optional<start_hold>, error>;
+
+  /**
+   * @brief Who started a bundle run, and which bundle.
+   * @param run_id The run.
+   * @return Empty when the run was not started through a bundle, or a classified error.
+   */
+  [[nodiscard]] auto bundle_starter_of(std::string_view run_id) const -> std::expected<std::optional<bundle_starter>, error>;
 
   /**
    * @brief Read one child group.
@@ -2202,6 +2259,11 @@ export struct interaction_answer_request {
   std::string                  correlation_id_;        /**< Cross-boundary correlation identity. */
   timestamp                    answered_at_;           /**< Durable resolution time. */
   request_identity             request_;               /**< Idempotency identity; its scope is the acting principal. */
+  /** Set only to settle a held start, with the matching `approve` or `reject` answer. A held start's question takes
+   *  no answer without it. */
+  std::optional<start_decision> start_decision_{};
+  /** The `workflow.failed` event's UUIDv7; required to refuse a held start. */
+  std::string failed_event_id_{};
 };
 
 /** @brief Stable answer, achieved-state, or request-ledger replay outcome. */

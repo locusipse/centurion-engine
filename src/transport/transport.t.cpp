@@ -340,7 +340,9 @@ TEST_CASE("a bundle installed without a manifest is listed and read with none", 
   // Back to the schema before manifests and forward again, as a database from before them was upgraded.
   auto const migrations = store::engine_migrations();
   REQUIRE(migrations.has_value());
-  REQUIRE(migrations->revert(host.database()).has_value());
+  // Held starts (15) lie over the manifests (14).
+  REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{15});
+  REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{14});
   REQUIRE(store::migrate(host.database()).has_value());
   auto owner = client{served.server_->socket()};
   owner.hello("owner");
@@ -363,7 +365,9 @@ TEST_CASE("starting an earlier bundle over the socket names manifest_form", "[tr
   REQUIRE(rt::install_bundles(host.bundles(), dir, [&host] { return host.new_identifier(); }, rt::utc_now()).has_value());
   auto const migrations = store::engine_migrations();
   REQUIRE(migrations.has_value());
-  REQUIRE(migrations->revert(host.database()).has_value());
+  // Held starts (15) lie over the manifests (14).
+  REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{15});
+  REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{14});
   REQUIRE(store::migrate(host.database()).has_value());
   auto owner = client{served.server_->socket()};
   owner.hello("owner");
@@ -2384,4 +2388,42 @@ TEST_CASE("each daemon request ends a daemon.request span and its duration, by o
   }
   CHECK(metric("engine.daemon.connections") >= 2);
   CHECK(net == 0.0);
+}
+
+TEST_CASE("the question of a held start takes no answer over the socket", "[transport][mutations][held]") {
+  auto        served = served_daemon{};
+  auto const& root   = served.space_.path_;
+  auto const  dir    = root / "bundles" / "asks";
+  std::filesystem::create_directories(dir);
+  std::ofstream(dir / "bundle.json") << centurion::engine::testing::manifest_text(
+      {.name_ = "asks", .principals_ = R"(["alice"])"});
+  std::ofstream(dir / "main.lua") << R"lua(return workflow.complete("{}"))lua";
+
+  auto options         = rt::runtime_options{};
+  options.database_    = {.path_ = served.space_.database()};
+  options.start_check_ = [](rt::start_subject const&) -> std::expected<std::optional<rt::start_question>, std::string> {
+    return rt::start_question{.prompt_ = "May this run start?"};
+  };
+  auto checking = rt::runtime::open(std::move(options));
+  REQUIRE(checking.has_value());
+  REQUIRE(rt::install_bundles(
+              checking->bundles(), root / "bundles", [&checking] { return checking->new_identifier(); }, rt::utc_now())
+              .has_value());
+  auto run = rt::start_bundle_run(*checking, rt::bundle_start{.name_ = "asks", .principal_ = "alice", .request_key_ = "start"});
+  INFO((run ? std::string_view{} : run.error().message()));
+  REQUIRE(run.has_value());
+
+  auto alice = client{served.server_->socket()};
+  alice.hello("alice");
+  auto listed = alice.call(1, "interaction.list");
+  REQUIRE(listed.outcome_.has_value());
+  auto const id = field(*listed.outcome_, "/interactions/0/id");
+  auto       answered =
+      alice.call(2, "interaction.answer", std::format(R"({{"interaction_id":{},"answer":"approve","request_key":"a"}})", id));
+  REQUIRE_FALSE(answered.outcome_.has_value());
+  CHECK(answered.outcome_.error().code_ == wire::status::conflict);
+  CHECK(answered.outcome_.error().details_json_ == R"({"reason":"held_start"})");
+  auto got = alice.call(3, "run.get", std::format(R"({{"run_id":"{}"}})", run->id_));
+  REQUIRE(got.outcome_.has_value());
+  CHECK(field(*got.outcome_, "/run/status") == R"("waiting_user")");
 }

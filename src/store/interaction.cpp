@@ -15,6 +15,71 @@ namespace centurion::engine::store {
 using namespace detail;
 using namespace sqlite;
 
+namespace {
+
+// A time limit as a person reads it: whole hours or minutes where it is that, else whole seconds.
+auto spoken(std::chrono::milliseconds limit) -> std::string {
+  if (limit % std::chrono::hours{1} == std::chrono::milliseconds::zero()) {
+    return std::format("{} h", limit / std::chrono::hours{1});
+  }
+  if (limit % std::chrono::minutes{1} == std::chrono::milliseconds::zero()) {
+    return std::format("{} min", limit / std::chrono::minutes{1});
+  }
+  return std::format("{} s", std::chrono::ceil<std::chrono::seconds>(limit).count());
+}
+
+// Fails a run whose start was held and not admitted: it never ran. `held.status_` is the wait it is in, which a pause
+// may have made `paused`.
+auto fail_unstarted_run(sqlite3* connection, const workflow_run& held, std::string_view code, std::string_view message,
+                        std::string_view event_id, timestamp now, std::uint64_t sequence) -> std::expected<void, error> {
+  auto const failure = std::format(R"json({{"code":{},"message":{},"retryable":false}})json", json_string_literal(code),
+                                   json_string_literal(message));
+  statement  update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE workflow_runs
+SET status = 'failed', error_json = ?2, completed_at = ?3, updated_at = ?3,
+    control_generation = control_generation + (control_intent IS NOT NULL),
+    control_intent = NULL, control_origin_run_id = NULL, control_requested_at = NULL
+WHERE id = ?1 AND status IN ('waiting_user', 'paused')
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, update.get(), 1, held.id_, "bind unstarted run"); !bound)
+    return bound;
+  if (auto bound = bind_text(connection, update.get(), 2, failure, "bind unstarted run failure"); !bound)
+    return bound;
+  if (sqlite3_bind_int64(update.get(), 3, to_milliseconds(now)) != SQLITE_OK || sqlite3_step(update.get()) != SQLITE_DONE ||
+      sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::conflict, "workflow run changed while its start was settled"));
+  return insert_event(connection, {.id_                 = std::string(event_id),
+                                   .run_id_             = held.id_,
+                                   .sequence_           = sequence,
+                                   .event_type_         = "workflow.failed",
+                                   .command_key_        = std::nullopt,
+                                   .activity_id_        = std::nullopt,
+                                   .interaction_id_     = std::nullopt,
+                                   .causation_event_id_ = std::nullopt,
+                                   .correlation_id_     = held.root_run_id_,
+                                   .payload_json_       = std::format(R"json({{"error":{},"schema_version":1}})json", failure),
+                                   .created_at_         = now});
+}
+
+// The deadline of a run whose start was held moves by the time it was held: waiting for a person is not the run's time.
+auto move_deadline(sqlite3* connection, std::string_view run_id, std::chrono::milliseconds held) -> std::expected<void, error> {
+  statement update;
+  if (auto prepared = update.prepare(
+          connection, "UPDATE run_resource_budgets SET run_deadline_at = run_deadline_at + max(0, ?2) WHERE run_id = ?1");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, update.get(), 1, run_id, "bind admitted run"); !bound)
+    return bound;
+  if (sqlite3_bind_int64(update.get(), 2, held.count()) != SQLITE_OK || sqlite3_step(update.get()) != SQLITE_DONE)
+    return std::unexpected(sqlite_error(connection, "move the deadline of an admitted run"));
+  return {};
+}
+
+} // namespace
+
 interaction_repository::interaction_repository(database& target, event_hook hook) noexcept
     : _database(std::addressof(target)), _hook(std::move(hook)) {
 }
@@ -287,6 +352,19 @@ auto interaction_repository::answer(const interaction_answer_request& request)
                                      .achieved_state_     = achieved,
                                      .released_           = !achieved};
   }
+  auto hold = read_start_hold(connection, (**target).run_id_);
+  if (!hold)
+    return std::unexpected(std::move(hold.error()));
+  const auto of_start = *hold && (**hold).interaction_id_ == (**target).id_;
+  if (of_start && !request.start_decision_)
+    return finish_failure(error_code::invalid_state,
+                          "held_start\nthis question is about a run's start: answer it as a gate, or cancel the run");
+  if (!of_start && request.start_decision_)
+    return finish_failure(error_code::invalid_state, "this question is not about a run's start");
+  if (of_start && request.response_json_ != (*request.start_decision_ == start_decision::admit ? "\"approve\"" : "\"reject\""))
+    return finish_failure(error_code::invalid_data, "the answer does not say what the decision says");
+  if (of_start && *request.start_decision_ == start_decision::refuse && request.failed_event_id_.empty())
+    return std::unexpected(error(error_code::invalid_data, "refusing a start needs an identity for the run's failure"));
   if ((**target).status_ == interaction_status::expired || (**target).status_ == interaction_status::cancelled)
     return finish_failure(error_code::invalid_state, "interaction is terminal and cannot be answered");
   if (auto valid = validate_interaction_answer(connection, **target, request.response_json_, request.response_sha256_); !valid)
@@ -317,6 +395,15 @@ auto interaction_repository::answer(const interaction_answer_request& request)
     return finish_failure(error_code::conflict, "workflow run event sequence changed");
   if ((**run).status_ != run_status::waiting_user || (**run).control_intent_)
     return finish_failure(error_code::invalid_state, "interaction owning run is not eligible for answer release");
+  if (of_start) {
+    // The limit holds even before a scheduler pass has ended the run.
+    if ((**target).expires_at_ && *(**target).expires_at_ <= request.answered_at_)
+      return finish_failure(error_code::invalid_state, "grant_unanswered\nthe time to answer has passed; nothing was granted");
+    const auto settled =
+        *request.start_decision_ == start_decision::admit ? start_hold_state::admitted : start_hold_state::refused;
+    if (auto moved = settle_start_hold(connection, (**target).run_id_, settled); !moved)
+      return std::unexpected(std::move(moved.error()));
+  }
   const auto terminal_sequence = (**run).last_event_sequence_ + 1U;
   statement  update_interaction;
   if (auto prepared = update_interaction.prepare(connection, R"sql(
@@ -348,19 +435,41 @@ WHERE id = ?5 AND status = 'pending'
                                             request.correlation_id_, request.answered_at_, terminal_sequence);
       !event)
     return std::unexpected(std::move(event.error()));
-  statement update_run;
-  if (auto prepared = update_run.prepare(connection, R"sql(
-UPDATE workflow_runs SET status = 'runnable', updated_at = ?1
+  auto run_sequence = terminal_sequence;
+  if (of_start && *request.start_decision_ == start_decision::refuse) {
+    auto starter = workflows.bundle_starter_of((**target).run_id_);
+    if (!starter)
+      return std::unexpected(std::move(starter.error()));
+    const auto what =
+        *starter ? std::format("{}@{}", (**starter).bundle_name_, (**starter).bundle_version_) : std::string{"the run"};
+    run_sequence = terminal_sequence + 1U;
+    if (auto failed = fail_unstarted_run(connection, **run, "grant_refused",
+                                         std::format("the start of {} was refused; nothing was granted", what),
+                                         request.failed_event_id_, request.answered_at_, run_sequence);
+        !failed)
+      return std::unexpected(std::move(failed.error()));
+  } else {
+    // An admitted start becomes a new run's `pending`; any other answer releases its run's wait.
+    statement update_run;
+    if (auto prepared = update_run.prepare(connection, R"sql(
+UPDATE workflow_runs SET status = ?4, updated_at = ?1
 WHERE id = ?2 AND status = 'waiting_user' AND control_intent IS NULL
   AND last_event_sequence = ?3
 )sql");
-      !prepared)
-    return std::unexpected(std::move(prepared.error()));
-  if (sqlite3_bind_int64(update_run.get(), 1, to_milliseconds(request.answered_at_)) != SQLITE_OK ||
-      bind_text(connection, update_run.get(), 2, (**target).run_id_, "bind interaction released run").has_value() == false ||
-      sqlite3_bind_int64(update_run.get(), 3, *sequence) != SQLITE_OK || sqlite3_step(update_run.get()) != SQLITE_DONE ||
-      sqlite3_changes(connection) != 1)
-    return std::unexpected(error(error_code::conflict, "workflow run changed during interaction answer"));
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (sqlite3_bind_int64(update_run.get(), 1, to_milliseconds(request.answered_at_)) != SQLITE_OK ||
+        bind_text(connection, update_run.get(), 2, (**target).run_id_, "bind interaction released run").has_value() == false ||
+        sqlite3_bind_int64(update_run.get(), 3, *sequence) != SQLITE_OK ||
+        bind_text(connection, update_run.get(), 4, of_start ? "pending" : "runnable", "bind released status").has_value() ==
+            false ||
+        sqlite3_step(update_run.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
+      return std::unexpected(error(error_code::conflict, "workflow run changed during interaction answer"));
+    if (of_start) {
+      if (auto moved = move_deadline(connection, (**target).run_id_, request.answered_at_ - (**target).requested_at_); !moved)
+        return std::unexpected(std::move(moved.error()));
+    }
+  }
   if (auto completed = complete_engine_request(connection, ledger->row_id_, (**target).id_, "answered", request.answered_at_);
       !completed)
     return std::unexpected(std::move(completed.error()));
@@ -372,7 +481,7 @@ WHERE id = ?2 AND status = 'waiting_user' AND control_intent IS NULL
     hook = _hook;
   }
   if (hook)
-    hook((**target).run_id_, terminal_sequence);
+    hook((**target).run_id_, run_sequence);
   return interaction_answer_result{.value_              = std::move(**target),
                                    .run_event_sequence_ = terminal_sequence,
                                    .replayed_           = false,
@@ -431,6 +540,15 @@ LIMIT ?2
     const auto paused_by_control = (**run).control_intent_ == run_control_intent::pause && !is_terminal((**run).status_);
     if (!((**run).status_ == run_status::waiting_user && !(**run).control_intent_) && !paused_by_control)
       return std::unexpected(error(error_code::invalid_state, "pending interaction owning run is not recoverable"));
+    // An unanswered start fails its run, which never ran; it is never released, paused or not.
+    auto hold = read_start_hold(connection, (**value).run_id_);
+    if (!hold)
+      return std::unexpected(std::move(hold.error()));
+    const auto of_start = *hold && (**hold).interaction_id_ == (**value).id_;
+    if (of_start) {
+      if (auto moved = settle_start_hold(connection, (**value).run_id_, start_hold_state::expired); !moved)
+        return std::unexpected(std::move(moved.error()));
+    }
     const auto terminal_sequence = (**run).last_event_sequence_ + 1U;
     statement  update;
     if (auto prepared = update.prepare(connection, R"sql(
@@ -458,7 +576,25 @@ WHERE id = ?3 AND status = 'pending' AND expires_at IS NOT NULL AND expires_at <
                                               terminal_sequence);
         !event)
       return std::unexpected(std::move(event.error()));
-    if (!paused_by_control) {
+    auto run_sequence = terminal_sequence;
+    if (of_start) {
+      auto starter = workflows.bundle_starter_of((**value).run_id_);
+      if (!starter)
+        return std::unexpected(std::move(starter.error()));
+      const auto what =
+          *starter ? std::format("{}@{}", (**starter).bundle_name_, (**starter).bundle_version_) : std::string{"the run"};
+      auto failed_id = event_factory(**value, "workflow.failed");
+      if (!failed_id)
+        return std::unexpected(std::move(failed_id.error()));
+      run_sequence = terminal_sequence + 1U;
+      if (auto failed =
+              fail_unstarted_run(connection, **run, "grant_unanswered",
+                                 std::format("nobody answered what the start of {} asked for within {}; nothing was granted",
+                                             what, spoken(*(**value).expires_at_ - (**value).requested_at_)),
+                                 *failed_id, now, run_sequence);
+          !failed)
+        return std::unexpected(std::move(failed.error()));
+    } else if (!paused_by_control) {
       statement release;
       if (auto prepared = release.prepare(connection, R"sql(
 UPDATE workflow_runs SET status = 'runnable', updated_at = ?1
@@ -483,7 +619,7 @@ WHERE id = ?2 AND status = 'waiting_user' AND control_intent IS NULL
       hook = _hook;
     }
     if (hook)
-      hook((**value).run_id_, terminal_sequence);
+      hook((**value).run_id_, run_sequence);
     expired.push_back(std::move(**value));
   }
   return expired;

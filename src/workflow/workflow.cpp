@@ -216,7 +216,8 @@ auto load_interactions(std::span<const store::workflow_event> history, store::in
     -> std::expected<std::vector<store::interaction>, store::error> {
   std::vector<store::interaction> interactions;
   for (const auto& event : history) {
-    if (event.event_type_ != "interaction.requested")
+    // The question of a held start is the host's, asked before the script ran.
+    if (event.event_type_ != "interaction.requested" || event.command_key_ == store::held_start_command_key)
       continue;
     if (!event.interaction_id_)
       return std::unexpected(store::error(store::error_code::invalid_data,
@@ -419,7 +420,7 @@ auto expected_command_order(std::span<const store::workflow_event> history)
                       : event.event_type_ == "timer.scheduled"       ? std::optional{command_kind::timer}
                       : event.event_type_ == "signal.requested"      ? std::optional{command_kind::signal}
                                                                      : std::nullopt;
-    if (!kind)
+    if (!kind || (*kind == command_kind::interaction && event.command_key_ == store::held_start_command_key))
       continue;
     if (!event.command_key_)
       return std::unexpected(store::error(store::error_code::invalid_data, "durable command history event has no command key"));
@@ -1365,6 +1366,17 @@ auto replay(store::workflow_repository& workflows, store::activity_repository& a
   auto history = workflows.events(run_id);
   if (!history) {
     co_return std::unexpected(error(error_code::store, std::string(history.error().message())));
+  }
+  // A run whose start was never admitted did not run: there is nothing to reproduce, and no evaluation is made.
+  auto hold = workflows.start_hold_of(run_id);
+  if (!hold) {
+    co_return std::unexpected(error(error_code::store, std::string(hold.error().message())));
+  }
+  if (*hold && (**hold).state_ != store::start_hold_state::admitted) {
+    co_return replay_report{.verdict_  = replay_verdict::consistent,
+                            .status_   = evaluation_status::waiting_interaction,
+                            .detail_   = "the run did not start: its start was not admitted",
+                            .commands_ = 0};
   }
   auto recorded_activities = load_activities(*history, activities);
   if (!recorded_activities) {

@@ -456,6 +456,8 @@ erDiagram
   workflow_bundles ||--o{ bundle_run_admissions : "admits"
   workflow_runs ||--o{ run_owners : "is owned by"
   workflow_runs ||--o{ interactions : "asks"
+  workflow_runs ||--o| workflow_run_holds : "was held by"
+  interactions ||--o| workflow_run_holds : "settles"
   activities ||--o{ interactions : "may originate"
 
   engine_requests {
@@ -484,6 +486,11 @@ erDiagram
     integer achieved_state "no new event was needed"
     integer quiesced
   }
+  workflow_run_holds {
+    text run_id PK, FK
+    text interaction_id FK "unique"
+    text state "held, admitted, refused, expired, cancelled"
+  }
   bundle_run_admissions {
     text run_id PK, FK
     text bundle_id FK
@@ -509,6 +516,7 @@ erDiagram
 | `run_control_outcomes` | The first-delivery result of each pause, resume or cancel, so a replay returns it unchanged | Keyed by the request row it answered |
 | `bundle_run_admissions` | Which bundle admitted a run, for whom, under which request | The principal must equal the request's scope (schema trigger) |
 | `interactions` | Questions, approvals and choices a workflow asked, and their answers | `(run_id, command_key)` unique; one pending per run; answered once; an answer releases a `waiting_user` run |
+| `workflow_run_holds` | The starts a host held for a person's answer | One per held root run, written with the run. It leaves `held` once. While it is not `admitted`, its run stays `waiting_user` or `paused`, or ends `failed` or `cancelled`; while it is `held`, its interaction takes no answer (schema triggers) |
 
 ### Who may act on a run
 
@@ -583,6 +591,10 @@ stateDiagram-v2
   waiting_retry --> paused
   waiting_retry --> cancelled
   waiting_user --> runnable: interaction answered
+  pending --> waiting_user: start held (in create_run's transaction)
+  waiting_user --> pending: held start admitted
+  waiting_user --> failed: held start refused or unanswered
+  paused --> failed: held start unanswered
   waiting_user --> paused
   waiting_user --> cancelled
   paused --> runnable: resume
@@ -630,6 +642,17 @@ still live (a `fail_fast` group's others) doesn't end at once: it records
 and once none is live write the recorded outcome. A resume of a closing run
 returns it to `waiting_children`, and a resume of a run with a pending
 interaction returns it to `waiting_user`.
+
+A **held start** is a root bundle run whose host asked for a person's answer
+before it runs. The run is created in `waiting_user` with its question, an
+approval under the command key `start.grants`, and its hold, in one
+transaction; nothing of it has been evaluated. It leaves that wait in one of
+four ways: admitted, it becomes `pending` and its deadline moves by the time it
+was held; refused, or unanswered at its question's expiry, it ends `failed`
+with `grant_refused` or `grant_unanswered` and a `workflow.failed` event;
+cancelled, it ends `cancelled`. A pause leaves the expiry running. Replay
+finds nothing to reproduce in a run that was never admitted, and passes over
+the held start's question in one that was.
 
 A run that sleeps records a
 `workflow_sleep` timer and `timer.scheduled`, and waits in `waiting_timer`

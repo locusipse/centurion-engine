@@ -138,6 +138,26 @@ export struct lua_module {
 export using grant_policy =
     std::function<std::expected<void, std::string>(std::string_view principal, std::span<const store::capability_grant> grants)>;
 
+/// What a host is asked about before a root bundle run may start.
+export struct start_subject {
+  std::string_view                         run_id_;         ///< The run, before it exists.
+  std::string_view                         principal_;      ///< Who starts it.
+  std::string_view                         bundle_name_;    ///< The bundle.
+  std::uint64_t                            bundle_version_; ///< Its version.
+  std::span<const store::capability_grant> grants_;         ///< The grants it would hold, blanks filled.
+};
+
+/// The question a host holds a start with.
+export struct start_question {
+  std::string prompt_; ///< What the person is asked: 1 to 16384 bytes of UTF-8.
+  /// How long an answer may take, up to a year, or empty for as long as the run's deadline. An unanswered start fails.
+  std::optional<std::chrono::milliseconds> time_limit_{};
+};
+
+/// Whether a start may go ahead: none lets the run start, a question holds it, and an error refuses it as
+/// `grant_refused` with that reason.
+export using start_check = std::function<std::expected<std::optional<start_question>, std::string>(start_subject const& subject)>;
+
 /// How a runtime is composed.
 export struct runtime_options {
   store::options                       database_{};                                   ///< The database to own.
@@ -154,6 +174,9 @@ export struct runtime_options {
   std::vector<std::shared_ptr<capability::capability>> capabilities_{};
   /// Refuses grants a root run's start requests, or allows them; none allows every grant.
   grant_policy grant_policy_{};
+  /// Asked, after the policy, about each root bundle run that is about to start, and again before a held start is
+  /// admitted. None holds nothing, and can admit no start that another host held.
+  start_check start_check_{};
   /// How often the scheduler's thread samples the backlog gauges while telemetry is installed. The first sample
   /// is taken after the first pass; a sample happens on a pass, so a quieter scheduler samples less often.
   std::chrono::milliseconds gauge_interval_{std::chrono::seconds{15}};
@@ -409,6 +432,28 @@ public:
   /// @return Success, or a `refused` error whose message is `grant_refused` and the policy's reason.
   [[nodiscard]] auto admit_grants(std::string_view principal, std::span<const store::capability_grant> grants) const
       -> std::expected<void, error>;
+
+  /// Whether the host has a `runtime_options::start_check_`.
+  /// @return Whether it has one.
+  [[nodiscard]] auto checks_starts() const -> bool;
+
+  /// Asks `runtime_options::start_check_`, or answers none when the host has no check.
+  /// @param subject The start.
+  /// @return The question to hold it with, or none; or a `refused` error, `grant_refused` and the check's reason.
+  [[nodiscard]] auto check_start(start_subject const& subject) const -> std::expected<std::optional<start_question>, error>;
+
+  /// Settles a held start. Admitting asks the start check again with the run's grants, and only no question admits:
+  /// the run becomes `pending`, and its deadline moves by the time it was held. Refusing fails the run with
+  /// `grant_refused`; it never runs. The answer is recorded on the start's question, as the principal's.
+  /// @param run_id The held run.
+  /// @param decision Admit or refuse.
+  /// @param principal Who decides; must own the run.
+  /// @param request_key Idempotency key within the principal, or empty for a new one.
+  /// @return The run as it now is; `not_found` for a run the principal does not own, `refused` when the start cannot
+  ///         be admitted or was never held, or the time to answer has passed, or `conflict` for a key reused for
+  ///         another decision.
+  auto settle_start(std::string_view run_id, store::start_decision decision, std::string_view principal,
+                    std::string_view request_key = {}) -> std::expected<store::workflow_run, error>;
 };
 
 // ---------------------------------------------------------------------------

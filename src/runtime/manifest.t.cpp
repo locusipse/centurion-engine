@@ -79,7 +79,9 @@ auto scalar(rt::runtime& host, std::string const& sql) -> std::string {
 auto upgrade_from_before_manifests(rt::runtime& host) -> void {
   auto const migrations = st::engine_migrations();
   REQUIRE(migrations.has_value());
-  REQUIRE(migrations->revert(host.database()).has_value());
+  // 0015 holds starts; under it, 0014 is the manifests.
+  REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{15});
+  REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{14});
   REQUIRE(st::migrate(host.database()).has_value());
   CHECK(scalar(host, "SELECT count(*) FROM workflow_bundle_manifests") == "0");
 }
