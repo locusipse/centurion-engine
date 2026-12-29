@@ -237,16 +237,24 @@ TEST_CASE("programs that open an old database at once all succeed", "[transport]
 TEST_CASE("no daemon can start while a migration runs", "[transport][migration]") {
   scratch space;
   at_version_13(space.database());
+  // The migrating process is forked before this one opens a connection, which a child must not inherit, and waits.
+  auto gate = std::array<int, 2>{};
+  REQUIRE(::pipe(gate.data()) == 0);
+  auto const migrating = ::fork();
+  REQUIRE(migrating >= 0);
+  if (migrating == 0) {
+    ::close(gate[1]);
+    auto byte = char{};
+    static_cast<void>(::read(gate[0], &byte, 1));
+    auto host = open(space.database());
+    ::_exit(host ? 0 : 1);
+  }
+  ::close(gate[0]);
   // Another connection's write lock keeps the migration waiting in the middle of its work.
   sqlite3* blocker = nullptr;
   REQUIRE(sqlite3_open(space.database().c_str(), &blocker) == SQLITE_OK);
   REQUIRE(sqlite3_exec(blocker, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
-  auto const migrating = ::fork();
-  REQUIRE(migrating >= 0);
-  if (migrating == 0) {
-    auto host = open(space.database());
-    ::_exit(host ? 0 : 1);
-  }
+  ::close(gate[1]);
   std::this_thread::sleep_for(std::chrono::milliseconds{700});
   auto daemon = transport::daemon_lock::acquire(space.database());
   CHECK_FALSE(daemon.has_value());
