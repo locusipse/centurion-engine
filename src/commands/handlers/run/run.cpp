@@ -26,6 +26,8 @@ auto run_start(context& invocation, run_start_arguments const& arguments) -> exi
   if (auto refused = refuse_local(invocation, arguments.local_)) {
     return *refused;
   }
+  // Made once: a start the daemon took and never answered is then found again when this process makes it.
+  auto const key = arguments.key_.value_or(crypto::random_hex_token());
   if (through_daemon(invocation, arguments.local_)) {
     // Client mode: the daemon starts the run, and evaluates it.
     auto input = json::document::parse(arguments.input_);
@@ -41,7 +43,7 @@ auto run_start(context& invocation, run_start_arguments const& arguments) -> exi
       auto const parsed = json::document::parse(effects_text);
       request.key("effects").value(parsed->root());
     }
-    request.key("input").value(input->root()).key("request_key").value(arguments.key_.value_or(crypto::random_hex_token()));
+    request.key("input").value(input->root()).key("request_key").value(std::string_view{key});
     request.end_object();
     if (auto through = start_through_daemon(invocation, "run.start_bundle", request.finish().value_or("{}"), arguments.wait_,
                                             wait_timeout(arguments.timeout_))) {
@@ -52,13 +54,12 @@ auto run_start(context& invocation, run_start_arguments const& arguments) -> exi
   if (!host) {
     return fail(invocation, host.error());
   }
-  auto run =
-      runtime::start_bundle_run(*host, runtime::bundle_start{.name_        = selector->first,
-                                                             .version_     = selector->second,
-                                                             .input_json_  = arguments.input_,
-                                                             .principal_   = invocation.principal_,
-                                                             .request_key_ = arguments.key_.value_or(host->new_identifier()),
-                                                             .effects_     = *effects});
+  auto run = runtime::start_bundle_run(*host, runtime::bundle_start{.name_        = selector->first,
+                                                                    .version_     = selector->second,
+                                                                    .input_json_  = arguments.input_,
+                                                                    .principal_   = invocation.principal_,
+                                                                    .request_key_ = key,
+                                                                    .effects_     = *effects});
   if (!run) {
     return fail(invocation, run.error());
   }
@@ -350,7 +351,8 @@ auto print_signal(context& invocation, std::string_view signal_id, std::uint64_t
 }
 
 // `run.signal` through the daemon: none when it goes ahead in-process.
-auto signal_through_daemon(run_signal_arguments const& arguments, context& invocation) -> std::optional<exit_code> {
+auto signal_through_daemon(run_signal_arguments const& arguments, context& invocation, std::string const& key)
+    -> std::optional<exit_code> {
   if (!through_daemon(invocation)) {
     return std::nullopt;
   }
@@ -368,7 +370,7 @@ auto signal_through_daemon(run_signal_arguments const& arguments, context& invoc
       .key("payload")
       .value(payload->root())
       .key("request_key")
-      .value(arguments.key_.value_or(crypto::random_hex_token()))
+      .value(std::string_view{key})
       .end_object();
   auto sent = mutate_through_daemon(invocation, "run.signal", request.finish().value_or("{}"));
   if (!sent) {
@@ -402,7 +404,9 @@ auto run_signal(context& invocation, run_signal_arguments const& arguments) -> e
   if (auto refused = refuse_lineage(invocation, arguments.lineage_)) {
     return *refused;
   }
-  if (auto through = signal_through_daemon(arguments, invocation)) {
+  // Made once, as a start's is, so that a signal is delivered once.
+  auto const key = arguments.key_.value_or(crypto::random_hex_token());
+  if (auto through = signal_through_daemon(arguments, invocation, key)) {
     return *through;
   }
   auto host = open_runtime(invocation);
@@ -414,7 +418,7 @@ auto run_signal(context& invocation, run_signal_arguments const& arguments) -> e
                                                 .payload_json_ = arguments.payload_,
                                                 .principal_    = invocation.principal_,
                                                 .lineage_ref_  = arguments.lineage_,
-                                                .request_key_  = arguments.key_.value_or("")});
+                                                .request_key_  = key});
   if (!sent) {
     return fail(invocation, sent.error());
   }

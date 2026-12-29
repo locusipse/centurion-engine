@@ -2034,7 +2034,8 @@ struct server::state {
                            .ops_       = std::move(ops),
                            .limits_ = {.max_frame_bytes_ = options_.max_frame_bytes_, .max_in_flight_ = options_.max_in_flight_},
                            .server_ = server_name_,
-                           .contracts_ = contracts_});
+                           .contracts_ = contracts_,
+                           .schema_    = store::schema_version()});
   }
 
   auto request(std::uint64_t id, session& to, wire::request const& message) -> void {

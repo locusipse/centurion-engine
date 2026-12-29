@@ -126,6 +126,8 @@ export struct welcome {
   /// A digest of the activity contracts the daemon serves, 64 lowercase hexadecimal digits; empty from a
   /// daemon that sends none.
   std::string contracts_{};
+  /// The newest engine schema migration the daemon's program knows; 0 from a daemon that sends none.
+  std::uint64_t schema_{};
 };
 
 /// One operation.

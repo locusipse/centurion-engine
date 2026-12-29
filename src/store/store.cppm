@@ -57,6 +57,10 @@ export struct admission_budget {
 /// @return The policy snapshot and the budget snapshot; a value outside its bounds is refused by `create_run`.
 export [[nodiscard]] auto admission_snapshots(admission_budget const& budget) -> std::pair<std::string, std::string>;
 
+/// The newest of the engine's migrations this program knows: the schema it reads and writes.
+/// @return The version.
+export [[nodiscard]] auto schema_version() -> std::uint64_t;
+
 /// Applies every pending engine migration to @p target. With one pending and another process holding the database's
 /// daemon lock (`<database>.serve.lock`), it applies nothing: stop that daemon first. A daemon takes its lock before
 /// it opens its database, and so migrates its own. Programs may call this at once; each migration is applied once.
