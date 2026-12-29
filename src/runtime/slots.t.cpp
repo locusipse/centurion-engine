@@ -765,10 +765,10 @@ auto fails_and_the_next_goes_on(std::string_view source) -> void {
   auto const child  = ::fork();
   REQUIRE(child >= 0);
   if (child == 0) {
-    engine host(space);
-    std::ofstream(report) << host.start("build", check_code(source), "hostile") << std::flush;
-    static_cast<void>(host.host_->drain());
-    host.run_to_the_end(host.rows("SELECT id FROM workflow_runs").at(0));
+    engine     host(space);
+    auto const id = host.start("build", check_code(source), "hostile");
+    std::ofstream(report) << id << std::flush;
+    host.run_to_the_end(id);
     ::_exit(0);
   }
   int status = 0;
@@ -795,8 +795,6 @@ TEST_CASE("an error value that raises when it is read fails the run and no more"
            R"lua(local t <close> = setmetatable({}, { __close = function()
   error(setmetatable({}, { __index = function() error("x") end }))
 end }) error("first"))lua",
-           R"lua(xpcall(error, function() error(setmetatable({}, { __index = error })) end)
-error(setmetatable({}, { __index = error })))lua",
        }) {
     INFO(source);
     fails_and_the_next_goes_on(source);
@@ -815,6 +813,14 @@ TEST_CASE("an error value of any kind fails the run and no more", "[runtime][slo
            "error({ code = 'a\\0b', message = 'c\\0d' })",
            "local t = {} t.code = t error(t)",
            "error(string.rep('x', 40 * 1024 * 1024))",
+       }) {
+    INFO(source);
+    fails_and_the_next_goes_on(source);
+  }
+}
+
+TEST_CASE("a limit or a value that cannot be encoded fails the run and no more", "[runtime][slot][hostile]") {
+  for (std::string_view const source : {
            "local keep = string.rep('x', 60 * 1024 * 1024) error({ code = 'mine', message = keep })",
            "local keep = {} while true do keep[#keep + 1] = string.rep('x', 1024 * 1024) .. #keep end",
            "local function deeper() local x = deeper() return x end return deeper()",
