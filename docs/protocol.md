@@ -67,8 +67,8 @@ so a daemon from before them sends none:
 
 A client that starts daemons on demand compares all three with its own before
 it joins one. A client that only joins, and then starts or changes something,
-compares `server` and `schema` before it sends the request: the request would
-be acted on even if the client could not read the database afterwards.
+compares `schema` before it sends the request: the request would be acted on
+even if the client could not read the database afterwards.
 
 Or, when no version is shared, it sends this and closes:
 

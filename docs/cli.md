@@ -641,17 +641,22 @@ reaches the daemon as `--daemon` says:
 | `--daemon` | When a daemon serves the database (its lock is held) | When none does |
 |---|---|---|
 | `never` | a start is refused; an answer, signal or control is made in-process | in-process |
-| `join` (the default) | through that daemon, if it is this binary's version and schema | in-process |
+| `join` (the default) | through that daemon, if it serves this binary's schema | in-process |
 | `auto` | through that daemon, if it is this binary's | start one on demand, then go through it |
 
 Through a daemon:
 
 - Before it sends anything that starts or changes something, the command checks
-  that the daemon is this binary's version (`welcome.server`) and schema
-  (`welcome.schema`; a daemon that sends none is older). If not, it exits 1 with
-  `error: conflict: ...`, naming `serve stop --database <db>`; the daemon has
-  been asked for nothing. This holds under `join` and `auto`. `serve status` and `serve stop`
-  work with a daemon of any version.
+  the daemon. Under `join` it must serve this binary's schema (`welcome.schema`;
+  a daemon that sends none is older); under `auto` its `server` and `contracts`
+  must be the binary's too. If not, it exits 1 with `error: conflict: ...`,
+  naming `serve stop --database <db>`, and the daemon it refuses has been asked
+  for nothing. `serve status` and `serve stop` work with a daemon of any version.
+- A command makes its request key once, `--key` or a new one, and uses it for
+  the daemon and in-process. When a daemon takes a request and goes away before
+  it answers, asking again, of the next daemon or in-process, finds what was
+  done. If the next daemon is one the command refuses, it says that the request
+  may have been carried out, and which command shows it.
 - The command connects to `<database>.sock` with `--principal` as the scope,
   so the run's owner is the same principal as in-process. A
   `--principal` that can't be a scope (1 to 64 of `a-z`, `0-9`, `.`, `_`
@@ -702,7 +707,7 @@ Under `auto` (starting on demand):
   `welcome.contracts` are the binary's own; otherwise it exits 1 with
   `error: conflict: ...`, saying how to stop that daemon. It never replaces
   one. A daemon started by hand with `--remote-contracts` serves more contracts
-  than the binary, so `auto` refuses it; `join` doesn't check contracts.
+  than the binary, so `auto` refuses it; `join` checks the schema only.
 - The daemon outlives the command and retires after its cooldown once idle.
   `serve status` says why it is still up; `serve stop` stops it.
 

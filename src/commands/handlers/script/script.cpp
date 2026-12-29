@@ -99,6 +99,8 @@ auto script_run(context& invocation, script_run_arguments const& arguments) -> e
   if (auto refused = refuse_local(invocation, arguments.local_)) {
     return *refused;
   }
+  // Made once: a start the daemon took and never answered is then found again when this process makes it.
+  auto const key = crypto::random_hex_token();
   if (through_daemon(invocation, arguments.local_)) {
     // Client mode: the daemon starts the run, and evaluates it.
     auto input = json::document::parse(arguments.input_);
@@ -129,7 +131,7 @@ auto script_run(context& invocation, script_run_arguments const& arguments) -> e
       auto const parsed = json::document::parse(effects_text);
       request.key("effects").value(parsed->root());
     }
-    request.key("input").value(input->root()).key("request_key").value(crypto::random_hex_token());
+    request.key("input").value(input->root()).key("request_key").value(std::string_view{key});
     request.end_object();
     if (auto through = start_through_daemon(invocation, "run.start_script", request.finish().value_or("{}"), arguments.wait_,
                                             wait_timeout(arguments.timeout_))) {
@@ -145,6 +147,7 @@ auto script_run(context& invocation, script_run_arguments const& arguments) -> e
                                                                     .engine_version_ = arguments.engine_version_.value_or(""),
                                                                     .input_json_     = arguments.input_,
                                                                     .principal_      = invocation.principal_,
+                                                                    .request_key_    = key,
                                                                     .modules_        = std::move(*modules),
                                                                     .grants_         = std::move(*grants),
                                                                     .effects_        = *effects});

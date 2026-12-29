@@ -144,7 +144,8 @@ auto print_answer(context& invocation, std::string_view id, std::string_view run
 }
 
 // `interaction.answer` through the daemon: none when it goes ahead in-process.
-auto answer_through_daemon(interaction_answer_arguments const& arguments, context& invocation, std::string_view response)
+auto answer_through_daemon(interaction_answer_arguments const& arguments, context& invocation, std::string_view response,
+                           std::string const& key)
     -> std::optional<exit_code> {
   if (!through_daemon(invocation)) {
     return std::nullopt;
@@ -157,7 +158,7 @@ auto answer_through_daemon(interaction_answer_arguments const& arguments, contex
       .key("answer")
       .value(answer->root())
       .key("request_key")
-      .value(arguments.key_.value_or(crypto::random_hex_token()))
+      .value(std::string_view{key})
       .end_object();
   auto sent = mutate_through_daemon(invocation, "interaction.answer", request.finish().value_or("{}"));
   if (!sent) {
@@ -198,7 +199,9 @@ auto interaction_answer_impl(context& invocation, interaction_answer_arguments c
   if (auto refused = refuse_lineage(invocation, arguments.lineage_)) {
     return *refused;
   }
-  if (auto through = answer_through_daemon(arguments, invocation, *response)) {
+  // Made once, so that an answer the daemon took and never confirmed reads as this command's own.
+  auto const key = arguments.key_.value_or(crypto::random_hex_token());
+  if (auto through = answer_through_daemon(arguments, invocation, *response, key)) {
     return *through;
   }
   auto host = open_runtime(invocation);
@@ -218,7 +221,7 @@ auto interaction_answer_impl(context& invocation, interaction_answer_arguments c
       .correlation_id_        = id,
       .answered_at_           = runtime::utc_now(),
       .request_               = store::request_identity{.scope_            = invocation.principal_,
-                                                        .key_              = arguments.key_.value_or(host->new_identifier()),
+                                                        .key_              = key,
                                                         .operation_digest_ = crypto::sha256_hex(
                                                             std::format("answer\n{}\n{}\n{}", id, lineage.value_or(""), digest))},
   });
