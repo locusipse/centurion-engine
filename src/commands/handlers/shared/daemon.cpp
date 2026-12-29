@@ -13,6 +13,7 @@ module centurion.engine.commands.handlers.shared;
 import std;
 import centurion.engine.client;
 import centurion.engine.extension;
+import centurion.engine.store;
 import centurion.engine.transport;
 import centurion.engine.version;
 import centurion.engine.wire;
@@ -174,13 +175,16 @@ auto connect_for(context& invocation) -> std::expected<std::optional<client::con
                                                               .wait_      = invocation.daemon_.wait_,
                                                               .server_    = daemon_server(invocation),
                                                               .contracts_ = own_contracts(invocation),
+                                                              .schema_    = store::schema_version(),
                                                               .connect_   = connect});
     if (!joined) {
       return std::unexpected(failure_exit(invocation, joined.error()));
     }
     return std::optional{std::move(*joined)};
   }
-  // join: the daemon that holds the lock. One that holds it but doesn't answer yet is starting or retiring:
+  // join: the daemon that holds the lock, if it is this program's version and schema: it is told apart before
+  // anything is sent, since only what follows the request, reading the database, meets the schema. Its contracts may
+  // differ: a daemon can serve remote workers' too. One that holds it but doesn't answer yet is starting or retiring:
   // wait for it to answer, or for its lock to go, and then act in-process.
   auto const deadline = std::chrono::steady_clock::now() + invocation.daemon_.wait_;
   while (true) {
@@ -189,6 +193,13 @@ auto connect_for(context& invocation) -> std::expected<std::optional<client::con
     }
     auto joined = client::connection::open(client::daemon_socket(database), connect);
     if (joined) {
+      auto const compatible = client::check_compatible(*joined, client::start_options{.database_ = database,
+                                                                                      .command_  = {},
+                                                                                      .server_   = daemon_server(invocation),
+                                                                                      .schema_   = store::schema_version()});
+      if (!compatible) {
+        return std::unexpected(failure_exit(invocation, compatible.error()));
+      }
       return std::optional{std::move(*joined)};
     }
     if (!went_away(joined.error()) && joined.error().code() != client::error_code::timeout) {
