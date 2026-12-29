@@ -641,11 +641,25 @@ reaches the daemon as `--daemon` says:
 | `--daemon` | When a daemon serves the database (its lock is held) | When none does |
 |---|---|---|
 | `never` | a start is refused; an answer, signal or control is made in-process | in-process |
-| `join` (the default) | through that daemon | in-process |
+| `join` (the default) | through that daemon, if it serves this binary's schema | in-process |
 | `auto` | through that daemon, if it is this binary's | start one on demand, then go through it |
 
 Through a daemon:
 
+- Before it sends anything that starts or changes something, the command checks
+  the daemon. Under `join` it must serve this binary's schema (`welcome.schema`;
+  a daemon that sends none is older); under `auto` its `server` and `contracts`
+  must be the binary's too. If not, it exits 1 with `error: conflict: ...`,
+  naming `serve stop --database <db>`, and the daemon it refuses has been asked
+  for nothing. `serve status` and `serve stop` work with a daemon of any version.
+- A start, a signal or an answer has one request key, `--key` or a new one, for
+  the daemon and in-process. When a daemon takes one and goes away before it
+  answers, asking again, of the next daemon or in-process, finds what was done.
+  `run pause`, `run resume` and `run cancel` ask a next daemon under the same
+  key, but in-process they are a new request.
+- When the daemon does not answer within 30 seconds, or goes away and the next
+  one is a daemon the command refuses, the command says that the request may
+  have been carried out, and which command shows it.
 - The command connects to `<database>.sock` with `--principal` as the scope,
   so the run's owner is the same principal as in-process. A
   `--principal` that can't be a scope (1 to 64 of `a-z`, `0-9`, `.`, `_`
@@ -692,11 +706,11 @@ Under `auto` (starting on demand):
   For `centurion-workflow` the command is its own executable with `serve`,
   and the cooldown 60 seconds. Clients that race start at most one daemon
   that serves: the others exit at once on the lock.
-- It joins a daemon only if its `welcome.server` and `welcome.contracts` are
-  the binary's own; otherwise it exits 1 with `error: conflict: ...`, saying
-  how to stop that daemon. It never replaces one. A daemon started by hand
-  with `--remote-contracts` serves more contracts than the binary, so `auto`
-  refuses it; `join` doesn't check.
+- It joins a daemon only if its `welcome.server`, `welcome.schema` and
+  `welcome.contracts` are the binary's own; otherwise it exits 1 with
+  `error: conflict: ...`, saying how to stop that daemon. It never replaces
+  one. A daemon started by hand with `--remote-contracts` serves more contracts
+  than the binary, so `auto` refuses it; `join` checks the schema only.
 - The daemon outlives the command and retires after its cooldown once idle.
   `serve status` says why it is still up; `serve stop` stops it.
 

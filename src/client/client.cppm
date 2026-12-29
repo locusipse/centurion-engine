@@ -142,8 +142,18 @@ export struct start_options {
   std::chrono::milliseconds  wait_{default_daemon_wait};    ///< How long to wait for a `welcome` (`--daemon-wait`).
   std::optional<std::string> server_{};    ///< The `welcome.server` to require, such as `centurion 0.2.0`; none checks none.
   std::optional<std::string> contracts_{}; ///< The `welcome.contracts` to require (`transport::contracts_digest`).
-  connect_options            connect_{};   ///< The scope and the client's name.
+  /// The `welcome.schema` to require (`store::schema_version`); a daemon that sends none doesn't match.
+  std::optional<std::uint64_t> schema_{};
+  connect_options              connect_{}; ///< The scope and the client's name.
 };
+
+/// Whether the daemon behind @p joined is the one `options` asks for: its `welcome` carries `options.server_`,
+/// `options.contracts_` and `options.schema_`, each checked only when given. Call it before sending anything that
+/// starts or changes something on a connection made with `connection::open`.
+/// @param joined The connection.
+/// @param options The database, which the refusal names, and what to require.
+/// @return Nothing, or `conflict` saying how to stop the daemon.
+export [[nodiscard]] auto check_compatible(connection const& joined, start_options const& options) -> std::expected<void, error>;
 
 /// Joins the daemon that serves `options.database_`, starting one on demand when none does. The kernel's daemon lock decides who
 /// serves: when no process holds it and no daemon accepts, the client runs the daemon command detached (in its own session,
@@ -152,8 +162,8 @@ export struct start_options {
 /// lock and never touches the socket file. A daemon that is retiring has closed its socket, so the client waits for its lock to
 /// go and starts the next.
 ///
-/// The client then checks the daemon is compatible: when `options.server_` or `options.contracts_` is given, the
-/// daemon's `welcome` must carry the same. A mismatch is never a reason to replace the daemon.
+/// The client then checks the daemon is compatible, with `check_compatible`: what `options` gives of `server_`,
+/// `contracts_` and `schema_`, the daemon's `welcome` must carry. A mismatch is never a reason to replace the daemon.
 /// @param options The database, the daemon command and the checks.
 /// @return The connection; `invalid` for an empty command; `unavailable` when the command cannot run, or when no daemon
 ///         answered within `options.wait_`, naming the log; `conflict` for an incompatible daemon, saying how to stop

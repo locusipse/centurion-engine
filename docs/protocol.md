@@ -53,19 +53,22 @@ The first client frame must be `hello`:
 The daemon answers with the highest version both speak:
 
 ```json
-{"type":"welcome","protocol":1,"engine":"0.1.0","principal":"app","ops":["bundle.list","bundle.get","run.start_bundle","run.start_script","run.get","run.list","run.follow","run.pause","run.resume","run.cancel","run.signal","interaction.list","interaction.answer","activity.pending","run.effects","daemon.status","daemon.stop","daemon.hold","daemon.release"],"limits":{"max_frame_bytes":8388608,"max_in_flight":64},"server":"libraryapp 3.2.0","contracts":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+{"type":"welcome","protocol":1,"engine":"0.1.0","principal":"app","ops":["bundle.list","bundle.get","run.start_bundle","run.start_script","run.get","run.list","run.follow","run.pause","run.resume","run.cancel","run.signal","interaction.list","interaction.answer","activity.pending","run.effects","daemon.status","daemon.stop","daemon.hold","daemon.release"],"limits":{"max_frame_bytes":8388608,"max_in_flight":64},"server":"libraryapp 3.2.0","contracts":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","schema":15}
 ```
 
-`server` and `contracts` were added within protocol 1,
-so a daemon from before them sends neither:
+`server`, `contracts` and `schema` were added within protocol 1,
+so a daemon from before them sends none:
 
 | Field | Meaning |
 |---|---|
 | `server` | the daemon binary's name and version, such as `centurion 0.2.0`; `centurion-engine` and the engine's version unless the program that serves it names itself (`serve_options::server_`) |
 | `contracts` | a digest of the activity contracts the daemon serves, in process and through remote workers: SHA-256, as 64 lowercase hexadecimal digits, over the distinct qualified names (`namespace.name@version`) in byte order, each followed by a newline (`\n`). A daemon that serves none sends the digest of the empty string, `e3b0c442…b855` |
+| `schema` | the newest engine schema migration the daemon's program knows (`store::schema_version`) |
 
-A client that starts daemons on demand compares both with its own before it
-joins one; a client that only joins checks the protocol.
+A client that starts daemons on demand compares all three with its own before
+it joins one. A client that only joins, and then starts or changes something,
+compares `schema` before it sends the request: the request would be acted on
+even if the client could not read the database afterwards.
 
 Or, when no version is shared, it sends this and closes:
 

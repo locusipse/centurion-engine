@@ -310,6 +310,18 @@ TEST_CASE("start_or_join joins a daemon that serves, starting nothing, and check
   CHECK(other_contracts.error().code() == client::error_code::conflict);
   CHECK(other_contracts.error().message().find("serves contracts") != std::string::npos);
 
+  // A required schema: the daemon sends its own, and the same check guards a connection made with `open`.
+  options.contracts_.reset();
+  options.schema_ = joined->welcome().schema_;
+  CHECK(joined->welcome().schema_ > 0);
+  CHECK(client::check_compatible(*joined, options).has_value());
+  options.schema_   = joined->welcome().schema_ + 1;
+  auto other_schema = client::check_compatible(*joined, options);
+  REQUIRE_FALSE(other_schema.has_value());
+  CHECK(other_schema.error().code() == client::error_code::conflict);
+  CHECK(other_schema.error().message().find("serves schema") != std::string::npos);
+  CHECK(other_schema.error().message().find("serve stop --database") != std::string::npos);
+
   // The daemon is still the same one: a mismatch never replaces it.
   CHECK(client::connection::open(served.socket()).has_value());
 }

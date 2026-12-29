@@ -167,6 +167,17 @@ auto admission_snapshots(admission_budget const& budget) -> std::pair<std::strin
   return {std::move(policy), std::move(snapshot)};
 }
 
+auto schema_version() -> std::uint64_t {
+  // The scripts are embedded in the program, each named `NNNN_name.up.sql` or `.down.sql`.
+  auto newest = std::uint64_t{0};
+  for (auto const& file : embedded_migration_files()) {
+    auto version = std::uint64_t{0};
+    std::from_chars(file.name_.data(), file.name_.data() + file.name_.size(), version);
+    newest = std::max(newest, version);
+  }
+  return newest;
+}
+
 auto migrate(database& target) -> std::expected<std::size_t, error> {
   return engine_migrations().and_then([&target](migrator const& migrations) {
     auto const held = hold_off_daemons(target, migrations);

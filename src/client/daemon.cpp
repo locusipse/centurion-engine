@@ -135,24 +135,27 @@ auto launch(start_options const& options) -> std::expected<void, error> {
   return {};
 }
 
-// Whether a joined daemon is compatible with what the client asks for.
+} // namespace
+
 auto check_compatible(connection const& joined, start_options const& options) -> std::expected<void, error> {
   auto const& welcome = joined.welcome();
-  auto const  server  = options.server_ && welcome.server_ != *options.server_;
-  auto const  served  = options.contracts_ && welcome.contracts_ != *options.contracts_;
-  if (!server && !served) {
+  auto        what    = std::string{};
+  if (options.server_ && welcome.server_ != *options.server_) {
+    what = std::format("is \"{}\", not \"{}\"", welcome.server_, *options.server_);
+  } else if (options.schema_ && welcome.schema_ != *options.schema_) {
+    what = welcome.schema_ == 0 ? std::format("names no schema, so it is older than this program (schema {})", *options.schema_)
+                                : std::format("serves schema {}, not {}", welcome.schema_, *options.schema_);
+  } else if (options.contracts_ && welcome.contracts_ != *options.contracts_) {
+    what = std::format("serves contracts {}, not {}", welcome.contracts_.empty() ? "unknown" : welcome.contracts_,
+                       *options.contracts_);
+  } else {
     return {};
   }
-  auto const what = server ? std::format("is \"{}\", not \"{}\"", welcome.server_, *options.server_)
-                           : std::format("serves contracts {}, not {}",
-                                         welcome.contracts_.empty() ? "unknown" : welcome.contracts_, *options.contracts_);
   return std::unexpected(
       error{error_code::conflict, std::format("the daemon serving {} {}; stop it (daemon.stop, `serve stop --database {}`) "
                                               "once its work allows, and try again",
                                               options.database_.string(), what, options.database_.string())});
 }
-
-} // namespace
 
 auto daemon_socket(std::filesystem::path const& database) -> std::filesystem::path {
   return with_suffix(database, ".sock");
