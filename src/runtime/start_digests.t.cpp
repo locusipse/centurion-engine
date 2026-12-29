@@ -323,6 +323,41 @@ TEST_CASE("an installed bundle's digests can be read outside a start, and match 
   CHECK(rt::read_installed_content(host, "mine/top", 1, "stranger").error().code() == rt::error_code::not_found);
 }
 
+TEST_CASE("a start says which bundles keep another copy of the host's modules", "[runtime][start][digest]") {
+  auto const space = workspace{};
+  space.bundle("top", R"(["stale@1","fresh@1","gone@1"])");
+  space.bundle("stale");
+  space.bundle("fresh");
+  auto const module    = rt::lua_module{.name_ = "host.one", .source_ = "return 1"};
+  auto       kept      = std::map<std::string, bool>{};
+  auto       options   = rt::runtime_options{};
+  options.database_    = st::options{.path_ = space.path() / "engine.db"};
+  options.lua_modules_ = {module};
+  options.start_check_ =
+      [&kept](rt::start_subject const& subject) -> std::expected<std::optional<rt::start_question>, std::string> {
+    kept["top"] = subject.kept_host_modules_;
+    for (auto const& child : subject.children_) {
+      kept[child.name_] = child.kept_host_modules_;
+    }
+    return std::optional<rt::start_question>{};
+  };
+  auto host = rt::runtime::open(std::move(options));
+  REQUIRE(host.has_value());
+  // As a tool without the host's module installs them first.
+  install(*host, space, "stale");
+  install(*host, space, "top");
+  CHECK(install(*host, space, "stale", host->lua_modules()).kept_host_modules_);
+  install(*host, space, "fresh", host->lua_modules());
+
+  REQUIRE(start(*host, "top").has_value());
+  CHECK(kept == std::map<std::string, bool>{{"top", true}, {"stale", true}, {"fresh", false}, {"gone", false}});
+
+  auto content = rt::read_installed_content(*host, "fresh", 1, "local");
+  REQUIRE(content.has_value());
+  CHECK_FALSE(content->kept_host_modules_);
+  CHECK(rt::read_installed_content(*host, "stale", 1, "local").value().kept_host_modules_);
+}
+
 TEST_CASE("only 64 lowercase hexadecimal characters are a stored digest", "[runtime][bundle][digest]") {
   auto const read = [](std::string capabilities) {
     auto definition               = st::workflow_definition{};

@@ -156,6 +156,9 @@ export struct child_content {
   /// Its content digest (`bundle_content_sha256`); empty when it is not installed, or was installed before digests
   /// were kept.
   std::string content_sha256_{};
+  /// Whether its installed copy lacks one of this host's modules, or holds another under that name: a host with other
+  /// modules installed it first. Its runs use what it holds, and may fail for it, until a new version is installed.
+  bool kept_host_modules_{};
 };
 
 /// What a host is asked about before a root bundle run may start.
@@ -171,6 +174,8 @@ export struct start_subject {
   /// Every bundle it lists, also through its children, once each and by name and version; itself left out. No run of
   /// this start can start a child that is not here.
   std::span<const child_content> children_{};
+  /// As `child_content::kept_host_modules_`, for the bundle itself.
+  bool kept_host_modules_{};
 };
 
 /// The question a host holds a start with.
@@ -695,8 +700,9 @@ export struct bundle_start {
 
 /// What an installed bundle would run: its content digest and every child it lists, also through them.
 export struct bundle_content {
-  std::string                content_sha256_; ///< As `start_subject::content_sha256_`.
-  std::vector<child_content> children_;       ///< As `start_subject::children_`.
+  std::string                content_sha256_;      ///< As `start_subject::content_sha256_`.
+  std::vector<child_content> children_;            ///< As `start_subject::children_`.
+  bool                       kept_host_modules_{}; ///< As `start_subject::kept_host_modules_`.
 };
 
 /// Reads what a start of an installed bundle by @p principal would tell the start check, without starting anything,

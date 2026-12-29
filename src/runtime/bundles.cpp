@@ -126,8 +126,22 @@ auto from_store(store::error const& failure) -> error {
   return error(code, std::string(failure.message()));
 }
 
-// The bundle's manifest and its definition's content, as a digest; empty when it cannot be known.
-auto stored_content_sha256(runtime& host, store::workflow_bundle const& bundle) -> std::expected<std::string, error> {
+// Whether a stored definition lacks one of the host's modules, or holds another under its name. A module the host
+// no longer has is not told apart from one of the bundle's own, and breaks no run.
+auto holds_other_host_modules(store::workflow_definition const& stored, std::span<const lua_module> host) -> bool {
+  return loads_modules(stored.engine_version_) && std::ranges::any_of(host, [&stored](lua_module const& module) {
+           auto const found = std::ranges::find(stored.modules_, module.name_, &store::definition_module::name_);
+           return found == stored.modules_.end() || found->source_ != module.source_;
+         });
+}
+
+// What an installed bundle's definition says of what it would run.
+struct stored_content {
+  std::string sha256_;              // The content digest; empty when it cannot be known.
+  bool        kept_host_modules_{}; // As `child_content::kept_host_modules_`.
+};
+
+auto read_stored_content(runtime& host, store::workflow_bundle const& bundle) -> std::expected<stored_content, error> {
   auto definition = host.workflows().definition(bundle.definition_id_);
   if (!definition) {
     return std::unexpected(from_store(definition.error()));
@@ -135,7 +149,8 @@ auto stored_content_sha256(runtime& host, store::workflow_bundle const& bundle) 
   if (!*definition) {
     return std::unexpected(error(error_code::store, "a bundle names a missing definition"));
   }
-  return installed_content_sha256(**definition, bundle.identity_.manifest_json_);
+  return stored_content{.sha256_            = installed_content_sha256(**definition, bundle.identity_.manifest_json_),
+                        .kept_host_modules_ = holds_other_host_modules(**definition, host.lua_modules())};
 }
 
 // Follows `children` from @p root. A child that is not installed, is retired or is closed to @p principal cannot be
@@ -144,11 +159,12 @@ auto stored_content_sha256(runtime& host, store::workflow_bundle const& bundle) 
 auto content_of(runtime& host, store::workflow_bundle const& root, std::string_view principal)
     -> std::expected<bundle_content, error> {
   auto content = bundle_content{};
-  auto own     = stored_content_sha256(host, root);
+  auto own     = read_stored_content(host, root);
   if (!own) {
     return std::unexpected(std::move(own.error()));
   }
-  content.content_sha256_ = std::move(*own);
+  content.content_sha256_    = std::move(own->sha256_);
+  content.kept_host_modules_ = own->kept_host_modules_;
 
   using reference     = std::pair<std::string, std::uint64_t>;
   auto       listed   = std::set<reference>{{root.identity_.name_, root.identity_.version_}};
@@ -183,12 +199,13 @@ auto content_of(runtime& host, store::workflow_bundle const& root, std::string_v
         return std::unexpected(error(error_code::store, "the bundle has no admission lifecycle record"));
       }
       if (**state != store::bundle_admission_state::retired) {
-        auto digest = stored_content_sha256(host, **found);
-        if (!digest) {
-          return std::unexpected(std::move(digest.error()));
+        auto stored = read_stored_content(host, **found);
+        if (!stored) {
+          return std::unexpected(std::move(stored.error()));
         }
-        child.installed_      = true;
-        child.content_sha256_ = std::move(*digest);
+        child.installed_         = true;
+        child.content_sha256_    = std::move(stored->sha256_);
+        child.kept_host_modules_ = stored->kept_host_modules_;
         add((**found).identity_.manifest_json_);
       }
     }
@@ -1021,14 +1038,15 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
     content = std::move(*read);
   }
   auto const run_id = host.new_identifier();
-  auto const asked  = host.check_start(start_subject{.run_id_         = run_id,
-                                                     .principal_      = request.principal_,
-                                                     .bundle_name_    = request.name_,
-                                                     .bundle_version_ = bundle.identity_.version_,
-                                                     .grants_         = *needs,
-                                                     .slots_          = request.slots_,
-                                                     .content_sha256_ = content.content_sha256_,
-                                                     .children_       = content.children_});
+  auto const asked  = host.check_start(start_subject{.run_id_            = run_id,
+                                                     .principal_         = request.principal_,
+                                                     .bundle_name_       = request.name_,
+                                                     .bundle_version_    = bundle.identity_.version_,
+                                                     .grants_            = *needs,
+                                                     .slots_             = request.slots_,
+                                                     .content_sha256_    = content.content_sha256_,
+                                                     .children_          = content.children_,
+                                                     .kept_host_modules_ = content.kept_host_modules_});
   if (!asked) {
     return std::unexpected(asked.error());
   }
@@ -1407,14 +1425,15 @@ auto runtime::settle_start(std::string_view run_id, store::start_decision decisi
                                  ? error(error_code::refused, std::format("still_held\n{}", why.substr(why.find('\n') + 1)))
                                  : std::move(content.error()));
     }
-    auto asked = check_start(start_subject{.run_id_         = run_id,
-                                           .principal_      = (**starter).principal_,
-                                           .bundle_name_    = (**starter).bundle_name_,
-                                           .bundle_version_ = (**starter).bundle_version_,
-                                           .grants_         = *grants,
-                                           .slots_          = slots,
-                                           .content_sha256_ = content->content_sha256_,
-                                           .children_       = content->children_});
+    auto asked = check_start(start_subject{.run_id_            = run_id,
+                                           .principal_         = (**starter).principal_,
+                                           .bundle_name_       = (**starter).bundle_name_,
+                                           .bundle_version_    = (**starter).bundle_version_,
+                                           .grants_            = *grants,
+                                           .slots_             = slots,
+                                           .content_sha256_    = content->content_sha256_,
+                                           .children_          = content->children_,
+                                           .kept_host_modules_ = content->kept_host_modules_});
     if (!asked) {
       return std::unexpected(std::move(asked.error()));
     }

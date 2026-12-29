@@ -44,8 +44,9 @@ auto bundle_install(context& invocation, bundle_install_arguments const& argumen
       write_content_sha256(out, report.content_sha256_);
       out.key("reinstalled").value(report.reinstalled_).key("kept_host_modules").value(report.kept_host_modules_).end_object();
     } else {
-      invocation.out_ << std::format("{} {} ({})\n", report.reinstalled_ ? "unchanged" : "installed", report.qualified_name_,
-                                     report.source_sha256_.substr(0, 12));
+      invocation.out_ << std::format("{} {} ({}){}\n", report.reinstalled_ ? "unchanged" : "installed", report.qualified_name_,
+                                     report.source_sha256_.substr(0, 12),
+                                     report.kept_host_modules_ ? ", keeps another copy of the host's modules" : "");
     }
   }
   out.end_array();
