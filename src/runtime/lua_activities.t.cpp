@@ -14,6 +14,8 @@ import centurion.engine.scheduler;
 import centurion.engine.store;
 import std;
 
+#include "manifest_testing.hpp"
+
 namespace {
 
 namespace cap  = centurion::engine::capability;
@@ -278,10 +280,10 @@ struct provenance_harness {
 
   auto bundle(std::string_view name, std::string_view main, bool granted) const -> void {
     write(std::format("{}/bundle.json", name),
-          std::format(R"({{"schema_version":1,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5",)"
-                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,)"
-                      R"("additional_properties":true,"required":{{}}}},"authorized_principals":["local"]{}}})",
-                      name, granted ? R"(,"grants":[{"capability":"witness"}])" : ""));
+          centurion::engine::testing::manifest_text({.name_           = name,
+                                                     .engine_version_ = "lua-5.5-v11",
+                                                     .needs_          = granted ? R"([{"capability":"witness"}])" : "[]",
+                                                     .children_       = R"(["leaf@1","relay@1"])"}));
     write(std::format("{}/main.lua", name), main);
   }
 

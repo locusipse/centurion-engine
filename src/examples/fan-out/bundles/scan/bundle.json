@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "scan",
   "version": 1,
   "entry": "main.lua",
@@ -10,5 +10,19 @@
     "additional_properties": false,
     "required": { "galleries": "array", "concurrency": "number", "on_failure": "string" }
   },
-  "authorized_principals": ["local"]
+  "authorized_principals": ["local"],
+  "purpose": "Ingests a source's galleries, one child each, then starts their warm-up.",
+  "requires": [],
+  "output_contract": { "required": { "succeeded": "number", "failed": "string", "skipped": "number", "images": "number" } },
+  "needs": [],
+  "pools": {},
+  "options": {},
+  "steps": [
+    { "id": "galleries", "kind": "child run", "bundle": "gallery@1" },
+    { "id": "warmup", "kind": "child run", "bundle": "warmup@1" }
+  ],
+  "gates": [],
+  "children": ["gallery@1", "warmup@1"],
+  "effects": { "writes": [], "never": [] },
+  "slots": []
 }

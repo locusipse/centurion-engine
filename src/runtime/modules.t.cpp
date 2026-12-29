@@ -10,6 +10,8 @@ import centurion.engine.store;
 import centurion.engine.workflow;
 import std;
 
+#include "manifest_testing.hpp"
+
 namespace {
 
 namespace rt = centurion::engine::runtime;
@@ -41,11 +43,7 @@ public:
 };
 
 auto manifest(std::string_view engine_version) -> std::string {
-  return std::format(
-      R"({{"schema_version":1,"name":"sum","version":1,"entry":"main.lua","lua_version":"5.5",)"
-      R"("engine_version":"{}","input_contract":{{"schema_version":1,"additional_properties":true,"required":{{}}}},)"
-      R"("authorized_principals":["local"]}})",
-      engine_version);
+  return centurion::engine::testing::manifest_text({.name_ = "sum", .engine_version_ = engine_version});
 }
 
 constexpr std::string_view entry = R"lua(

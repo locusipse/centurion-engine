@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "render",
   "version": 1,
   "entry": "main.lua",
@@ -10,5 +10,18 @@
     "additional_properties": false,
     "required": { "image": "string" }
   },
-  "authorized_principals": ["alice", "bob"]
+  "authorized_principals": ["alice", "bob"],
+  "purpose": "Renders one image.",
+  "requires": [],
+  "output_contract": { "required": {} },
+  "needs": [],
+  "pools": {},
+  "options": {},
+  "steps": [
+    { "id": "render", "kind": "activity" }
+  ],
+  "gates": [],
+  "children": [],
+  "effects": { "writes": ["one rendered image"], "never": [] },
+  "slots": []
 }

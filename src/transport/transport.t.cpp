@@ -8,6 +8,8 @@
 #include <unistd.h>
 
 import std;
+
+#include "../runtime/manifest_testing.hpp"
 import centurion.engine.activity;
 import centurion.engine.async;
 import centurion.engine.crypto;
@@ -290,8 +292,12 @@ TEST_CASE("bundle inspection reads frozen source only while the version is visib
   auto served = served_daemon{transport::serve_options{.read_only_ = true}};
   auto dir    = served.space_.path_ / "bundle";
   std::filesystem::create_directory(dir);
-  std::ofstream(dir / "bundle.json")
-      << R"({"schema_version":1,"name":"inspect","version":1,"lua_version":"5.5","engine_version":"lua-5.5-v10","entry":"entry.lua","authorized_principals":["owner"],"input_contract":{"schema_version":1,"additional_properties":true,"required":{}}})";
+  std::ofstream(dir / "bundle.json") << [] {
+    auto text = centurion::engine::testing::manifest_text(
+        {.name_ = "inspect", .engine_version_ = "lua-5.5-v10", .principals_ = R"(["owner"])"});
+    text.replace(text.find("main.lua"), 8, "entry.lua");
+    return text;
+  }();
   std::ofstream(dir / "entry.lua") << "return workflow.complete('{}')";
   std::ofstream(dir / "helper.lua") << "return 42";
   auto& host = *served.caller_;
@@ -303,6 +309,11 @@ TEST_CASE("bundle inspection reads frozen source only while the version is visib
   auto           entry    = owner.call(1, "bundle.get", selector);
   REQUIRE(entry.outcome_.has_value());
   CHECK(field(*entry.outcome_, "/source") == R"lua("return workflow.complete('{}')")lua");
+  CHECK(field(*entry.outcome_, "/manifest/purpose") == R"("A test workflow.")");
+  CHECK(field(*entry.outcome_, "/manifest/schema_version") == "2");
+  auto listed = owner.call(4, "bundle.list");
+  REQUIRE(listed.outcome_.has_value());
+  CHECK(field(*listed.outcome_, "/bundles/0/purpose") == R"("A test workflow.")");
   auto module = owner.call(2, "bundle.get", R"({"name":"inspect","version":1,"module":"helper"})");
   REQUIRE(module.outcome_.has_value());
   CHECK(field(*module.outcome_, "/source") == R"("return 42")");
@@ -315,6 +326,28 @@ TEST_CASE("bundle inspection reads frozen source only while the version is visib
   auto retired = owner.call(3, "bundle.get", selector);
   REQUIRE_FALSE(retired.outcome_.has_value());
   CHECK(retired.outcome_.error().code_ == wire::status::not_found);
+}
+
+TEST_CASE("a bundle installed without a manifest is listed and read with none", "[transport][socket]") {
+  auto served = served_daemon{transport::serve_options{.read_only_ = true}};
+  auto dir    = served.space_.path_ / "bundle";
+  std::filesystem::create_directory(dir);
+  std::ofstream(dir / "bundle.json") << centurion::engine::testing::manifest_text(
+      {.name_ = "old", .principals_ = R"(["owner"])"});
+  std::ofstream(dir / "main.lua") << "return workflow.complete('{}')";
+  auto& host     = *served.caller_;
+  auto  manifest = rt::read_bundle(dir);
+  REQUIRE(manifest.has_value());
+  manifest->manifest_json_.clear();
+  REQUIRE(rt::install_bundle(host.bundles(), std::move(*manifest), [&host] { return host.new_identifier(); }, rt::utc_now()));
+  auto owner = client{served.server_->socket()};
+  owner.hello("owner");
+  auto entry = owner.call(1, "bundle.get", R"({"name":"old","version":1})");
+  REQUIRE(entry.outcome_.has_value());
+  CHECK(field(*entry.outcome_, "/manifest") == "null");
+  auto listed = owner.call(2, "bundle.list");
+  REQUIRE(listed.outcome_.has_value());
+  CHECK(field(*listed.outcome_, "/bundles/0/purpose") == "null");
 }
 
 TEST_CASE("a socket path that is too long is refused, naming --socket", "[transport][socket]") {

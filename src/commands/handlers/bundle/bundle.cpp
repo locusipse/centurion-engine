@@ -17,7 +17,8 @@ auto bundle_install(context& invocation, bundle_install_arguments const& argumen
     return fail(invocation, host.error());
   }
   auto installed = runtime::install_bundles(
-      host->bundles(), arguments.path_, [&host] { return host->new_identifier(); }, runtime::utc_now(), host->lua_modules());
+      host->bundles(), arguments.path_, [&host] { return host->new_identifier(); }, runtime::utc_now(), host->lua_modules(),
+      host->convert_command());
   if (!installed) {
     return fail(invocation, installed.error());
   }

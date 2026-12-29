@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "gallery",
   "version": 1,
   "entry": "main.lua",
@@ -10,5 +10,16 @@
     "additional_properties": false,
     "required": { "name": "string" }
   },
-  "authorized_principals": ["local"]
+  "authorized_principals": ["local"],
+  "purpose": "Ingests one gallery.",
+  "requires": [],
+  "output_contract": { "required": { "images": "number" } },
+  "needs": [],
+  "pools": {},
+  "options": {},
+  "steps": [],
+  "gates": [],
+  "children": [],
+  "effects": { "writes": [], "never": [] },
+  "slots": []
 }

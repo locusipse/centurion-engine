@@ -11,8 +11,7 @@ namespace centurion::engine::runtime {
 
 namespace {
 
-constexpr std::string_view manifest_file            = "bundle.json";
-constexpr std::int64_t     supported_schema_version = 1;
+constexpr std::string_view manifest_file = "bundle.json";
 
 auto invalid(std::string message) -> std::unexpected<error> {
   return std::unexpected(error(error_code::invalid, std::move(message)));
@@ -57,86 +56,9 @@ auto from_store(store::error const& failure) -> error {
   return error(code, std::string(failure.message()));
 }
 
-// The JSON type names an input contract may declare, as a value has them.
-auto declared_type_name(json::value const& element) -> std::string_view {
-  switch (element.type()) {
-  case json::value_type::object:
-    return "object";
-  case json::value_type::array:
-    return "array";
-  case json::value_type::string:
-    return "string";
-  case json::value_type::signed_integer:
-  case json::value_type::unsigned_integer:
-  case json::value_type::floating:
-    return "number";
-  case json::value_type::boolean:
-    return "boolean";
-  case json::value_type::null:
-    return "null";
-  }
-  return "unknown";
-}
-
-auto is_declarable_type(std::string_view name) noexcept -> bool {
-  return name == "null" || name == "number" || name == "string" || name == "boolean" || name == "object" || name == "array" ||
-         name == "any";
-}
-
-// A host-installed contract that is not usable is a host defect, reported rather than guessed past.
-auto validate_contract(json::document const& contract) -> std::optional<std::string> {
-  auto const version = contract.at_key("schema_version").and_then([](json::value v) { return v.get<std::int64_t>(); });
-  if (!version || *version != 1) {
-    return "input contract requires schema_version 1";
-  }
-  if (!contract.at_key("additional_properties").and_then([](json::value v) { return v.get<bool>(); })) {
-    return "input contract requires a boolean additional_properties";
-  }
-  auto const required = contract.at_key("required").and_then([](json::value v) { return v.get_object(); });
-  if (!required) {
-    return "input contract requires a required object";
-  }
-  for (auto const [name, declared] : *required) {
-    auto const type = declared.get<std::string_view>();
-    if (!type || !is_declarable_type(*type)) {
-      return std::format("input contract declares an unknown type for field {}", name);
-    }
-  }
-  return std::nullopt;
-}
-
-// Checks a caller's input against a contract: required top-level fields and their types, and whether
-// undeclared fields are admitted. Returns the refusal, deterministic so it can be recorded and replayed.
-auto check_input(json::document const& contract, json::value const& input) -> std::optional<std::string> {
-  auto const fields = input.get_object();
-  if (!fields) {
-    return "input must be a JSON object";
-  }
-  auto const required = contract.at_key("required").and_then([](json::value v) { return v.get_object(); });
-  for (auto const [name, declared] : *required) {
-    auto const supplied = input.at_key(name);
-    if (!supplied) {
-      return std::format("input is missing required field {}", name);
-    }
-    auto const expected = declared.get<std::string_view>().value_or("any");
-    if (expected != "any" && declared_type_name(*supplied) != expected) {
-      return std::format("input field {} must be a {}", name, expected);
-    }
-  }
-  auto const additional = contract.at_key("additional_properties").and_then([](json::value v) { return v.get<bool>(); });
-  if (additional && !*additional) {
-    auto const declared = contract.at_key("required");
-    for (auto const [name, ignored] : *fields) {
-      static_cast<void>(ignored);
-      if (!declared->at_key(name)) {
-        // The name is the caller's, so its echo is bounded.
-        auto const shown = name.size() > 64 ? std::format("{}...", name.substr(0, 64)) : std::string{name};
-        return std::format("input field {} is not declared by the bundle", shown);
-      }
-    }
-  }
-  return std::nullopt;
-}
+// The member of a start's input that holds its settings, which no input contract declares.
+constexpr auto options_member_name = std::array<std::string_view, 1>{"options"};
+constexpr auto options_member      = std::span<const std::string_view>{options_member_name};
 
 // The admitted input byte ceiling from a budget snapshot.
 auto input_byte_ceiling(std::string_view budget_snapshot) -> std::optional<std::uint64_t> {
@@ -235,58 +157,7 @@ auto resolve_budget(run_budget const& profile, run_budget const& invocation) -> 
 }
 
 // ---------------------------------------------------------------------------
-// manifests and installation
-
-// ---------------------------------------------------------------------------
 // grants
-
-namespace {
-
-auto parse_grants_value(json::value const& element) -> std::expected<std::vector<store::capability_grant>, error> {
-  auto list = element.get_array();
-  if (!list) {
-    return invalid("grants must be an array of {\"capability\": name, \"limits\": {…}}");
-  }
-  std::vector<store::capability_grant> grants;
-  for (auto const entry : *list) {
-    auto members = entry.get_object();
-    if (!members) {
-      return invalid("each grant must be an object with a capability and optional limits");
-    }
-    auto grant = store::capability_grant{};
-    for (auto const [key, value] : *members) {
-      if (key == "capability") {
-        auto name = value.get<std::string>();
-        if (!name || !capability::valid_name(*name)) {
-          return invalid("a grant's capability is 1 to 64 characters of a-z, 0-9, '_' and '.'");
-        }
-        grant.capability_ = std::move(*name);
-      } else if (key == "limits") {
-        if (value.type() != json::value_type::object) {
-          return invalid("a grant's limits must be a JSON object");
-        }
-        auto limits = json::minify(value);
-        if (!limits) {
-          return invalid(std::format("a grant's limits can't be canonicalized: {}", limits.error().message()));
-        }
-        grant.limits_json_ = std::move(*limits);
-      } else {
-        return invalid(std::format("unknown grant key '{}'", key));
-      }
-    }
-    if (grant.capability_.empty()) {
-      return invalid("each grant must name its capability");
-    }
-    grants.push_back(std::move(grant));
-  }
-  std::ranges::sort(grants, {}, &store::capability_grant::capability_);
-  if (auto const twice = std::ranges::adjacent_find(grants, {}, &store::capability_grant::capability_); twice != grants.end()) {
-    return invalid(std::format("capability {} is granted twice", twice->capability_));
-  }
-  return grants;
-}
-
-} // namespace
 
 auto resolve_effects(run_effects const& effects, run_budget const& budget) -> std::expected<store::effect_settings, error> {
   if ((effects.retention_ && effects.retention_->count() <= 0) ||
@@ -424,14 +295,6 @@ auto effects_digest_line(store::effect_settings const& settings) -> std::string 
 
 } // namespace
 
-auto parse_grants_json(std::string_view text) -> std::expected<std::vector<store::capability_grant>, error> {
-  auto document = json::document::parse(text);
-  if (!document) {
-    return invalid(std::format("grants are not JSON: {}", document.error().message()));
-  }
-  return parse_grants_value(document->root());
-}
-
 namespace {
 
 // Grants built in code, checked and put in the canonical form a manifest's are parsed into.
@@ -469,140 +332,6 @@ auto grants_digest_line(std::span<const store::capability_grant> grants) -> std:
 }
 
 } // namespace
-
-auto parse_bundle_manifest(std::string_view text) -> std::expected<bundle_manifest, error> {
-  auto document = json::document::parse(text);
-  if (!document) {
-    return invalid(std::format("manifest is not JSON: {}", document.error().message()));
-  }
-  auto root = document->root().get_object();
-  if (!root) {
-    return invalid("manifest is not a JSON object");
-  }
-  bundle_manifest          manifest;
-  bool                     saw_schema_version = false;
-  bool                     saw_input_contract = false;
-  std::vector<std::string> missing;
-  // The manifest is closed: an unknown key is refused, never ignored, so a misspelled
-  // `authorized_principals` is a spelling error rather than an inert bundle.
-  for (auto const [key, element] : *root) {
-    auto const non_empty_text = [&](std::string_view field) -> std::expected<std::string, error> {
-      auto text_value = element.get<std::string>();
-      if (!text_value || text_value->empty()) {
-        return invalid(std::format("{} must be a non-empty string", field));
-      }
-      return std::move(*text_value);
-    };
-    if (key == "schema_version") {
-      auto const value = element.get<std::int64_t>();
-      if (!value || *value != supported_schema_version) {
-        return invalid(std::format("schema_version must be {}", supported_schema_version));
-      }
-      saw_schema_version = true;
-    } else if (key == "name") {
-      auto value = non_empty_text("name");
-      if (!value) {
-        return std::unexpected(std::move(value.error()));
-      }
-      manifest.name_ = std::move(*value);
-    } else if (key == "version") {
-      auto const value = element.get<std::uint64_t>();
-      if (!value || *value == 0) {
-        return invalid("version must be an integer greater than zero");
-      }
-      manifest.version_ = *value;
-    } else if (key == "entry") {
-      auto value = non_empty_text("entry");
-      if (!value) {
-        return std::unexpected(std::move(value.error()));
-      }
-      manifest.entry_ = std::move(*value);
-    } else if (key == "lua_version") {
-      auto value = non_empty_text("lua_version");
-      if (!value) {
-        return std::unexpected(std::move(value.error()));
-      }
-      manifest.lua_version_ = std::move(*value);
-    } else if (key == "engine_version") {
-      auto value = non_empty_text("engine_version");
-      if (!value) {
-        return std::unexpected(std::move(value.error()));
-      }
-      manifest.engine_version_ = std::move(*value);
-    } else if (key == "input_contract") {
-      if (element.type() != json::value_type::object) {
-        return invalid("input_contract must be a JSON object");
-      }
-      // Minified so the frozen contract and its digest are the host's canonical rendering.
-      auto contract = json::minify(element);
-      if (!contract) {
-        return invalid(std::format("input_contract cannot be canonicalized: {}", contract.error().message()));
-      }
-      manifest.input_contract_json_ = std::move(*contract);
-      saw_input_contract            = true;
-    } else if (key == "authorized_principals") {
-      auto principals = element.get_array();
-      if (!principals) {
-        return invalid("authorized_principals must be an array of strings");
-      }
-      for (auto const principal : *principals) {
-        auto value = principal.get<std::string>();
-        if (!value || value->empty()) {
-          return invalid("authorized_principals must hold non-empty strings");
-        }
-        manifest.authorized_principals_.push_back(std::move(*value));
-      }
-    } else if (key == "pools") {
-      auto members = element.get_object();
-      if (!members) {
-        return invalid("pools must be an object of pool names to slots");
-      }
-      for (auto const [pool, slots] : *members) {
-        auto const most = slots.get<std::int64_t>();
-        if (!store::valid_pool_name(pool)) {
-          return invalid("a pool's name is 1 to 64 characters of a-z, 0-9, '_', '.' and '-'");
-        }
-        if (!most || *most < 1 || *most > std::int64_t{store::max_pool_slots}) {
-          return invalid(std::format("pools.{} must be an integer from 1 to {}", pool, store::max_pool_slots));
-        }
-        if (std::ranges::contains(manifest.pools_, std::string{pool}, &store::pool_use::pool_)) {
-          return invalid(std::format("pool {} is named twice", pool));
-        }
-        manifest.pools_.push_back({.pool_ = std::string{pool}, .slots_ = static_cast<std::uint32_t>(*most)});
-      }
-      std::ranges::sort(manifest.pools_, {}, &store::pool_use::pool_);
-    } else if (key == "grants") {
-      auto grants = parse_grants_value(element);
-      if (!grants) {
-        return std::unexpected(std::move(grants.error()));
-      }
-      manifest.grants_ = std::move(*grants);
-    } else {
-      return invalid(std::format("unknown manifest key '{}'", key));
-    }
-  }
-  for (auto const& [present, name] : std::array{
-           std::pair{saw_schema_version, "schema_version"},
-           std::pair{!manifest.name_.empty(), "name"},
-           std::pair{manifest.version_ != 0, "version"},
-           std::pair{!manifest.entry_.empty(), "entry"},
-           std::pair{!manifest.lua_version_.empty(), "lua_version"},
-           std::pair{!manifest.engine_version_.empty(), "engine_version"},
-           std::pair{saw_input_contract, "input_contract"},
-       }) {
-    if (!present) {
-      missing.emplace_back(name);
-    }
-  }
-  if (!missing.empty()) {
-    std::string joined;
-    for (auto const& name : missing) {
-      joined += joined.empty() ? name : std::format(", {}", name);
-    }
-    return invalid(std::format("manifest is missing required key(s): {}", joined));
-  }
-  return manifest;
-}
 
 // ---------------------------------------------------------------------------
 // Lua modules
@@ -699,12 +428,13 @@ auto with_host_modules(std::vector<store::definition_module> own, std::span<cons
   return own;
 }
 
-auto read_bundle(std::filesystem::path const& directory) -> std::expected<bundle_manifest, error> {
+auto read_bundle(std::filesystem::path const& directory, std::string_view convert_command)
+    -> std::expected<bundle_manifest, error> {
   auto text = read_file(directory / manifest_file);
   if (!text) {
     return std::unexpected(std::move(text.error()));
   }
-  auto manifest = parse_bundle_manifest(*text);
+  auto manifest = parse_bundle_manifest(*text, convert_command, directory.string());
   if (!manifest) {
     return std::unexpected(std::move(manifest.error()));
   }
@@ -731,9 +461,58 @@ auto read_bundle(std::filesystem::path const& directory) -> std::expected<bundle
   return manifest;
 }
 
+auto install_bundle(store::bundle_repository& bundles, bundle_manifest manifest, const std::function<std::string()>& identifiers,
+                    store::timestamp installed_at, std::span<const lua_module> host_modules)
+    -> std::expected<installed_bundle_report, error> {
+  if (loads_modules(manifest.engine_version_)) {
+    auto modules = with_host_modules(std::move(manifest.modules_), host_modules);
+    if (!modules) {
+      return std::unexpected(std::move(modules.error()));
+    }
+    manifest.modules_ = std::move(*modules);
+  }
+  auto installed = bundles.install(store::install_workflow_bundle_request{
+      .id_           = identifiers(),
+      .identity_     = store::workflow_bundle_identity{.name_                  = manifest.name_,
+                                                       .version_               = manifest.version_,
+                                                       .input_contract_json_   = manifest.input_contract_json_,
+                                                       .input_contract_sha256_ = manifest.input_contract_sha256_,
+                                                       .authorized_principals_ = manifest.authorized_principals_,
+                                                       .grants_                = manifest.grants_,
+                                                       .pools_                 = manifest.pools_,
+                                                       .manifest_json_         = manifest.manifest_json_},
+      .definition_   = store::workflow_definition{.id_                    = identifiers(),
+                                                  .name_                  = manifest.name_,
+                                                  .version_               = manifest.version_,
+                                                  .source_                = manifest.source_,
+                                                  .source_sha256_         = manifest.source_sha256_,
+                                                  .lua_version_           = manifest.lua_version_,
+                                                  .engine_version_        = manifest.engine_version_,
+                                                  .capabilities_json_     = "{}",
+                                                  .default_policy_json_   = "{}",
+                                                  .origin_                = store::workflow_origin::file,
+                                                  .created_by_session_id_ = std::nullopt,
+                                                  .created_at_            = installed_at,
+                                                  .modules_               = manifest.modules_},
+      .installed_at_ = installed_at,
+  });
+  if (!installed) {
+    // A changed bundle under an installed name@version lands here as a redefinition refusal:
+    // the "edited the Lua, forgot to bump the version" mistake.
+    return std::unexpected(from_store(installed.error()));
+  }
+  if (auto published = bundles.publish(manifest.name_, manifest.version_, installed_at); !published) {
+    return std::unexpected(from_store(published.error()));
+  }
+  return installed_bundle_report{.qualified_name_ = installed->bundle_.qualified_name_,
+                                 .source_sha256_  = manifest.source_sha256_,
+                                 .reinstalled_    = installed->reinstalled_};
+}
+
 auto install_bundles(store::bundle_repository& bundles, std::filesystem::path const& directory,
                      const std::function<std::string()>& identifiers, store::timestamp installed_at,
-                     std::span<const lua_module> host_modules) -> std::expected<std::vector<installed_bundle_report>, error> {
+                     std::span<const lua_module> host_modules, std::string_view convert_command)
+    -> std::expected<std::vector<installed_bundle_report>, error> {
   std::error_code failure;
   if (!std::filesystem::is_directory(directory, failure)) {
     return std::unexpected(error(error_code::not_found, std::format("{} is not a directory", directory.string())));
@@ -758,55 +537,22 @@ auto install_bundles(store::bundle_repository& bundles, std::filesystem::path co
   std::vector<installed_bundle_report> reports;
   for (auto const& bundle_directory : candidates) {
     auto const named = [&bundle_directory](error const& failed) {
+      // The refusal of an earlier manifest keeps its code first; it names the bundle and the folder itself.
+      if (failed.message().starts_with("manifest_form\n")) {
+        return std::unexpected(failed);
+      }
       return std::unexpected(
           error(failed.code(), std::format("bundle '{}': {}", bundle_directory.filename().string(), failed.message())));
     };
-    auto manifest = read_bundle(bundle_directory);
+    auto manifest = read_bundle(bundle_directory, convert_command);
     if (!manifest) {
       return named(manifest.error());
     }
-    if (loads_modules(manifest->engine_version_)) {
-      auto modules = with_host_modules(std::move(manifest->modules_), host_modules);
-      if (!modules) {
-        return named(modules.error());
-      }
-      manifest->modules_ = std::move(*modules);
+    auto report = install_bundle(bundles, std::move(*manifest), identifiers, installed_at, host_modules);
+    if (!report) {
+      return named(report.error());
     }
-    auto installed = bundles.install(store::install_workflow_bundle_request{
-        .id_           = identifiers(),
-        .identity_     = store::workflow_bundle_identity{.name_                  = manifest->name_,
-                                                         .version_               = manifest->version_,
-                                                         .input_contract_json_   = manifest->input_contract_json_,
-                                                         .input_contract_sha256_ = manifest->input_contract_sha256_,
-                                                         .authorized_principals_ = manifest->authorized_principals_,
-                                                         .grants_                = manifest->grants_,
-                                                         .pools_                 = manifest->pools_},
-        .definition_   = store::workflow_definition{.id_                    = identifiers(),
-                                                    .name_                  = manifest->name_,
-                                                    .version_               = manifest->version_,
-                                                    .source_                = manifest->source_,
-                                                    .source_sha256_         = manifest->source_sha256_,
-                                                    .lua_version_           = manifest->lua_version_,
-                                                    .engine_version_        = manifest->engine_version_,
-                                                    .capabilities_json_     = "{}",
-                                                    .default_policy_json_   = "{}",
-                                                    .origin_                = store::workflow_origin::file,
-                                                    .created_by_session_id_ = std::nullopt,
-                                                    .created_at_            = installed_at,
-                                                    .modules_               = manifest->modules_},
-        .installed_at_ = installed_at,
-    });
-    if (!installed) {
-      // A changed bundle under an installed name@version lands here as a redefinition refusal:
-      // the "edited the Lua, forgot to bump the version" mistake.
-      return named(from_store(installed.error()));
-    }
-    if (auto published = bundles.publish(manifest->name_, manifest->version_, installed_at); !published) {
-      return named(from_store(published.error()));
-    }
-    reports.push_back(installed_bundle_report{.qualified_name_ = installed->bundle_.qualified_name_,
-                                              .source_sha256_  = manifest->source_sha256_,
-                                              .reinstalled_    = installed->reinstalled_});
+    reports.push_back(std::move(*report));
   }
   return reports;
 }
@@ -814,9 +560,11 @@ auto install_bundles(store::bundle_repository& bundles, std::filesystem::path co
 // ---------------------------------------------------------------------------
 // starting runs
 
-auto make_child_resolver(store::bundle_repository& bundles, store::workflow_repository& workflows) -> workflow::child_resolver {
-  return [&bundles, &workflows](store::workflow_run const& parent, std::string_view reference,
-                                std::string_view input_json) -> workflow::child_resolution {
+auto make_child_resolver(store::bundle_repository& bundles, store::workflow_repository& workflows, std::string convert_command)
+    -> workflow::child_resolver {
+  return [&bundles, &workflows,
+          convert_command = std::move(convert_command)](store::workflow_run const& parent, std::string_view reference,
+                                                        std::string_view input_json) -> workflow::child_resolution {
     auto const refuse = [](std::string_view code, std::string_view message) {
       json::writer out;
       out.begin_object();
@@ -853,23 +601,49 @@ auto make_child_resolver(store::bundle_repository& bundles, store::workflow_repo
     auto state = bundles.admission_state((**resolved).id_);
     if (!state || !*state || **state == store::bundle_admission_state::retired)
       return refuse("not_found", "host-installed workflow bundle does not exist");
+    // A parent with a manifest starts only what its `children` names.
+    auto const& child           = (**resolved).identity_;
+    auto        parent_manifest = workflows.definition_manifest(parent.definition_id_);
+    if (!parent_manifest)
+      return refuse("internal_error", "the parent's manifest cannot be read");
+    if (*parent_manifest && !lists_child(**parent_manifest, (**resolved).qualified_name_))
+      return refuse("child_not_listed", std::format("the parent's manifest does not list {} in children; add it there",
+                                                    (**resolved).qualified_name_));
+    if (child.manifest_json_.empty()) {
+      // A run that was open before manifests ends as it began.
+      auto earlier = workflows.started_before_manifests(parent.id_);
+      if (!earlier)
+        return refuse("internal_error", "the parent's lineage cannot be read");
+      if (!*earlier) {
+        auto const refused = earlier_form_refusal(std::format("bundle {}", (**resolved).qualified_name_),
+                                                  earlier_form_fields(!child.pools_.empty()), convert_command, "<folder>");
+        return refuse("manifest_form", std::string_view{refused}.substr(refused.find('\n') + 1));
+      }
+    }
     auto missing = bundles.missing_pools((**resolved).id_);
     if (!missing)
       return refuse("internal_error", "the bundle's pools cannot be read");
     if (!missing->empty())
       return refuse("pool_unavailable", std::format("the bundle names pool {}, which this host does not have", missing->front()));
-    auto contract = json::document::parse((**resolved).identity_.input_contract_json_);
-    if (!contract || validate_contract(*contract))
+    if (!child.manifest_json_.empty() &&
+        workflow::validate_contract(child.input_contract_json_, workflow::contract_subject::input))
       return refuse("internal_error", "the bundle's input contract is unusable");
     auto canonical_input = canonical(input_json);
     if (!canonical_input)
       return refuse("invalid_argument", canonical_input.error());
-    auto input = json::document::parse(*canonical_input);
-    if (!input)
-      return refuse("invalid_argument", "input is not JSON");
-    if (auto rejected = check_input(*contract, input->root()))
+    auto const exempt = child.manifest_json_.empty() ? std::span<const std::string_view>{} : options_member;
+    if (auto rejected =
+            workflow::check_contract(child.input_contract_json_, *canonical_input, workflow::contract_subject::input, exempt))
       return refuse("invalid_argument", *rejected);
-    return workflow::child_resolution{.definition_id_ = (**resolved).definition_id_, .refusal_json_ = std::nullopt};
+    auto resolution = workflow::child_resolution{.definition_id_ = (**resolved).definition_id_, .refusal_json_ = std::nullopt};
+    if (!child.manifest_json_.empty()) {
+      auto filled = fill_options(child.manifest_json_, *canonical_input);
+      if (!filled)
+        return refuse("invalid_argument", filled.error());
+      if (*filled != *canonical_input)
+        resolution.input_json_ = std::move(*filled);
+    }
+    return resolution;
   };
 }
 
@@ -927,26 +701,32 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
   if (**state == store::bundle_admission_state::retired) {
     return refuse("not_found", "host-installed workflow bundle does not exist");
   }
-  auto contract = json::document::parse(bundle.identity_.input_contract_json_);
-  if (!contract) {
-    return std::unexpected(error(error_code::invalid, "the bundle's input contract is not JSON"));
+  // Not recorded under the request: the host converts the bundle and publishes it, and the same start then runs.
+  if (bundle.identity_.manifest_json_.empty()) {
+    return std::unexpected(error(error_code::refused, earlier_form_refusal(std::format("bundle {}", bundle.qualified_name_),
+                                                                           earlier_form_fields(!bundle.identity_.pools_.empty()),
+                                                                           host.convert_command(), "<folder>")));
   }
-  if (auto unusable = validate_contract(*contract)) {
+  if (auto unusable = workflow::validate_contract(bundle.identity_.input_contract_json_, workflow::contract_subject::input)) {
     return std::unexpected(error(error_code::invalid, std::format("the bundle's input contract is unusable: {}", *unusable)));
   }
   if (!canonical_input) {
     return refuse("invalid_argument", canonical_input.error());
   }
-  auto input = json::document::parse(*canonical_input);
-  if (auto rejected = check_input(*contract, input->root())) {
+  if (auto rejected = workflow::check_contract(bundle.identity_.input_contract_json_, *canonical_input,
+                                               workflow::contract_subject::input, options_member)) {
     return refuse("invalid_argument", std::move(*rejected));
+  }
+  auto const filled_input = fill_options(bundle.identity_.manifest_json_, *canonical_input);
+  if (!filled_input) {
+    return refuse("invalid_argument", filled_input.error());
   }
   auto admitted = resolve_budget(host.budget(), request.budget_);
   if (!admitted) {
     return std::unexpected(std::move(admitted.error()));
   }
   auto const [policy, budget] = store::admission_snapshots(*admitted);
-  if (auto const ceiling = input_byte_ceiling(budget); ceiling && canonical_input->size() > *ceiling) {
+  if (auto const ceiling = input_byte_ceiling(budget); ceiling && filled_input->size() > *ceiling) {
     return refuse("resource_exhausted", "input exceeds the admitted input byte ceiling");
   }
 
@@ -975,7 +755,7 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
                               .continued_from_run_id_ = std::nullopt,
                               .history_generation_    = 0,
                               .parent_command_key_    = std::nullopt,
-                              .input_json_            = *canonical_input,
+                              .input_json_            = *filled_input,
                               .policy_snapshot_json_  = std::string{policy},
                               .budget_snapshot_json_  = std::string{budget},
                               .auto_resume_           = request.auto_resume_,
@@ -986,8 +766,8 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
                               .grants_                = bundle.identity_.grants_,
                               .effects_               = *effects},
       identity,
-      [&canonical_input](store::workflow_definition const& definition) -> std::expected<std::string, store::error> {
-        return started_payload(definition, *canonical_input);
+      [&filled_input](store::workflow_definition const& definition) -> std::expected<std::string, store::error> {
+        return started_payload(definition, *filled_input);
       },
       std::nullopt, store::new_bundle_admission{.bundle_id_ = bundle.id_, .principal_ = request.principal_});
   if (!created) {

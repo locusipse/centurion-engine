@@ -15,6 +15,8 @@ import centurion.engine.telemetry;
 import centurion.engine.workflow;
 import std;
 
+#include "manifest_testing.hpp"
+
 namespace {
 
 namespace rt = centurion::engine::runtime;
@@ -48,11 +50,8 @@ public:
   }
 };
 
-constexpr std::string_view echo_manifest =
-    R"({"schema_version":1,"name":"echo","version":1,"entry":"main.lua","lua_version":"5.5",)"
-    R"("engine_version":"lua-5.5-v2","input_contract":{"schema_version":1,"additional_properties":false,)"
-    R"("required":{"who":"string"}},"authorized_principals":["local"]})";
-
+auto const echo_manifest = centurion::engine::testing::manifest_text(
+    {.name_ = "echo", .engine_version_ = "lua-5.5-v2", .required_ = R"({"who":"string"})", .additional_ = false});
 constexpr std::string_view echo_source = "return workflow.complete(workflow.input())\n";
 
 auto open(workspace const& space) -> rt::runtime {
@@ -96,17 +95,18 @@ TEST_CASE("bundle manifests are a closed schema", "[runtime][bundle]") {
   CHECK(parsed->authorized_principals_ == std::vector<std::string>{"local"});
   CHECK(parsed->input_contract_json_.find(' ') == std::string::npos);
 
-  auto misspelled = rt::parse_bundle_manifest(R"({"schema_version":1,"name":"a","version":1,"entry":"m.lua","lua_version":"5.5",)"
-                                              R"("engine_version":"lua-5.5-v2","input_contract":{},"authorised_principals":[]})");
+  auto text = std::string{echo_manifest};
+  text.replace(text.find("authorized_principals"), 21, "authorised_principals");
+  auto misspelled = rt::parse_bundle_manifest(text);
   REQUIRE_FALSE(misspelled.has_value());
   CHECK(misspelled.error().code() == rt::error_code::invalid);
   CHECK(misspelled.error().message().find("authorised_principals") != std::string_view::npos);
 
-  auto missing = rt::parse_bundle_manifest(R"({"schema_version":1,"name":"a"})");
+  auto missing = rt::parse_bundle_manifest(R"({"schema_version":2,"name":"a"})");
   REQUIRE_FALSE(missing.has_value());
   CHECK(missing.error().message().find("version, entry") != std::string_view::npos);
 
-  CHECK_FALSE(rt::parse_bundle_manifest(R"({"schema_version":2})").has_value());
+  CHECK_FALSE(rt::parse_bundle_manifest(R"({"schema_version":3})").has_value());
   CHECK_FALSE(rt::parse_bundle_manifest("[]").has_value());
 }
 
@@ -765,10 +765,7 @@ auto with_pools(workspace const& space, std::vector<st::pool_definition> pools, 
   return std::move(*opened);
 }
 
-constexpr std::string_view pooled_manifest =
-    R"({"schema_version":1,"name":"pooled","version":1,"entry":"main.lua","lua_version":"5.5",)"
-    R"("engine_version":"lua-5.5-v12","input_contract":{"schema_version":1,"additional_properties":false,"required":{}},)"
-    R"("authorized_principals":["local"],"pools":{"build":2}})";
+auto const pooled_manifest = centurion::engine::testing::manifest_text({.name_ = "pooled", .pools_ = R"({"build":2})"});
 
 auto install_pooled(workspace const& space, rt::runtime& host, std::string_view manifest, std::string_view uses) -> void {
   space.write("bundles/pooled/bundle.json", manifest);
@@ -819,9 +816,7 @@ TEST_CASE("the host's pools are the database's, and a host that names none leave
 }
 
 TEST_CASE("a bundle's pools are checked at its start and at each call", "[runtime][pool][bundle]") {
-  CHECK_FALSE(rt::parse_bundle_manifest(
-                  R"({"schema_version":1,"name":"a","version":1,"entry":"m.lua","lua_version":"5.5",)"
-                  R"("engine_version":"lua-5.5-v12","input_contract":{},"authorized_principals":[],"pools":{"build":0}})")
+  CHECK_FALSE(rt::parse_bundle_manifest(centurion::engine::testing::manifest_text({.name_ = "a", .pools_ = R"({"build":0})"}))
                   .has_value());
   workspace      space;
   work_extension work;
@@ -878,10 +873,8 @@ TEST_CASE("a bundle's pools are checked at its start and at each call", "[runtim
   SECTION("a pool the manifest doesn't state fails the run") {
     fails_with(pooled_manifest, "{disk = 1}", "states no use of pool disk");
   }
-  SECTION("a bundle without a pools line can't use pools") {
-    auto manifest = std::string{pooled_manifest};
-    manifest.erase(manifest.find(R"(,"pools")"), std::string_view{R"(,"pools":{"build":2})"}.size());
-    fails_with(manifest, "{build = 1}", "states no use of pool build");
+  SECTION("a bundle that states no pools can't use one") {
+    fails_with(centurion::engine::testing::manifest_text({.name_ = "pooled"}), "{build = 1}", "states no use of pool build");
   }
   SECTION("a pool the database doesn't have fails the run") {
     fails_with(pooled_manifest, "{nothing = 1}", "there is no pool named nothing");
@@ -1121,15 +1114,12 @@ TEST_CASE("a child run is held to its own bundle's pools", "[runtime][pool][bund
   workspace      space;
   work_extension work;
   auto const     manifest = [](std::string_view name, std::string_view pools) {
-    return std::format(R"({{"schema_version":1,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5",)"
-                       R"("engine_version":"lua-5.5-v12","input_contract":{{"schema_version":1,"additional_properties":true,)"
-                       R"("required":{{}}}},"authorized_principals":["local"]{}}})",
-                       name, pools);
+    return centurion::engine::testing::manifest_text({.name_ = name, .pools_ = pools, .children_ = R"(["leaf@1"])"});
   };
-  space.write("bundles/leaf/bundle.json", manifest("leaf", R"(,"pools":{"build":1})"));
+  space.write("bundles/leaf/bundle.json", manifest("leaf", R"({"build":1})"));
   space.write("bundles/leaf/main.lua",
               "return workflow.complete(workflow.activity('a', 'test.work@1', '{}', {uses = {build = 1}}))\n");
-  space.write("bundles/tree/bundle.json", manifest("tree", ""));
+  space.write("bundles/tree/bundle.json", manifest("tree", "{}"));
   space.write("bundles/tree/main.lua", "return workflow.complete(workflow.child('one', 'leaf', '{}'))\n");
   auto const finished = [&space, &work](std::vector<st::pool_definition> pools) {
     auto host = with_pools(space, std::move(pools), work);
