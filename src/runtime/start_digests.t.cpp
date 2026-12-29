@@ -322,3 +322,18 @@ TEST_CASE("an installed bundle's digests can be read outside a start, and match 
   CHECK(rt::read_installed_content(host, "mine/top", 2, "local").error().code() == rt::error_code::not_found);
   CHECK(rt::read_installed_content(host, "mine/top", 1, "stranger").error().code() == rt::error_code::not_found);
 }
+
+TEST_CASE("only 64 lowercase hexadecimal characters are a stored digest", "[runtime][bundle][digest]") {
+  auto const read = [](std::string capabilities) {
+    auto definition               = st::workflow_definition{};
+    definition.source_            = "return 1";
+    definition.capabilities_json_ = std::move(capabilities);
+    return rt::installed_content_sha256(definition, "{}");
+  };
+  auto const good = std::string(64, 'a');
+  CHECK(read(std::format(R"({{"content_sha256":"{}"}})", good)) == good);
+  CHECK(read(R"({"content_sha256":"zz\u001b"})").empty());
+  CHECK(read(std::format(R"({{"content_sha256":"{}"}})", std::string(63, 'a'))).empty());
+  CHECK(read(std::format(R"({{"content_sha256":"{}"}})", std::string(64, 'A'))).empty());
+  CHECK(read(R"({"content_sha256":7})").empty());
+}
