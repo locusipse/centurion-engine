@@ -182,12 +182,14 @@ export struct child_resolution {
 };
 
 /**
- * @brief Resolves a workflow reference for a parent run: name to definition, authorization and input contract.
+ * @brief Resolves a workflow reference for a parent run: name to definition, authorization, input contract and needs.
  *
- * Called only when a command is first recorded, never on replay.
+ * `grant_names` are the capabilities the command keeps for the child; without them the child holds all its parent
+ * holds. Called only when a command is first recorded, never on replay.
  */
-export using child_resolver = std::function<child_resolution(const store::workflow_run& parent, std::string_view workflow_ref,
-                                                             std::string_view input_json)>;
+export using child_resolver =
+    std::function<child_resolution(const store::workflow_run& parent, std::string_view workflow_ref, std::string_view input_json,
+                                   const std::optional<std::vector<std::string>>& grant_names)>;
 
 /** @brief New normalized durable interaction emitted by deterministic evaluation. */
 export struct interaction_command {
@@ -440,8 +442,8 @@ export class workflow_worker {
 
   auto execute(std::shared_ptr<execution_state> state) -> async::task<void>;
   // Resolves one child workflow reference through the configured resolver, refusing when there is none.
-  auto resolve_child(const store::workflow_run& parent, std::string_view workflow_ref, std::string_view input_json) const
-      -> child_resolution;
+  auto resolve_child(const store::workflow_run& parent, std::string_view workflow_ref, std::string_view input_json,
+                     const std::optional<std::vector<std::string>>& grant_names) const -> child_resolution;
 
 public:
   /** @brief Workflow workers cannot be copied. */

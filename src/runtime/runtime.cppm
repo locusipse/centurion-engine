@@ -501,6 +501,13 @@ auto earlier_form_fields(bool states_pools) -> std::vector<std::string_view>;
 /// refused.
 auto fill_options(std::string_view manifest_json, std::string_view input_json) -> std::expected<std::string, std::string>;
 
+/// Fills the blanks of a bundle's `needs`: each `{"from_input": field}` in a grant's limits becomes the input's string.
+/// @param needs The bundle's grants, as installed.
+/// @param input_json The start's input, already checked against the input contract.
+/// @return The grants the run holds, or why one cannot be filled.
+auto fill_blanks(std::span<const store::capability_grant> needs, std::string_view input_json)
+    -> std::expected<std::vector<store::capability_grant>, std::string>;
+
 /// Whether a manifest's `children` names a bundle.
 /// @param manifest_json The manifest.
 /// @param qualified_name The bundle, as `name@version`.

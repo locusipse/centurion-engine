@@ -565,9 +565,9 @@ auto install_bundles(store::bundle_repository& bundles, std::filesystem::path co
 
 auto make_child_resolver(store::bundle_repository& bundles, store::workflow_repository& workflows, std::string convert_command)
     -> workflow::child_resolver {
-  return [&bundles, &workflows,
-          convert_command = std::move(convert_command)](store::workflow_run const& parent, std::string_view reference,
-                                                        std::string_view input_json) -> workflow::child_resolution {
+  return [&bundles, &workflows, convert_command = std::move(convert_command)](
+             store::workflow_run const& parent, std::string_view reference, std::string_view input_json,
+             std::optional<std::vector<std::string>> const& grant_names) -> workflow::child_resolution {
     auto const refuse = [](std::string_view code, std::string_view message) {
       json::writer out;
       out.begin_object();
@@ -631,6 +631,27 @@ auto make_child_resolver(store::bundle_repository& bundles, store::workflow_repo
         auto const refused = earlier_form_refusal(std::format("bundle {}", (**resolved).qualified_name_),
                                                   earlier_form_fields(!child.pools_.empty()), convert_command, "<folder>");
         return refuse("manifest_form", std::string_view{refused}.substr(refused.find('\n') + 1));
+      }
+    }
+    // A child that states a need its parent does not give it is refused here, before it does any work. Only the
+    // capability's name is compared. A run from before manifests ends as it began.
+    if (!child.manifest_json_.empty() && !child.grants_.empty()) {
+      auto earlier = workflows.started_before_manifests(parent.id_);
+      if (!earlier)
+        return refuse("internal_error", "the parent's lineage cannot be read");
+      auto held = workflows.grants(parent.id_);
+      if (!held)
+        return refuse("internal_error", "the parent's grants cannot be read");
+      auto const holds = [&held](std::string const& name) {
+        return std::ranges::contains(*held, name, &store::capability_grant::capability_);
+      };
+      // A start that names a grant the parent does not hold is refused for that, where the grants are narrowed.
+      if (!*earlier && (!grant_names || std::ranges::all_of(*grant_names, holds))) {
+        for (auto const& need : child.grants_) {
+          if (!holds(need.capability_) || (grant_names && !std::ranges::contains(*grant_names, need.capability_)))
+            return refuse("child_needs", std::format("{} needs {}, which its parent does not give it",
+                                                     (**resolved).qualified_name_, need.capability_));
+        }
       }
     }
     auto missing = bundles.missing_pools((**resolved).id_);
@@ -754,8 +775,13 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
               std::format("pool_unavailable\nthe bundle names pool {}, which this host does not have", missing->front())));
   }
 
-  // A start through the bundle requests exactly the bundle's grants, subject to the host's policy.
-  if (auto admitted_grants = host.admit_grants(request.principal_, bundle.identity_.grants_); !admitted_grants) {
+  // A start through the bundle requests exactly the bundle's grants, their blanks filled from the input, subject to
+  // the host's policy.
+  auto const needs = fill_blanks(bundle.identity_.grants_, *filled_input);
+  if (!needs) {
+    return refuse("invalid_argument", needs.error());
+  }
+  if (auto admitted_grants = host.admit_grants(request.principal_, *needs); !admitted_grants) {
     return std::unexpected(std::move(admitted_grants.error()));
   }
 
@@ -776,7 +802,7 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
                               .correlation_id_        = run_id,
                               .started_payload_json_  = {},
                               .created_at_            = utc_now(),
-                              .grants_                = bundle.identity_.grants_,
+                              .grants_                = *needs,
                               .effects_               = *effects},
       identity,
       [&filled_input](store::workflow_definition const& definition) -> std::expected<std::string, store::error> {
