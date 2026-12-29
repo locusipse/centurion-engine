@@ -1266,3 +1266,18 @@ TEST_CASE("a refusal after a request was sent says that it may have been carried
     }
   }
 }
+
+// Waits out the client's own limit on a response, so it takes about half a minute.
+TEST_CASE("a request a daemon never answers may have been carried out, and the command says how to see", "[cli][daemon-mode]") {
+  workspace space;
+  auto      daemon  = answering_daemon{space, current_greeting(), [](wire::request const&, wire::welcome&) {
+                                    std::this_thread::sleep_for(std::chrono::seconds{31});
+                                  }};
+  auto const silent = invoke(space, {"--principal", "other", "run", "cancel", "r-1"});
+  INFO(silent.err_);
+  CHECK(silent.code_ == static_cast<int>(cmdlib::exit_code::failure));
+  CHECK(silent.err_.contains("may have been carried out"));
+  CHECK(silent.err_.contains(
+      std::format("`run history r-1 --database {} --principal other`", space.path("engine.db"))));
+  CHECK(daemon.asked().size() == 1);
+}
