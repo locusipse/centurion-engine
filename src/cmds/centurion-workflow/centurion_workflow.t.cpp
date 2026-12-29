@@ -3,6 +3,8 @@
 // waiting run, export a run, and the exit codes scripts branch on.
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 import centurion.engine.client;
@@ -11,6 +13,8 @@ import centurion.engine.commands;
 import centurion.engine.runtime;
 import centurion.engine.store;
 import centurion.engine.transport;
+import centurion.engine.version;
+import centurion.engine.wire;
 import etcli;
 import std;
 
@@ -951,4 +955,136 @@ TEST_CASE("a held run is listed as one, cannot be answered, and exports", "[cli]
   auto const replayed = invoke(space, {"--json", "run", "replay", run_id});
   CHECK(replayed.code_ == 0);
   CHECK(replayed.out_.find(R"("verdict":"consistent")") != std::string::npos);
+}
+
+namespace {
+
+namespace wire = centurion::engine::wire;
+
+// A daemon that only answers `hello`, with the welcome it is given, and keeps every operation it is asked for. It holds
+// the database's daemon lock, so commands under `join` come to it.
+class answering_daemon {
+  std::filesystem::path                                    _socket;
+  std::optional<centurion::engine::transport::daemon_lock> _lock;
+  int                                                      _listener{-1};
+  std::mutex                                               _mutex;
+  std::vector<std::string>                                 _asked;
+  std::jthread                                             _thread;
+
+  void serve(int connection, wire::welcome const& greeting) {
+    auto reader = wire::frame_reader{};
+    auto buffer = std::array<char, 4096>{};
+    for (;;) {
+      auto const got = ::recv(connection, buffer.data(), buffer.size(), 0);
+      if (got <= 0) {
+        return;
+      }
+      reader.feed(std::string_view{buffer.data(), static_cast<std::size_t>(got)});
+      for (auto frame = reader.next(); frame && *frame; frame = reader.next()) {
+        auto const message = wire::parse_client_message(**frame);
+        if (!message) {
+          return;
+        }
+        if (auto const* asked = std::get_if<wire::request>(&*message)) {
+          auto const held = std::lock_guard{_mutex};
+          _asked.push_back(asked->op_);
+          return;
+        }
+        if (std::holds_alternative<wire::hello>(*message)) {
+          auto const sent = wire::encode_frame(*wire::encode(wire::server_message{greeting}));
+          static_cast<void>(::send(connection, sent->data(), sent->size(), 0));
+        }
+      }
+    }
+  }
+
+public:
+  answering_daemon(workspace const& space, wire::welcome greeting) : _socket(space.path("engine.db.sock")) {
+    auto lock = centurion::engine::transport::daemon_lock::acquire(space.path("engine.db"));
+    REQUIRE(lock.has_value());
+    _lock.emplace(std::move(*lock));
+    std::filesystem::remove(_socket);
+    auto address       = ::sockaddr_un{};
+    address.sun_family = AF_UNIX;
+    auto const name    = _socket.string();
+    REQUIRE(name.size() < sizeof address.sun_path);
+    std::ranges::copy(name, address.sun_path);
+    _listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    REQUIRE(::bind(_listener, reinterpret_cast<::sockaddr const*>(&address), sizeof address) == 0);
+    REQUIRE(::listen(_listener, 8) == 0);
+    _thread = std::jthread{[this, greeting = std::move(greeting)] {
+      for (;;) {
+        auto const connection = ::accept(_listener, nullptr, nullptr);
+        if (connection < 0) {
+          return;
+        }
+        serve(connection, greeting);
+        ::close(connection);
+      }
+    }};
+  }
+  answering_daemon(answering_daemon const&)                    = delete;
+  auto operator=(answering_daemon const&) -> answering_daemon& = delete;
+  ~answering_daemon() {
+    ::shutdown(_listener, SHUT_RDWR);
+    ::close(_listener);
+    std::filesystem::remove(_socket);
+  }
+  [[nodiscard]] auto asked() -> std::vector<std::string> {
+    auto const held = std::lock_guard{_mutex};
+    return _asked;
+  }
+};
+
+auto own_server() -> std::string {
+  return std::format("centurion-engine {}", centurion::engine::version::to_string(centurion::engine::version::current));
+}
+
+} // namespace
+
+TEST_CASE("a command that changes something sends nothing to a daemon of another program or schema", "[cli][daemon-mode]") {
+  struct daemon_of {
+    std::string   what_;
+    std::string   server_;
+    std::uint64_t schema_;
+  };
+  auto const current  = centurion::engine::store::schema_version();
+  auto const daemons  = std::vector<daemon_of>{{"another version", "centurion-engine 0.0.0", current},
+                                               {"says no schema", own_server(), 0},
+                                               {"an older schema", own_server(), current - 1},
+                                               {"a newer schema", own_server(), current + 1}};
+  auto const commands = std::vector<std::vector<std::string>>{{"script", "run", "echo.lua", "--input", "{}"},
+                                                              {"script", "run", "echo.lua", "--input", "{}", "--wait"},
+                                                              {"run", "start", "greet", "--input", "{}"},
+                                                              {"interaction", "answer", "i-1", "approve"},
+                                                              {"run", "signal", "r-1", "proceed"},
+                                                              {"run", "pause", "r-1"},
+                                                              {"run", "resume", "r-1"},
+                                                              {"run", "cancel", "r-1"}};
+  for (auto const& each : daemons) {
+    for (auto const* mode : {"join", "auto"}) {
+      for (auto words : commands) {
+        workspace space;
+        space.write("echo.lua", "return workflow.complete(workflow.input())");
+        if (words.front() == "script") {
+          words[2] = space.path("echo.lua");
+        }
+        words.insert(words.begin(), {"--daemon", mode});
+        auto daemon = answering_daemon{space, wire::welcome{.engine_    = "0",
+                                                            .principal_ = "local",
+                                                            .ops_       = {},
+                                                            .limits_    = {},
+                                                            .server_    = each.server_,
+                                                            .contracts_ = centurion::engine::transport::contracts_digest({}),
+                                                            .schema_    = each.schema_}};
+        auto const refused = invoke(space, words);
+        INFO(each.what_ << ' ' << mode << ' ' << words[2] << ' ' << words[3] << ": " << refused.err_);
+        CHECK(refused.code_ == static_cast<int>(cmdlib::exit_code::failure));
+        CHECK(refused.err_.contains(std::format("serve stop --database {}", space.path("engine.db"))));
+        CHECK(daemon.asked().empty());
+        // Nothing was made beside the daemon's lock and socket either.
+        CHECK_FALSE(std::filesystem::exists(space.path("engine.db")));
+      }
+    }
+  }
 }

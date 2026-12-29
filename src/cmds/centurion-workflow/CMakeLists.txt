@@ -14,6 +14,8 @@ centurion_engine_add_executable(centurion_workflow
     centurion_engine::telemetry
   TEST_DEPS
     SQLite::SQLite3
+    centurion_engine::version
+    centurion_engine::wire
     etcli::etcli
     centurion_engine::client
     centurion_engine::scheduler

@@ -106,6 +106,13 @@ TEST_CASE("a welcome names its server and contracts, and one from an older daemo
   REQUIRE(older.has_value());
   CHECK(std::get<wire::welcome>(*older).server_.empty());
   CHECK(std::get<wire::welcome>(*older).contracts_.empty());
+  CHECK(std::get<wire::welcome>(*older).schema_ == 0);
+  auto const with_schema =
+      encoded(wire::welcome{.protocol_ = 1, .engine_ = "0.1.0", .principal_ = "app", .ops_ = {}, .limits_ = {}, .schema_ = 15});
+  CHECK(with_schema.find(R"("schema":15)") != std::string::npos);
+  auto read_back = wire::parse_server_message(with_schema);
+  REQUIRE(read_back.has_value());
+  CHECK(std::get<wire::welcome>(*read_back).schema_ == 15);
   CHECK(
       encoded(*older) ==
       R"({"type":"welcome","protocol":1,"engine":"0.1.0","principal":"app","ops":[],"limits":{"max_frame_bytes":8388608,"max_in_flight":64}})");

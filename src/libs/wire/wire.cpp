@@ -127,6 +127,9 @@ struct server_encoder {
     if (!value.contracts_.empty()) {
       out_.key("contracts").value(value.contracts_);
     }
+    if (value.schema_ != 0) {
+      out_.key("schema").value(value.schema_);
+    }
   }
   auto operator()(response const& value) const -> void {
     out_.key("type").value("response").key("id").value(value.id_);
@@ -461,7 +464,8 @@ auto parse_server_message(std::string_view body) -> std::expected<server_message
                           .ops_       = {},
                           .limits_    = {},
                           .server_    = {},
-                          .contracts_ = {}};
+                          .contracts_ = {},
+                          .schema_    = 0};
     for (auto const op : *ops) {
       auto name = op.get<std::string>();
       if (!name) {
@@ -484,6 +488,11 @@ auto parse_server_message(std::string_view body) -> std::expected<server_message
     }
     result.server_    = std::move(*server);
     result.contracts_ = std::move(*contracts);
+    auto schema       = read_or<std::uint64_t>(root, "schema", 0);
+    if (!schema) {
+      return std::unexpected(schema.error());
+    }
+    result.schema_ = *schema;
     return result;
   }
   if (frame->type_ == "response") {
