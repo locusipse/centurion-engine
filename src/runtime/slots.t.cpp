@@ -731,3 +731,76 @@ TEST_CASE("a slot that runs longer than its lease finishes under the scheduler's
   CHECK(host.read(id).status_ == st::run_status::completed);
   CHECK(host.attempts(id) == "1");
 }
+
+// Runs the slot's code in a process of its own, which must end by itself, then opens the database again: the run has
+// failed in the ordinary way, and the next run goes on.
+auto fails_and_the_next_goes_on(std::string_view source) -> void {
+  workspace space;
+  space.bundle("build", "workflow.complete(workflow.slot('one', 'check', [[{\"unit\":\"a\"}]]))", {.slots_ = slots});
+  auto const report = space.path() / "run-id";
+  auto const child  = ::fork();
+  REQUIRE(child >= 0);
+  if (child == 0) {
+    engine host(space);
+    std::ofstream(report) << host.start("build", check_code(source), "hostile") << std::flush;
+    static_cast<void>(host.host_->drain());
+    host.run_to_the_end(host.rows("SELECT id FROM workflow_runs").at(0));
+    ::_exit(0);
+  }
+  int status = 0;
+  REQUIRE(::waitpid(child, &status, 0) == child);
+  REQUIRE(WIFEXITED(status));
+  CHECK(WEXITSTATUS(status) == 0);
+  engine host(space);
+  REQUIRE(host.host_->recover().has_value());
+  auto id = std::string{};
+  std::ifstream(report) >> id;
+  CHECK(host.read(id).status_ == st::run_status::failed);
+  CHECK(host.attempts(id) == "1");
+  host.consistent(id);
+  auto const next = host.start("build", check_code(good), "next");
+  CHECK(contains(host.result(next), R"({"checks":["first:a"]})"));
+}
+
+TEST_CASE("an error value that raises when it is read fails the run and no more", "[runtime][slot][hostile]") {
+  for (std::string_view const source : {
+           R"lua(error(setmetatable({}, { __index = function() error("x") end })))lua",
+           R"lua(error(setmetatable({ code = "c" }, { __index = function() error("x") end })))lua",
+           R"lua(error(setmetatable({}, { __index = function(t) return t.more end })))lua",
+           R"lua(error(setmetatable({}, { __tostring = function() error("x") end, __name = 7, __len = error })))lua",
+           R"lua(local t <close> = setmetatable({}, { __close = function()
+  error(setmetatable({}, { __index = function() error("x") end }))
+end }) error("first"))lua",
+           R"lua(xpcall(error, function() error(setmetatable({}, { __index = error })) end)
+error(setmetatable({}, { __index = error })))lua",
+       }) {
+    INFO(source);
+    fails_and_the_next_goes_on(source);
+  }
+}
+
+TEST_CASE("an error value of any kind fails the run and no more", "[runtime][slot][hostile]") {
+  for (std::string_view const source : {
+           "error()",
+           "error(true)",
+           "error(1.5)",
+           "error(json.null)",
+           "error(error)",
+           "error('\\255\\254')",
+           "error({ code = '\\255', message = '\\255' })",
+           "error({ code = 'a\\0b', message = 'c\\0d' })",
+           "local t = {} t.code = t error(t)",
+           "error(string.rep('x', 40 * 1024 * 1024))",
+           "local keep = string.rep('x', 60 * 1024 * 1024) error({ code = 'mine', message = keep })",
+           "local keep = {} while true do keep[#keep + 1] = string.rep('x', 1024 * 1024) .. #keep end",
+           "local function deeper() local x = deeper() return x end return deeper()",
+           "local t = {} t.t = t return { checks = t }",
+           "local t = {} for i = 1, 100000 do t = { t } end return { checks = t }",
+           "return setmetatable({}, { __index = error, __len = error, __pairs = error })",
+           "return { checks = function() end }",
+       }) {
+    INFO(source);
+    fails_and_the_next_goes_on(source);
+  }
+}
+
