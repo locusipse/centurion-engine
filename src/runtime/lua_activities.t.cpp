@@ -639,6 +639,15 @@ TEST_CASE("a Lua activity's error text is cut at 4096 bytes, on a whole characte
   CHECK(text.ends_with("\u00e9 [cut]"));
 }
 
+TEST_CASE("a Lua activity's error text that is not UTF-8 is kept, within the limit", "[runtime][lua_activity]") {
+  auto h = harness{"error(string.rep('\\255', 100000), 0)"};
+  static_cast<void>(h.run());
+  auto const text = h.rows("SELECT json_extract(error_json, '$.message') FROM activities").at(0);
+  CHECK(text.size() <= 4096U);
+  CHECK(text.starts_with("\xef\xbf\xbd\xef\xbf\xbd"));
+  CHECK(text.ends_with("\xef\xbf\xbd [cut]"));
+}
+
 TEST_CASE("a Lua activity's code is pinned at its first attempt", "[runtime][lua_activity]") {
   harness test(R"lua(return { ok = true })lua");
   REQUIRE(test.run().run_->status_ == st::run_status::completed);

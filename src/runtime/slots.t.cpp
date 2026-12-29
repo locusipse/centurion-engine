@@ -82,6 +82,10 @@ public:
       std::raise(SIGKILL); // This process only: no close, no checkpoint.
     }
     _journal->add(_descriptor.name_);
+    if (_descriptor.name_ == "garbled") {
+      co_return std::unexpected(
+          cap::capability_failure{.code_ = "garbled", .message_ = "no \xff tool", .retryable_ = false});
+    }
     co_return cap::capability_result{.value_    = json::document::parse("{}").value(),
                                      .recorded_ = json::document::parse("{}").value()};
   }
@@ -134,7 +138,8 @@ struct engine {
                                    std::make_shared<counted>("die.again", cap::call_default::run_again, seen_),
                                    std::make_shared<counted>("die.once", cap::call_default::once, seen_),
                                    std::make_shared<counted>("secret", cap::call_default::run_again, seen_),
-                                   std::make_shared<counted>("slow", cap::call_default::run_again, seen_)};
+                                   std::make_shared<counted>("slow", cap::call_default::run_again, seen_),
+                                   std::make_shared<counted>("garbled", cap::call_default::run_again, seen_)};
     auto opened                 = rt::runtime::open(std::move(options));
     INFO((opened ? std::string_view{} : opened.error().message()));
     REQUIRE(opened.has_value());
@@ -145,11 +150,15 @@ struct engine {
     REQUIRE(installed.has_value());
   }
 
+  // What the next starts set for a parked step; empty leaves it to wait for a person.
+  std::optional<milliseconds> park_timeout_{};
+
   auto begin(std::string name, std::vector<rt::slot_code> code, std::string key = "k")
       -> std::expected<st::workflow_run, rt::error> {
     return rt::start_bundle_run(
         *host_, rt::bundle_start{
-                    .name_ = std::move(name), .principal_ = "local", .request_key_ = std::move(key), .slots_ = std::move(code)});
+                    .name_ = std::move(name), .principal_ = "local", .request_key_ = std::move(key),
+                                    .effects_ = {.park_timeout_ = park_timeout_}, .slots_ = std::move(code)});
   }
 
   auto start(std::string name, std::vector<rt::slot_code> code, std::string key = "k") -> std::string {
@@ -254,12 +263,14 @@ auto contains(std::string_view text, std::string_view part) -> bool {
 
 // Kills a process that started a run of `build` with @p source while the slot's call is under way, and returns the
 // run's ID. The fork is made before any database is open.
-auto killed_in_the_call(workspace const& space, std::string_view source) -> std::string {
+auto killed_in_the_call(workspace const& space, std::string_view source, std::optional<milliseconds> park_timeout = {})
+    -> std::string {
   auto const report = space.path() / "run-id";
   auto const child  = ::fork();
   REQUIRE(child >= 0);
   if (child == 0) {
     engine host(space, true);
+    host.park_timeout_ = park_timeout;
     std::ofstream(report) << host.start("build", check_code(source));
     host.drain();
     ::_exit(1);
@@ -276,6 +287,12 @@ auto killed_in_the_call(workspace const& space, std::string_view source) -> std:
 }
 
 } // namespace
+
+// Completes with the slot's result, or with the failure it returned.
+constexpr std::string_view tried = R"lua(
+local got, failed = workflow.try_slot("one", "check", [[{"unit":"a"}]])
+return workflow.complete(got or failed)
+)lua";
 
 TEST_CASE("a slot runs the code its run was started with, and a run without takes its own step", "[runtime][slot]") {
   workspace space;
@@ -327,6 +344,19 @@ TEST_CASE("a command a restart cut off waits for a person, unless the code says 
     CHECK(host.rows(std::format("SELECT status FROM activities WHERE run_id = '{}'", id)) ==
           std::vector<std::string>{"reconciliation_required"});
     CHECK(host.read(id).status_ != st::run_status::completed);
+  }
+  SECTION("it waits for try_slot too") {
+    workspace space;
+    space.bundle("build", tried, {.needs_ = R"([{"capability":"die.once"}])", .slots_ = slots});
+    auto const id = killed_in_the_call(space, code("{}"));
+    engine     host(space);
+    REQUIRE(host.host_->recover().has_value());
+    host.drain();
+    std::this_thread::sleep_for(milliseconds{100});
+    host.drain();
+    CHECK(host.rows(std::format("SELECT status FROM activities WHERE run_id = '{}'", id)) ==
+          std::vector<std::string>{"reconciliation_required"});
+    CHECK(host.read(id).status_ == st::run_status::waiting_activity);
   }
   SECTION("repeated when the code says so") {
     workspace space;
@@ -528,12 +558,6 @@ TEST_CASE("a bundle that can call a slot states both its contracts", "[runtime][
   // A bundle on an earlier surface cannot call a slot, and installs as before.
   CHECK(parse("lua-5.5-v12", loose).has_value());
 }
-
-// Completes with the slot's result, or with the failure it returned.
-constexpr std::string_view tried = R"lua(
-local got, failed = workflow.try_slot("one", "check", [[{"unit":"a"}]])
-return workflow.complete(got or failed)
-)lua";
 
 TEST_CASE("try_slot returns a failed step with its code, message and kind, and the run goes on", "[runtime][slot]") {
   struct broken {
@@ -803,3 +827,62 @@ TEST_CASE("an error value of any kind fails the run and no more", "[runtime][slo
     fails_and_the_next_goes_on(source);
   }
 }
+
+TEST_CASE("try_slot returns a step whose park timed out, recorded, replayed and after a restart", "[runtime][slot]") {
+  workspace space;
+  // The second step makes the run be evaluated again over the first one's recorded failure.
+  space.bundle("build", R"lua(
+local first, failed = workflow.try_slot("one", "check", [[{"unit":"a"}]])
+local second = workflow.slot("two", "check", [[{"unit":"b"}]])
+return workflow.complete(json.encode({ first = first == nil and json.decode(failed) or first, second = json.decode(second) }))
+)lua",
+               {.needs_ = R"([{"capability":"die.once"}])", .slots_ = slots});
+  auto const id = killed_in_the_call(space, R"lua(
+if input.unit == "a" then capability.call("die.once", {}) end
+return { checks = { input.unit } }
+)lua",
+                                     milliseconds{200});
+  {
+    engine host(space);
+    REQUIRE(host.host_->recover().has_value());
+    host.drain();
+    CHECK(host.rows("SELECT status FROM activities") == std::vector<std::string>{"reconciliation_required"});
+  }
+  std::this_thread::sleep_for(milliseconds{300});
+  {
+    engine host(space);
+    REQUIRE(host.host_->recover().has_value());
+    auto const got = host.result(id);
+    CHECK(contains(got, R"("code":"effect_outcome_unknown")"));
+    CHECK(contains(got, R"("kind":"error")"));
+    CHECK(contains(got, "past the park timeout"));
+    CHECK(contains(got, R"("checks":["b"])"));
+    CHECK(host.seen_->count("die.once") == 0U);
+  }
+  engine host(space);
+  host.consistent(id);
+}
+
+TEST_CASE("an error text that is not UTF-8 keeps what it says", "[runtime][slot]") {
+  struct garbled {
+    std::string_view source;
+    std::string_view says;
+  };
+  for (auto const& each : {
+           garbled{R"lua(error("bad \255 byte", 0))lua", "bad \xef\xbf\xbd byte"},
+           garbled{R"lua(error({ code = "c\255", message = "cut \226\130 short" }))lua", "cut \xef\xbf\xbd\xef\xbf\xbd short"},
+           garbled{R"lua(error({ code = "c\255", message = "m" }))lua", "\"code\":\"c\xef\xbf\xbd\""},
+           garbled{R"lua(capability.call("garbled", {}))lua", "no \xef\xbf\xbd tool"},
+       }) {
+    INFO(each.source);
+    workspace space;
+    space.bundle("build", tried, {.needs_ = R"([{"capability":"garbled"}])", .slots_ = slots});
+    engine     host(space);
+    auto const id  = host.start("build", check_code(each.source));
+    auto const got = host.result(id);
+    CHECK(contains(got, each.says));
+    CHECK(contains(got, R"("kind":"error")"));
+    host.consistent(id);
+  }
+}
+
