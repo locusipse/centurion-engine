@@ -2,8 +2,8 @@
 // temporary database: install a bundle, run it, replay it (and an edited source), control a
 // waiting run, export a run, and the exit codes scripts branch on.
 #include <catch2/catch_test_macros.hpp>
-#include <sqlite3.h>
 #include <poll.h>
+#include <sqlite3.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -1119,8 +1119,7 @@ TEST_CASE("a command that changes something sends nothing to a daemon it must no
   }
 }
 
-TEST_CASE("under join, a daemon of another program and one schema starts, controls and refuses as before",
-          "[cli][daemon-mode]") {
+TEST_CASE("under join, a daemon of another program and one schema starts, controls and refuses as before", "[cli][daemon-mode]") {
   workspace space;
   auto const [interaction_id, signal_run] = waiting_runs(space);
   space.write("bundles/greet/bundle.json", manifest);
@@ -1177,8 +1176,7 @@ auto times(std::string const& text, std::string_view part) -> std::size_t {
 
 } // namespace
 
-TEST_CASE("a request a daemon carried out and never answered is not carried out again in this process",
-          "[cli][daemon-mode]") {
+TEST_CASE("a request a daemon carried out and never answered is not carried out again in this process", "[cli][daemon-mode]") {
   namespace rt = centurion::engine::runtime;
   workspace space;
   auto const [interaction_id, signal_run] = waiting_runs(space);
@@ -1253,9 +1251,9 @@ TEST_CASE("a refusal after a request was sent says that it may have been carried
     for (auto const& [command, shows] : commands) {
       workspace space;
       // The daemon takes the request and is then one of an older program.
-      auto daemon = answering_daemon{space, current_greeting(),
-                                     [](wire::request const&, wire::welcome& next) { next.schema_ = 0; }};
-      auto words  = command;
+      auto daemon =
+          answering_daemon{space, current_greeting(), [](wire::request const&, wire::welcome& next) { next.schema_ = 0; }};
+      auto words = command;
       words.insert(words.begin(), {"--daemon", mode});
       auto const refused = invoke(space, words);
       INFO(mode << ' ' << command[1] << ": " << refused.err_);
@@ -1269,15 +1267,14 @@ TEST_CASE("a refusal after a request was sent says that it may have been carried
 
 // Waits out the client's own limit on a response, so it takes about half a minute.
 TEST_CASE("a request a daemon never answers may have been carried out, and the command says how to see", "[cli][daemon-mode]") {
-  workspace space;
-  auto      daemon  = answering_daemon{space, current_greeting(), [](wire::request const&, wire::welcome&) {
-                                    std::this_thread::sleep_for(std::chrono::seconds{31});
-                                  }};
+  workspace  space;
+  auto       daemon = answering_daemon{space, current_greeting(), [](wire::request const&, wire::welcome&) {
+                                   std::this_thread::sleep_for(std::chrono::seconds{31});
+                                       }};
   auto const silent = invoke(space, {"--principal", "other", "run", "cancel", "r-1"});
   INFO(silent.err_);
   CHECK(silent.code_ == static_cast<int>(cmdlib::exit_code::failure));
   CHECK(silent.err_.contains("may have been carried out"));
-  CHECK(silent.err_.contains(
-      std::format("`run history r-1 --database {} --principal other`", space.path("engine.db"))));
+  CHECK(silent.err_.contains(std::format("`run history r-1 --database {} --principal other`", space.path("engine.db"))));
   CHECK(daemon.asked().size() == 1);
 }

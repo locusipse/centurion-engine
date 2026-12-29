@@ -184,8 +184,8 @@ auto connect_for(context& invocation) -> std::expected<std::optional<client::con
   }
   // join: the daemon that holds the lock, if it serves this program's schema: it is told apart before anything is
   // sent, since only what follows the request, reading the database, meets the schema. Its name, version and contracts
-  // may differ: another program's daemon of one schema serves this one. One that holds it but doesn't answer yet is starting or retiring:
-  // wait for it to answer, or for its lock to go, and then act in-process.
+  // may differ: another program's daemon of one schema serves this one. One that holds it but doesn't answer yet is starting or
+  // retiring: wait for it to answer, or for its lock to go, and then act in-process.
   auto const deadline = std::chrono::steady_clock::now() + invocation.daemon_.wait_;
   while (true) {
     if (!transport::served_by(database)) {
@@ -218,20 +218,21 @@ struct answered {
   std::string        result_;
 };
 
-// Says, after a refusal that follows a request which was sent and not answered, that the request may have been carried
-// out, and which command shows it.
+// Says, after an error that follows a request which was sent and not answered, that the request may have been carried
+// out, and which command shows it, for the same database and principal.
 auto say_may_have_run(context& invocation, std::string_view op, std::string const& args_json) -> void {
   auto shows = std::string{"interaction list"};
   if (op.starts_with("run.start")) {
     shows = "run list --all";
   } else if (op.starts_with("run.")) {
     auto const document = json::document::parse(args_json);
-    auto const run      = document ? document->at_key("run_id").and_then([](json::value found) { return found.get<std::string>(); })
-                                   : std::unexpected(document.error());
-    shows = run ? std::format("run history {}", *run) : std::string{"run list --all"};
+    auto const run = document ? document->at_key("run_id").and_then([](json::value found) { return found.get<std::string>(); })
+                              : std::unexpected(document.error());
+    shows          = run ? std::format("run history {}", *run) : std::string{"run list --all"};
   }
-  invocation.err_ << std::format("the request sent before that may have been carried out: `{} --database {}` shows it\n",
-                                 shows, database_of(invocation).string());
+  auto const as = invocation.principal_ == "local" ? std::string{} : std::format(" --principal {}", invocation.principal_);
+  invocation.err_ << std::format("the request may have been carried out: `{} --database {}{}` shows it\n", shows,
+                                 database_of(invocation).string(), as);
 }
 
 // Sends one request. A daemon that goes away before it answers is asked once more, through `connect_for` again: under
@@ -258,7 +259,8 @@ auto send(context& invocation, std::string_view op, std::string const& args_json
       continue;
     }
     auto const code = failure_exit(invocation, result.error());
-    if (attempt > 0 && went_away(result.error())) {
+    // No answer in time: the daemon has the request and may yet act on it.
+    if (result.error().code() == client::error_code::timeout || (attempt > 0 && went_away(result.error()))) {
       say_may_have_run(invocation, op, args_json);
     }
     return std::unexpected(code);

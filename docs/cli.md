@@ -652,11 +652,14 @@ Through a daemon:
   must be the binary's too. If not, it exits 1 with `error: conflict: ...`,
   naming `serve stop --database <db>`, and the daemon it refuses has been asked
   for nothing. `serve status` and `serve stop` work with a daemon of any version.
-- A command makes its request key once, `--key` or a new one, and uses it for
-  the daemon and in-process. When a daemon takes a request and goes away before
-  it answers, asking again, of the next daemon or in-process, finds what was
-  done. If the next daemon is one the command refuses, it says that the request
-  may have been carried out, and which command shows it.
+- A start, a signal or an answer has one request key, `--key` or a new one, for
+  the daemon and in-process. When a daemon takes one and goes away before it
+  answers, asking again, of the next daemon or in-process, finds what was done.
+  `run pause`, `run resume` and `run cancel` ask a next daemon under the same
+  key, but in-process they are a new request.
+- When the daemon does not answer within 30 seconds, or goes away and the next
+  one is a daemon the command refuses, the command says that the request may
+  have been carried out, and which command shows it.
 - The command connects to `<database>.sock` with `--principal` as the scope,
   so the run's owner is the same principal as in-process. A
   `--principal` that can't be a scope (1 to 64 of `a-z`, `0-9`, `.`, `_`

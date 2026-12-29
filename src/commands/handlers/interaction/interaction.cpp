@@ -145,8 +145,7 @@ auto print_answer(context& invocation, std::string_view id, std::string_view run
 
 // `interaction.answer` through the daemon: none when it goes ahead in-process.
 auto answer_through_daemon(interaction_answer_arguments const& arguments, context& invocation, std::string_view response,
-                           std::string const& key)
-    -> std::optional<exit_code> {
+                           std::string const& key) -> std::optional<exit_code> {
   if (!through_daemon(invocation)) {
     return std::nullopt;
   }

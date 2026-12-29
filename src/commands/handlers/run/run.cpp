@@ -54,13 +54,12 @@ auto run_start(context& invocation, run_start_arguments const& arguments) -> exi
   if (!host) {
     return fail(invocation, host.error());
   }
-  auto run =
-      runtime::start_bundle_run(*host, runtime::bundle_start{.name_        = selector->first,
-                                                             .version_     = selector->second,
-                                                             .input_json_  = arguments.input_,
-                                                             .principal_   = invocation.principal_,
-                                                             .request_key_ = key,
-                                                             .effects_     = *effects});
+  auto run = runtime::start_bundle_run(*host, runtime::bundle_start{.name_        = selector->first,
+                                                                    .version_     = selector->second,
+                                                                    .input_json_  = arguments.input_,
+                                                                    .principal_   = invocation.principal_,
+                                                                    .request_key_ = key,
+                                                                    .effects_     = *effects});
   if (!run) {
     return fail(invocation, run.error());
   }
@@ -352,8 +351,8 @@ auto print_signal(context& invocation, std::string_view signal_id, std::uint64_t
 }
 
 // `run.signal` through the daemon: none when it goes ahead in-process.
-auto signal_through_daemon(run_signal_arguments const& arguments, context& invocation,
-                           std::string const& key) -> std::optional<exit_code> {
+auto signal_through_daemon(run_signal_arguments const& arguments, context& invocation, std::string const& key)
+    -> std::optional<exit_code> {
   if (!through_daemon(invocation)) {
     return std::nullopt;
   }
