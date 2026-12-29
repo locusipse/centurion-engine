@@ -14,6 +14,8 @@ import centurion.engine.transport;
 import etcli;
 import std;
 
+#include "../../runtime/manifest_testing.hpp"
+
 namespace {
 
 namespace cw     = centurion::engine::cmd::centurion_workflow;
@@ -96,10 +98,8 @@ END;
   REQUIRE(status == SQLITE_OK);
 }
 
-constexpr std::string_view manifest =
-    R"({"schema_version":1,"name":"greet","version":1,"entry":"main.lua","lua_version":"5.5",)"
-    R"("engine_version":"lua-5.5-v2","input_contract":{"schema_version":1,"additional_properties":false,)"
-    R"("required":{"who":"string"}},"authorized_principals":["local"]})";
+auto const manifest = centurion::engine::testing::manifest_text(
+    {.name_ = "greet", .engine_version_ = "lua-5.5-v2", .required_ = R"({"who":"string"})", .additional_ = false});
 
 } // namespace
 
@@ -108,7 +108,7 @@ TEST_CASE("the command set installs, runs, replays and exports a bundle", "[cli]
   space.write("bundles/greet/bundle.json", manifest);
   space.write("bundles/greet/main.lua", "return workflow.complete(workflow.input())\n");
 
-  CHECK(invoke(space, {"db", "migrate"}).out_.starts_with("applied 13 migration(s)"));
+  CHECK(invoke(space, {"db", "migrate"}).out_.starts_with("applied 14 migration(s)"));
   CHECK(invoke(space, {"db", "status"}).out_.find("applied") != std::string::npos);
   auto installed = invoke(space, {"bundle", "install", space.path("bundles")});
   REQUIRE(installed.code_ == 0);

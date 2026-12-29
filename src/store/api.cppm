@@ -339,6 +339,9 @@ export struct child_item_request {
   /** The capabilities the child may hold, by name, sorted and without repeats; none to hold all of its parent's
    *  grants (`lua-5.5-v11`). Resolved against the parent's grants when the child starts. */
   std::optional<std::vector<std::string>> grant_names_{};
+  /** The input the child's run is created with, when resolution filled it in; `input_json_` stays what the script
+   *  gave, which replay compares. */
+  std::optional<std::string> run_input_json_{};
 };
 
 /** @brief Request to make a running run wait on a group of owned children. */
@@ -474,17 +477,19 @@ export struct settled_child {
 
 /** @brief Request to start a detached run for a parent's command, and wake the parent. */
 export struct start_detached_request {
-  std::string                run_id_;              /**< The parent, `running`. */
-  std::uint64_t              expected_sequence_{}; /**< The parent's sequence its evaluation read. */
-  std::string                command_key_;         /**< The command's key, unique per parent. */
-  std::string                workflow_ref_;        /**< The workflow as the script named it. */
-  std::string                input_json_;          /**< The new run's input. */
-  std::optional<std::string> definition_id_;       /**< The resolved definition; none when refused. */
-  std::optional<std::string> refusal_json_;        /**< Why the start was refused; none when resolved. */
-  std::string                child_run_id_;        /**< The new run's identifier. */
-  std::string                child_event_id_;      /**< The new run's `workflow.started` event identifier. */
-  std::string                event_id_;            /**< The parent's `child.started` event identifier. */
-  timestamp                  created_at_{};        /**< The start time. */
+  std::string   run_id_;              /**< The parent, `running`. */
+  std::uint64_t expected_sequence_{}; /**< The parent's sequence its evaluation read. */
+  std::string   command_key_;         /**< The command's key, unique per parent. */
+  std::string   workflow_ref_;        /**< The workflow as the script named it. */
+  std::string   input_json_;          /**< The input the script gave. */
+  /** The input the new run is created with, when resolution filled it in. */
+  std::optional<std::string> run_input_json_{};
+  std::optional<std::string> definition_id_;  /**< The resolved definition; none when refused. */
+  std::optional<std::string> refusal_json_;   /**< Why the start was refused; none when resolved. */
+  std::string                child_run_id_;   /**< The new run's identifier. */
+  std::string                child_event_id_; /**< The new run's `workflow.started` event identifier. */
+  std::string                event_id_;       /**< The parent's `child.started` event identifier. */
+  timestamp                  created_at_{};   /**< The start time. */
   /** The capabilities the new run may hold, by name; none to hold all of the parent's grants
    *  (`lua-5.5-v11`). A name the parent doesn't hold refuses the start with `capability_not_granted`. */
   std::optional<std::vector<std::string>> grant_names_{};
@@ -784,6 +789,21 @@ public:
    * @return Its signals.
    */
   [[nodiscard]] auto signals(std::string_view run_id) const -> std::expected<std::vector<workflow_signal>, error>;
+
+  /**
+   * @brief Read the manifest of the bundle that starts a definition.
+   * @param definition_id The definition.
+   * @return The manifest; none when no bundle starts it, or the bundle was installed without one; or a store error.
+   */
+  [[nodiscard]] auto definition_manifest(std::string_view definition_id) const
+      -> std::expected<std::optional<std::string>, error>;
+
+  /**
+   * @brief Say whether a run, or a run it came from, was still open when bundles gained manifests (migration 14).
+   * @param run_id The run.
+   * @return Whether it or one of its parents, starters or predecessors was; or a store error.
+   */
+  [[nodiscard]] auto started_before_manifests(std::string_view run_id) const -> std::expected<bool, error>;
 
   /**
    * @brief Read one child group.
@@ -2358,6 +2378,9 @@ export struct workflow_bundle_identity {
 
   /** The most its runs' steps may take of each pool, sorted by pool; none, and they use none. */
   std::vector<pool_use> pools_{};
+
+  /** The bundle's manifest as a JSON object, or empty for one installed without, which admits no start. */
+  std::string manifest_json_{};
   /** @brief Compare two frozen identities field by field. @param other Identity to compare against. @return True when every
    * frozen field is equal. */
   [[nodiscard]] auto operator==(const workflow_bundle_identity& other) const -> bool = default;

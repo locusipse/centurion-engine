@@ -88,6 +88,66 @@ INSERT INTO workflow_definitions (
   return insert_definition_modules(connection, definition);
 }
 
+auto workflow_repository::definition_manifest(std::string_view definition_id) const
+    -> std::expected<std::optional<std::string>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a bundle's manifest from a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT manifest.manifest_json
+FROM workflow_bundles AS bundle
+INNER JOIN workflow_bundle_manifests AS manifest ON manifest.bundle_id = bundle.id
+WHERE bundle.definition_id = ?1
+ORDER BY bundle.installed_at, bundle.id
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, definition_id, "bind definition id for its manifest"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  auto const step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<std::string>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read a bundle's manifest"));
+  }
+  return optional_text(query.get(), 0);
+}
+
+auto workflow_repository::started_before_manifests(std::string_view run_id) const -> std::expected<bool, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a run's lineage from a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+WITH RECURSIVE lineage (id) AS (
+  VALUES (?1)
+  UNION
+  SELECT source.id
+  FROM lineage
+  INNER JOIN workflow_runs AS run ON run.id = lineage.id
+  INNER JOIN workflow_runs AS source
+    ON source.id IN (run.parent_run_id, run.started_by_run_id, run.continued_from_run_id)
+)
+SELECT EXISTS (SELECT 1 FROM lineage INNER JOIN workflow_runs_before_manifests AS earlier ON earlier.run_id = lineage.id)
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, run_id, "bind run id for its lineage"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_step(query.get()) != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read a run's lineage"));
+  }
+  return sqlite3_column_int(query.get(), 0) != 0;
+}
+
 auto workflow_repository::definition(std::string_view id) const -> std::expected<std::optional<workflow_definition>, error> {
   definition_lookup_hook lookup_hook;
   {

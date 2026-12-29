@@ -118,6 +118,7 @@ auto bundle_repository::install(const install_workflow_bundle_request& request)
                              installed->identity_.input_contract_sha256_ == identity.input_contract_sha256_ &&
                              canonical_principals_json(installed->identity_.authorized_principals_) == principals_json &&
                              installed->identity_.grants_ == *bundle_grants && installed->identity_.pools_ == bundle_pools &&
+                             installed->identity_.manifest_json_ == identity.manifest_json_ &&
                              same_definition_content(**installed_definition, request.definition_);
       if (!unchanged) {
         rollback(connection);
@@ -195,6 +196,25 @@ INSERT INTO workflow_bundles (
   if (auto granted = insert_grants(connection, "workflow_bundle_grants", "bundle_id", request.id_, *bundle_grants); !granted) {
     rollback(connection);
     return std::unexpected(std::move(granted.error()));
+  }
+
+  if (!identity.manifest_json_.empty()) {
+    statement kept;
+    if (auto prepared =
+            kept.prepare(connection, "INSERT INTO workflow_bundle_manifests (bundle_id, manifest_json) VALUES (?1, ?2)");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    auto bound = bind_text(connection, kept.get(), 1, request.id_, "bind bundle manifest owner");
+    if (bound) {
+      bound = bind_text(connection, kept.get(), 2, identity.manifest_json_, "bind bundle manifest");
+    }
+    if (!bound || sqlite3_step(kept.get()) != SQLITE_DONE) {
+      auto failure = constraint_error(connection, "insert workflow bundle manifest");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
   }
 
   for (auto const& use : bundle_pools) {
