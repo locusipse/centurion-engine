@@ -109,7 +109,7 @@ or `{}`). A missing one is named.
 | `purpose` | 1 to 500 characters: what the workflow does | keeps it |
 | `requires` | texts: what must be true before it starts | keeps them |
 | `output_contract` | a [contract](#contracts), which may give `states` | checks the result a run completes with |
-| `needs` | `{"capability", "limits"}` entries | requests these [capability grants](#capabilities-and-grants) for every run started through the bundle |
+| `needs` | `{"capability", "limits"}` entries, whose limits may hold [blanks](#blanks) | requests these [capability grants](#capabilities-and-grants) for every run started through the bundle |
 | `pools` | the most each step may take of each [pool](#pools), such as `{"build": 2}` | checks each activity call |
 | `options` | settings, each with a default and bounds | [checks and fills them](#options) at a start |
 | `steps` | `{"id", "kind"}` entries with unique ids, and optionally `repeats`, `gate` and `bundle` | checks the form; what a kind means is the host's and the author's |
@@ -170,6 +170,25 @@ holds every one of them under `options`, with the defaults filled in; the
 script reads them from `workflow.input()`. A request key still compares the
 input as it was sent.
 
+#### Blanks
+
+In the `limits` of an entry of `needs`, `{"from_input": "<field>"}` stands for
+a value that each start takes from its input:
+
+```json
+{ "capability": "files.read", "limits": { "root": { "from_input": "work" }, "also": [{ "from_input": "cache" }] } }
+```
+
+A blank is an object with that one member, anywhere inside `limits`, also in
+an array, but not in place of `limits`. The field it names has to be in
+`input_contract.required` with the type `string`; anything else is refused when
+the bundle is installed. A start fills the blanks from the checked input, before
+the host's grant policy sees the grants, and the run holds the filled values: a
+capability never sees a blank. The stored manifest, and so
+[`bundle.get`](protocol.md#bundleget), keeps the blanks. The engine does not
+judge the value: whoever starts the run chooses it, so a host that bounds what
+may be granted does that in its grant policy.
+
 #### Children of a bundle
 
 A run of a bundle starts, with `workflow.child`, `workflow.children` or
@@ -178,7 +197,13 @@ A run of a bundle starts, with `workflow.child`, `workflow.children` or
 whatever is published. When it lists more than one, the script has to name the
 version, and a bare name is refused with `child_ambiguous`. A bundle that is
 not listed is refused with `child_not_listed`. A child's options
-are checked and filled as a start's are. A script run has no manifest and no
+are checked and filled as a start's are.
+
+A child holds its parent's grants, or the part of them the command names, and
+never its own `needs` in addition. A child whose `needs` name a capability that
+it would not hold is refused at its start with `child_needs`. Only the names are
+compared, not the limits, and a child's blanks are not filled: it holds its
+parent's values. A child whose `needs` are empty holds what it is given. A script run has no manifest and no
 such list.
 
 #### The earlier form
@@ -331,7 +356,8 @@ capability enforces, as `[{"capability": "kv.lookup", "limits": {"keys":
 `0-9`, `_` and `.`. Grants are fixed when the run starts:
 
 - a script run holds what `--grants` (or `run.start_script`'s `grants`)
-  gives it, and a bundle run what the manifest's `needs` declares;
+  gives it, and a bundle run what the manifest's `needs` declares, with its
+  [blanks](#blanks) filled from the input;
 - a child run and a run started with `workflow.start` hold what their parent
   holds. A child may drop grants but never add one or change its limits. On
   `lua-5.5-v11` the workflow names what it keeps: `grants = {...}`, a list of

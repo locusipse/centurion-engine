@@ -319,6 +319,119 @@ auto check_slots(json::value const& element) -> refusal {
   });
 }
 
+// The member that makes an object in a grant's limits a blank: a value that a start takes from its input.
+constexpr std::string_view blank_key = "from_input";
+
+// What a field's declaration in a contract says it holds, with its article.
+auto described(json::value const& declared) -> std::string {
+  auto const type = declared.get<std::string_view>().value_or("object");
+  if (type == "array" || type == "object") {
+    return std::format("an {}", type);
+  }
+  if (type == "any" || type == "null") {
+    return std::format("of type {}", type);
+  }
+  return std::format("a {}", type);
+}
+
+// The refusal of a blank at or below @p element of a grant's limits. A blank names a field that `required` declares
+// as a string, so every start that passes the input contract has a value for it.
+auto check_blanks(json::value const& element, json::value const& required, std::string const& path, bool is_limits) -> refusal {
+  if (auto const members = element.get_object()) {
+    if (auto const named = element.at_key(blank_key)) {
+      if (is_limits) {
+        return std::format("{}: {} stands for a value in the limits, not for the limits", path, blank_key);
+      }
+      auto const field = named->get<std::string_view>();
+      auto       only  = std::size_t{0};
+      for (auto const [key, value] : *members) {
+        static_cast<void>(value);
+        only += key == blank_key ? 1 : 2;
+      }
+      if (only != 1 || !field) {
+        return std::format("{}: {} takes one field name and no other member", path, blank_key);
+      }
+      auto const declared = required.at_key(*field);
+      if (!declared) {
+        return std::format("{}: {} names {}, which input_contract.required does not have", path, blank_key, *field);
+      }
+      if (declared->get<std::string_view>() != "string") {
+        return std::format("{}: {} names {}, {}; a blank takes a string", path, blank_key, *field, described(*declared));
+      }
+      return std::nullopt;
+    }
+    for (auto const [key, value] : *members) {
+      if (auto broken = check_blanks(value, required, std::format("{}.{}", path, key), false)) {
+        return broken;
+      }
+    }
+  } else if (auto const list = element.get_array()) {
+    std::size_t index = 0;
+    for (auto const item : *list) {
+      if (auto broken = check_blanks(item, required, std::format("{}[{}]", path, index++), false)) {
+        return broken;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+// The blanks of every entry of `needs`, each named by its place in the manifest.
+auto check_needs_blanks(json::value const& root) -> refusal {
+  auto const required = root.at_key("input_contract").and_then([](json::value v) { return v.at_key("required"); });
+  auto const needs    = root.at_key("needs").and_then([](json::value v) { return v.get_array(); });
+  if (!required || !needs) {
+    return std::nullopt;
+  }
+  std::size_t index = 0;
+  for (auto const entry : *needs) {
+    auto const path = std::format("needs[{}].limits", index++);
+    if (auto const limits = entry.at_key("limits")) {
+      if (auto broken = check_blanks(*limits, *required, path, true)) {
+        return broken;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+// Writes @p element with every blank replaced by the input's string.
+auto write_filled(json::writer& out, json::value const& element, json::value const& input) -> bool {
+  if (auto const members = element.get_object()) {
+    if (auto const named = element.at_key(blank_key)) {
+      auto const field = named->get<std::string_view>();
+      auto const given = input.at_key(field.value_or(""));
+      auto const text  = field && given ? std::optional{given->get<std::string_view>()} : std::nullopt;
+      if (!text || !*text) {
+        return false;
+      }
+      out.value(**text);
+      return true;
+    }
+    out.begin_object();
+    for (auto const [key, value] : *members) {
+      out.key(key);
+      if (!write_filled(out, value, input)) {
+        return false;
+      }
+    }
+    out.end_object();
+    return true;
+  }
+  if (auto const list = element.get_array()) {
+    out.begin_array();
+    for (auto const item : *list) {
+      if (!write_filled(out, item, input)) {
+        return false;
+      }
+    }
+    out.end_array();
+    return true;
+  }
+  out.value(element);
+  return true;
+}
+
 // The refusal of one of the two contracts, or its canonical text.
 auto parse_contract(json::value const& element, workflow::contract_subject subject, std::string_view field)
     -> std::expected<std::string, error> {
@@ -530,6 +643,10 @@ auto parse_bundle_manifest(std::string_view text, std::string_view convert_comma
   if (!missing.empty()) {
     return invalid(std::format("manifest is missing required key(s): {}", missing));
   }
+  // Judged last: it needs both `needs` and the input contract, in whatever order the manifest wrote them.
+  if (auto broken = check_needs_blanks(top)) {
+    return invalid(std::move(*broken));
+  }
   auto compact = json::minify(top);
   if (!compact) {
     return invalid(std::format("manifest cannot be canonicalized: {}", compact.error().message()));
@@ -610,6 +727,30 @@ auto fill_options(std::string_view manifest_json, std::string_view input_json) -
     return std::unexpected("the input's options cannot be written");
   }
   return std::move(*filled);
+}
+
+auto fill_blanks(std::span<const store::capability_grant> needs, std::string_view input_json)
+    -> std::expected<std::vector<store::capability_grant>, std::string> {
+  auto const input  = json::document::parse(input_json);
+  auto       filled = std::vector<store::capability_grant>{needs.begin(), needs.end()};
+  for (auto& grant : filled) {
+    // Limits without a blank stay the bytes they were installed as.
+    if (!grant.limits_json_.contains(blank_key)) {
+      continue;
+    }
+    auto const limits = json::document::parse(grant.limits_json_);
+    if (!limits || !input) {
+      return std::unexpected("the bundle's needs or the input is not JSON");
+    }
+    json::writer out;
+    auto const   written = write_filled(out, limits->root(), input->root());
+    auto         text    = written ? out.finish() : decltype(out.finish()){};
+    if (!written || !text) {
+      return std::unexpected(std::format("the input does not fill the blanks of the grant of {}", grant.capability_));
+    }
+    grant.limits_json_ = std::move(*text);
+  }
+  return filled;
 }
 
 auto listed_versions(std::string_view manifest_json, std::string_view name) -> std::vector<std::uint64_t> {

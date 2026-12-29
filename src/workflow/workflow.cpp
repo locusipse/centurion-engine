@@ -1064,7 +1064,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
     auto const& command = *result.children_;
     auto        items   = item_requests(command);
     for (auto& item : items) {
-      auto resolved        = resolve_child(state->run_, item.workflow_ref_, item.input_json_);
+      auto resolved        = resolve_child(state->run_, item.workflow_ref_, item.input_json_, item.grant_names_);
       item.definition_id_  = std::move(resolved.definition_id_);
       item.refusal_json_   = std::move(resolved.refusal_json_);
       item.run_input_json_ = std::move(resolved.input_json_);
@@ -1139,7 +1139,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
 
   if (result.status_ == evaluation_status::start_detached) {
     auto const& command  = *result.detached_start_;
-    auto        resolved = resolve_child(state->run_, command.workflow_ref_, command.input_json_);
+    auto        resolved = resolve_child(state->run_, command.workflow_ref_, command.input_json_, command.grant_names_);
     auto        started  = _repository->start_detached(store::start_detached_request{
         .run_id_            = state->run_.id_,
         .expected_sequence_ = state->run_.last_event_sequence_,
@@ -1215,8 +1215,8 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
   }
 }
 
-auto workflow_worker::resolve_child(const store::workflow_run& parent, std::string_view workflow_ref,
-                                    std::string_view input_json) const -> child_resolution {
+auto workflow_worker::resolve_child(const store::workflow_run& parent, std::string_view workflow_ref, std::string_view input_json,
+                                    const std::optional<std::vector<std::string>>& grant_names) const -> child_resolution {
   auto const refused = [](std::string_view code, std::string_view message) {
     json::writer out;
     out.begin_object();
@@ -1229,7 +1229,7 @@ auto workflow_worker::resolve_child(const store::workflow_run& parent, std::stri
   if (!_options.child_resolver_)
     return refused("not_configured", "this runtime starts no child workflows");
   try {
-    auto resolved = _options.child_resolver_(parent, workflow_ref, input_json);
+    auto resolved = _options.child_resolver_(parent, workflow_ref, input_json, grant_names);
     if (resolved.definition_id_.has_value() == resolved.refusal_json_.has_value())
       return refused("internal_error", "the child resolver returned neither a definition nor a refusal");
     if (resolved.refusal_json_ && !json::document::parse(*resolved.refusal_json_))

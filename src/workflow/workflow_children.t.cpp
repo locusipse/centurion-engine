@@ -25,7 +25,7 @@ constexpr std::string_view definition_id = "019d0000-0000-7000-8000-000000000001
 
 // Resolves `child.wf` to the seeded definition and refuses anything else.
 auto resolver() -> wf::child_resolver {
-  return [](st::workflow_run const&, std::string_view ref, std::string_view) {
+  return [](st::workflow_run const&, std::string_view ref, std::string_view, std::optional<std::vector<std::string>> const&) {
     if (ref == "child.wf")
       return wf::child_resolution{.definition_id_ = std::string(definition_id), .refusal_json_ = std::nullopt};
     return wf::child_resolution{.definition_id_ = std::nullopt,
