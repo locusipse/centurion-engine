@@ -605,7 +605,8 @@ instruction ceilings (64 MiB and 100 million instructions by default) fail
 the attempt with `resource_exhausted`, retryable, and the attempt's
 cancellation or timeout stops the code at its next instruction check. A
 failure's `code` and `message` are each kept up to 4096 bytes: a longer one is
-cut on a whole character and ends in ` [cut]`.
+cut on a whole character and ends in ` [cut]`, and each byte that is not part
+of a UTF-8 character is replaced by U+FFFD.
 
 A retry starts the code from the top. Each `capability.call` then follows
 these rules, by its position in the attempt's call order and the digest of
@@ -667,9 +668,9 @@ most 64 KiB, in the form of a [Lua activity](#lua-activities)
 The run keeps a copy, with the version of the functions it was written for,
 and passes it to each run it starts, by `workflow.child`, `workflow.children`
 or `workflow.start`. The copy never changes and is never deleted, so **approved
-code must hold no password, key or token**. Whatever file it came from is not
-read again, and a run that holds a copy runs it on any later engine that
-serves the database, which keeps serving that version of the functions.
+code must hold no password, key or other credential**. Whatever file it came
+from is not read again, and a run that holds a copy runs it on any later engine
+that serves the database, which keeps serving that version of the functions.
 
 A run can call a slot when it holds a copy and its **own** manifest names the
 slot. On `lua-5.5-v13`:
@@ -695,9 +696,10 @@ slot calls run at once in a process.
 
 A step that parked waits for its run's owner, and no command settles it: the
 owner cancels the run, or starts it with `park_timeout_ms` in its effect
-settings (`--effects`), which fails a step nobody settled in that time. The
-step's failure after that time has no `kind`, so it fails the run through
-`try_slot` too.
+settings (`--effects`), which fails a step nobody settled in that time with
+`effect_outcome_unknown`. That fails the run through `slot`; `try_slot` returns
+it with `kind: "error"`, as it returns an unclear call under `unclear = "fail"`.
+Without `park_timeout_ms` the step keeps waiting.
 
 A call of a slot the run can't call fails the run with `slot_unavailable`. The
 step fails, and is not tried again, with `slot_input` when the input breaks the

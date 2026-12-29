@@ -83,8 +83,7 @@ public:
     }
     _journal->add(_descriptor.name_);
     if (_descriptor.name_ == "garbled") {
-      co_return std::unexpected(
-          cap::capability_failure{.code_ = "garbled", .message_ = "no \xff tool", .retryable_ = false});
+      co_return std::unexpected(cap::capability_failure{.code_ = "garbled", .message_ = "no \xff tool", .retryable_ = false});
     }
     co_return cap::capability_result{.value_    = json::document::parse("{}").value(),
                                      .recorded_ = json::document::parse("{}").value()};
@@ -155,10 +154,11 @@ struct engine {
 
   auto begin(std::string name, std::vector<rt::slot_code> code, std::string key = "k")
       -> std::expected<st::workflow_run, rt::error> {
-    return rt::start_bundle_run(
-        *host_, rt::bundle_start{
-                    .name_ = std::move(name), .principal_ = "local", .request_key_ = std::move(key),
-                                    .effects_ = {.park_timeout_ = park_timeout_}, .slots_ = std::move(code)});
+    return rt::start_bundle_run(*host_, rt::bundle_start{.name_        = std::move(name),
+                                                         .principal_   = "local",
+                                                         .request_key_ = std::move(key),
+                                                         .effects_     = {.park_timeout_ = park_timeout_},
+                                                         .slots_       = std::move(code)});
   }
 
   auto start(std::string name, std::vector<rt::slot_code> code, std::string key = "k") -> std::string {
@@ -885,4 +885,3 @@ TEST_CASE("an error text that is not UTF-8 keeps what it says", "[runtime][slot]
     host.consistent(id);
   }
 }
-

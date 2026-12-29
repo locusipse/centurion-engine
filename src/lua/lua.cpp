@@ -600,8 +600,8 @@ auto call_policy(lua_State* state, int index, bool takes_uses, std::string& poli
 }
 
 // The failure `workflow.try_slot` returns, with its `kind`, or none for one that must fail the run. A slot's
-// handler names the kind of every failure of its code; the engine's own time and size limits carry none. Anything
-// else, such as a copy that may not run, is not the code's failure.
+// handler names the kind of every failure of its code. The engine's own time and size limits and a park that timed
+// out carry none. Anything else, such as a copy that may not run, is not the code's failure.
 auto slot_failure_value(std::string_view error_json) -> std::optional<std::string> {
   auto parsed = centurion::engine::json::document::parse(error_json);
   if (!parsed) {
@@ -616,7 +616,9 @@ auto slot_failure_value(std::string_view error_json) -> std::optional<std::strin
     return field ? std::string{field->get<std::string_view>().value_or("")} : std::string{};
   };
   auto const code = text("code");
-  if (code != "attempt_timed_out" && code != "activity_timed_out" && code != "result_exceeds_reservation") {
+  // A park's timeout ends as an unclear call under `fail` does, which the handler names `error`.
+  auto const unclear = code == "effect_outcome_unknown";
+  if (!unclear && code != "attempt_timed_out" && code != "activity_timed_out" && code != "result_exceeds_reservation") {
     return std::nullopt;
   }
   centurion::engine::json::writer out;
@@ -625,7 +627,7 @@ auto slot_failure_value(std::string_view error_json) -> std::optional<std::strin
   auto const message = text("message");
   out.key("message").value(std::string_view{message});
   out.key("retryable").value(false);
-  out.key("kind").value("limit");
+  out.key("kind").value(unclear ? "error" : "limit");
   out.end_object();
   auto written = out.finish();
   return written ? std::optional<std::string>{std::move(*written)} : std::nullopt;
@@ -2121,6 +2123,34 @@ auto read_raised(lua_State* state) -> int {
   return 0;
 }
 
+// The bytes of the UTF-8 character @p text starts with, or 0 when it starts with none: no overlong form, no
+// surrogate, nothing above U+10FFFF.
+auto utf8_character(std::string_view text) -> std::size_t {
+  auto const byte = [text](std::size_t at) { return static_cast<unsigned>(static_cast<unsigned char>(text[at])); };
+  auto const lead = byte(0);
+  if (lead < 0x80U) {
+    return 1;
+  }
+  auto const length = lead >= 0xC2U && lead <= 0xDFU   ? std::size_t{2}
+                      : lead >= 0xE0U && lead <= 0xEFU ? std::size_t{3}
+                      : lead >= 0xF0U && lead <= 0xF4U ? std::size_t{4}
+                                                       : std::size_t{0};
+  if (length == 0 || text.size() < length) {
+    return 0;
+  }
+  for (std::size_t at = 1; at < length; ++at) {
+    if ((byte(at) & 0xC0U) != 0x80U) {
+      return 0;
+    }
+  }
+  auto const second = byte(1);
+  if ((lead == 0xE0U && second < 0xA0U) || (lead == 0xEDU && second > 0x9FU) || (lead == 0xF0U && second < 0x90U) ||
+      (lead == 0xF4U && second > 0x8FU)) {
+    return 0;
+  }
+  return length;
+}
+
 auto failed_outcome(std::string_view code, std::string_view message, bool retryable) -> activity_outcome {
   auto failure =
       capability::capability_failure{.code_ = cut_error_text(code), .message_ = cut_error_text(message), .retryable_ = retryable};
@@ -2147,16 +2177,31 @@ auto raised_outcome(lua_State* state) -> activity_outcome {
 } // namespace
 
 auto cut_error_text(std::string_view text) -> std::string {
-  constexpr auto note = std::string_view{" [cut]"};
-  if (text.size() <= activity_error_text_bytes) {
-    return std::string{text};
+  constexpr auto note        = std::string_view{" [cut]"};
+  constexpr auto replacement = std::string_view{"\xef\xbf\xbd"}; // U+FFFD
+  auto           kept        = std::string{};
+  auto           read        = std::size_t{0};
+  // No further than the limit needs: the text can be most of a state's memory.
+  while (read < text.size() && kept.size() <= activity_error_text_bytes) {
+    if (auto const length = utf8_character(text.substr(read)); length != 0) {
+      kept += text.substr(read, length);
+      read += length;
+    } else {
+      kept += replacement;
+      ++read;
+    }
+  }
+  if (kept.size() <= activity_error_text_bytes) {
+    return kept;
   }
   auto length = activity_error_text_bytes - note.size();
   // Back over a character's continuation bytes, so that the text stays UTF-8.
-  while (length > 0 && (static_cast<unsigned char>(text[length]) & 0xC0U) == 0x80U) {
+  while (length > 0 && (static_cast<unsigned char>(kept[length]) & 0xC0U) == 0x80U) {
     --length;
   }
-  return std::string{text.substr(0, length)} + std::string{note};
+  kept.resize(length);
+  kept += note;
+  return kept;
 }
 
 auto serves_activity_surface(std::string_view surface) noexcept -> bool {

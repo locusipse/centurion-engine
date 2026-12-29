@@ -232,9 +232,10 @@ export struct activity_bridge {
 /// The most bytes of an error's code or message that a Lua activity's failure keeps.
 export inline constexpr std::size_t activity_error_text_bytes = 4096;
 
-/// Cuts an error's text to `activity_error_text_bytes`, on a whole UTF-8 character, ending it with ` [cut]`.
+/// Makes an error's text one that can be recorded: each byte that is not part of a UTF-8 character is replaced by
+/// U+FFFD, and a text longer than `activity_error_text_bytes` is cut on a whole character, ending with ` [cut]`.
 /// @param text The text.
-/// @return The text, cut when it was longer.
+/// @return The text, UTF-8 and within the limit.
 export auto cut_error_text(std::string_view text) -> std::string;
 
 /// How a Lua activity's attempt ended.
