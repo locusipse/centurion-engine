@@ -10,6 +10,7 @@
 import centurion.engine.client;
 import centurion.engine.cmd.centurion_workflow.application;
 import centurion.engine.commands;
+import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
 import centurion.engine.transport;
@@ -971,7 +972,7 @@ class answering_daemon {
   std::vector<std::string>                                 _asked;
   std::jthread                                             _thread;
 
-  void serve(int connection, wire::welcome const& greeting) {
+  void serve(int connection, wire::welcome& greeting) {
     auto reader = wire::frame_reader{};
     auto buffer = std::array<char, 4096>{};
     for (;;) {
@@ -986,8 +987,13 @@ class answering_daemon {
           return;
         }
         if (auto const* asked = std::get_if<wire::request>(&*message)) {
-          auto const held = std::lock_guard{_mutex};
-          _asked.push_back(asked->op_);
+          {
+            auto const held = std::lock_guard{_mutex};
+            _asked.push_back(asked->op_);
+          }
+          if (on_request_) {
+            on_request_(*asked, greeting);
+          }
           return;
         }
         if (std::holds_alternative<wire::hello>(*message)) {
@@ -999,7 +1005,13 @@ class answering_daemon {
   }
 
 public:
-  answering_daemon(workspace const& space, wire::welcome greeting) : _socket(space.path("engine.db.sock")) {
+  // What a request does before its connection is closed with no answer. It may change what the next caller is greeted
+  // with.
+  using on_request = std::function<void(wire::request const&, wire::welcome&)>;
+  on_request on_request_;
+
+  answering_daemon(workspace const& space, wire::welcome greeting, on_request hook = {})
+      : _socket(space.path("engine.db.sock")), on_request_(std::move(hook)) {
     auto lock = centurion::engine::transport::daemon_lock::acquire(space.path("engine.db"));
     REQUIRE(lock.has_value());
     _lock.emplace(std::move(*lock));
@@ -1012,7 +1024,7 @@ public:
     _listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
     REQUIRE(::bind(_listener, reinterpret_cast<::sockaddr const*>(&address), sizeof address) == 0);
     REQUIRE(::listen(_listener, 8) == 0);
-    _thread = std::jthread{[this, greeting = std::move(greeting)] {
+    _thread = std::jthread{[this, greeting = std::move(greeting)]() mutable {
       for (;;) {
         auto const connection = ::accept(_listener, nullptr, nullptr);
         if (connection < 0) {
@@ -1026,9 +1038,14 @@ public:
   answering_daemon(answering_daemon const&)                    = delete;
   auto operator=(answering_daemon const&) -> answering_daemon& = delete;
   ~answering_daemon() {
+    die();
+    ::close(_listener); // Before the thread is joined: only this ends its wait for a connection.
+  }
+  // Stops being there: the socket goes and the lock is released.
+  void die() {
     ::shutdown(_listener, SHUT_RDWR);
-    ::close(_listener);
     std::filesystem::remove(_socket);
+    _lock.reset();
   }
   [[nodiscard]] auto asked() -> std::vector<std::string> {
     auto const held = std::lock_guard{_mutex};
@@ -1042,7 +1059,7 @@ auto own_server() -> std::string {
 
 } // namespace
 
-TEST_CASE("a command that changes something sends nothing to a daemon of another program or schema", "[cli][daemon-mode]") {
+TEST_CASE("a command that changes something sends nothing to a daemon it must not ask", "[cli][daemon-mode]") {
   struct daemon_of {
     std::string   what_;
     std::string   server_;
@@ -1063,6 +1080,10 @@ TEST_CASE("a command that changes something sends nothing to a daemon of another
                                                               {"run", "cancel", "r-1"}};
   for (auto const& each : daemons) {
     for (auto const* mode : {"join", "auto"}) {
+      // A daemon of one schema and another name, such as a consumer program's, is one `join` works with.
+      if (std::string_view{mode} == "join" && each.schema_ == current) {
+        continue;
+      }
       for (auto words : commands) {
         workspace space;
         space.write("echo.lua", "return workflow.complete(workflow.input())");
@@ -1085,6 +1106,154 @@ TEST_CASE("a command that changes something sends nothing to a daemon of another
         // Nothing was made beside the daemon's lock and socket either.
         CHECK_FALSE(std::filesystem::exists(space.path("engine.db")));
       }
+    }
+  }
+}
+
+TEST_CASE("under join, a daemon of another program and one schema starts, controls and refuses as before",
+          "[cli][daemon-mode]") {
+  workspace space;
+  auto const [interaction_id, signal_run] = waiting_runs(space);
+  space.write("bundles/greet/bundle.json", manifest);
+  space.write("bundles/greet/main.lua", "return workflow.complete(workflow.input())\n");
+  REQUIRE(invoke(space, {"bundle", "install", space.path("bundles")}).code_ == 0);
+  // A daemon that names itself and withholds direct actions, as a consumer's daemon may.
+  auto options            = centurion::engine::transport::serve_options{};
+  options.server_         = "another-program 0.0.1";
+  options.direct_actions_ = false;
+  auto daemon             = test_daemon::start(space, std::move(options));
+
+  auto const started = invoke(space, {"run", "start", "greet", "--input", R"({"who":"x"})", "--wait", "--timeout", "20"});
+  INFO(started.err_);
+  CHECK(started.code_ == 0);
+  CHECK(started.out_.contains("completed"));
+  for (auto const* control : {"pause", "resume", "cancel"}) {
+    auto const done = invoke(space, {"run", control, signal_run});
+    INFO(control << ": " << done.err_);
+    CHECK(done.code_ == 0);
+  }
+  auto const answer = invoke(space, {"interaction", "answer", interaction_id, "approve"});
+  CHECK(answer.err_ == "error: unsupported: this daemon does not serve interaction.answer\n");
+  auto const signal = invoke(space, {"run", "signal", signal_run, "proceed"});
+  CHECK(signal.err_ == "error: unsupported: this daemon does not serve run.signal\n");
+}
+
+namespace {
+
+auto current_greeting() -> wire::welcome {
+  return wire::welcome{.engine_    = "0",
+                       .principal_ = "local",
+                       .ops_       = {},
+                       .limits_    = {},
+                       .server_    = own_server(),
+                       .contracts_ = centurion::engine::transport::contracts_digest({}),
+                       .schema_    = centurion::engine::store::schema_version()};
+}
+
+auto member_of(std::string const& args_json, std::string_view name) -> std::string {
+  auto const document = centurion::engine::json::document::parse(args_json);
+  REQUIRE(document.has_value());
+  return document->at_key(name)
+      .and_then([](centurion::engine::json::value found) { return found.get<std::string>(); })
+      .value_or("");
+}
+
+auto times(std::string const& text, std::string_view part) -> std::size_t {
+  auto count = std::size_t{0};
+  for (auto at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) {
+    ++count;
+  }
+  return count;
+}
+
+} // namespace
+
+TEST_CASE("a request a daemon carried out and never answered is not carried out again in this process",
+          "[cli][daemon-mode]") {
+  namespace rt = centurion::engine::runtime;
+  workspace space;
+  auto const [interaction_id, signal_run] = waiting_runs(space);
+  space.write("bundles/greet/bundle.json", manifest);
+  space.write("bundles/greet/main.lua", "return workflow.complete(workflow.input())\n");
+  REQUIRE(invoke(space, {"bundle", "install", space.path("bundles")}).code_ == 0);
+  space.write("echo.lua", "return workflow.complete(workflow.input())");
+  auto const runs   = [&] { return times(invoke(space, {"--json", "run", "list", "--all"}).out_, R"("id":")"); };
+  auto const before = runs();
+  // The daemon does what it was asked, then dies before it answers.
+  auto const lost = [&](std::vector<std::string> words, std::function<void(rt::runtime&, std::string const&)> does) {
+    answering_daemon* self = nullptr;
+    auto              hook = [&](wire::request const& asked, wire::welcome&) {
+      auto host = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = space.path("engine.db")}});
+      REQUIRE(host.has_value());
+      does(*host, asked.args_json_);
+      self->die();
+    };
+    auto daemon = answering_daemon{space, current_greeting(), hook};
+    self        = &daemon;
+    return invoke(space, std::move(words));
+  };
+
+  auto const started =
+      lost({"run", "start", "greet", "--input", R"({"who":"x"})"}, [](rt::runtime& host, std::string const& args) {
+        REQUIRE(rt::start_bundle_run(host, rt::bundle_start{.name_        = "greet",
+                                                            .input_json_  = R"({"who":"x"})",
+                                                            .principal_   = "local",
+                                                            .request_key_ = member_of(args, "request_key")})
+                    .has_value());
+      });
+  INFO(started.err_);
+  CHECK(started.code_ == 0);
+  CHECK(runs() == before + 1);
+
+  auto const scripted =
+      lost({"script", "run", space.path("echo.lua"), "--input", "{}"}, [](rt::runtime& host, std::string const& args) {
+        REQUIRE(rt::start_script_run(host, rt::script_start{.source_      = member_of(args, "source"),
+                                                            .name_        = "echo",
+                                                            .input_json_  = "{}",
+                                                            .principal_   = "local",
+                                                            .request_key_ = member_of(args, "request_key")})
+                    .has_value());
+      });
+  INFO(scripted.err_);
+  CHECK(scripted.code_ == 0);
+  CHECK(runs() == before + 2);
+
+  auto const signalled =
+      lost({"run", "signal", signal_run, "proceed", "--payload", "{}"}, [&](rt::runtime& host, std::string const& args) {
+        REQUIRE(host.signal(rt::signal_send{.run_id_       = signal_run,
+                                            .name_         = "proceed",
+                                            .payload_json_ = "{}",
+                                            .principal_    = "local",
+                                            .lineage_ref_  = std::nullopt,
+                                            .request_key_  = member_of(args, "request_key")})
+                    .has_value());
+      });
+  INFO(signalled.err_);
+  CHECK(signalled.code_ == 0);
+  CHECK(signalled.out_.contains("delivered")); // A second signal would find the run no longer waiting, and be queued.
+  CHECK(times(invoke(space, {"run", "history", signal_run}).out_, "signal.received") == 1);
+}
+
+TEST_CASE("a refusal after a request was sent says that it may have been carried out", "[cli][daemon-mode]") {
+  auto const commands = std::vector<std::pair<std::vector<std::string>, std::string>>{
+      {{"run", "start", "greet", "--input", "{}"}, "run list --all"},
+      {{"run", "signal", "r-1", "proceed"}, "run history r-1"},
+      {{"run", "cancel", "r-1"}, "run history r-1"},
+      {{"interaction", "answer", "i-1", "approve"}, "interaction list"}};
+  for (auto const* mode : {"join", "auto"}) {
+    for (auto const& [command, shows] : commands) {
+      workspace space;
+      // The daemon takes the request and is then one of an older program.
+      auto daemon = answering_daemon{space, current_greeting(),
+                                     [](wire::request const&, wire::welcome& next) { next.schema_ = 0; }};
+      auto words  = command;
+      words.insert(words.begin(), {"--daemon", mode});
+      auto const refused = invoke(space, words);
+      INFO(mode << ' ' << command[1] << ": " << refused.err_);
+      CHECK(refused.code_ == static_cast<int>(cmdlib::exit_code::failure));
+      CHECK(refused.err_.contains("may have been carried out"));
+      CHECK(refused.err_.contains(shows));
+      CHECK(daemon.asked().size() == 1);
     }
   }
 }
