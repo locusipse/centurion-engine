@@ -272,7 +272,7 @@ erDiagram
 
 | Table | Holds | Key invariants |
 |---|---|---|
-| `workflow_definitions` | Immutable, versioned workflow source and the host surface it was frozen against | `(name, version)` unique; rows are never updated or deleted (schema triggers). Built-ins are reconciled, never rewritten |
+| `workflow_definitions` | Immutable, versioned workflow source and the host surface it was frozen against | `(name, version)` unique; rows are never updated or deleted (schema triggers). Built-ins are reconciled, never rewritten. A bundle's definition keeps its [content digest](cli.md#content-digest) in `capabilities_json`, as `content_sha256` |
 | `workflow_definition_modules` | A definition's module map: each module name `require` resolves, and the digest of its source | `(definition_id, name)` unique; written with the definition and never changed (schema triggers). Only `lua-5.5-v10` and later definitions have one |
 | `lua_module_sources` | Module sources, stored once per digest however many definitions name them | Keyed by the source's SHA-256; never changed (schema triggers) |
 | `workflow_runs` | The current projection of each run: status, lineage, control intent and fences, counters | Status moves only along the [run state machine](#runs); a child or continuation shares its root's policy and budget |

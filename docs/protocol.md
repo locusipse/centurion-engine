@@ -314,14 +314,16 @@ doesn't own is `not_found`, as for `run.get`. A call has `id`,
 ### `bundle.list`
 
 No args. Result: `{"bundles": [{"name", "version", "published",
-"definition_id", "input_contract", "purpose"}…]}`, the bundles the principal may start, by name and
+"definition_id", "input_contract", "content_sha256", "purpose"}…]}`, the bundles the principal may start, by name and
 version. `purpose` is the manifest's, or null for a bundle installed in the
 [earlier form](cli.md#the-earlier-form). `published` marks the version a start without `version` selects.
-Retired versions aren't listed. Older daemons omit `definition_id`.
+Retired versions aren't listed. `content_sha256` is the bundle's
+[content digest](cli.md#content-digest), or null when it cannot be known. Older
+daemons omit `definition_id` and `content_sha256`.
 
 ### `bundle.get`
 
-Read an authorized catalog version by `name` and positive integer `version`. Omit `module` to read the installed entry, or pass a frozen module name. The response contains `name`, `version`, `published`, `definition_id`, `engine_version`, `lua_version`, `input_contract`, `manifest` (the whole stored [manifest](cli.md#bundles), or null for a bundle installed in the earlier form), the list of module names in `modules`, and the selected `source` and `sha256`. Absent, unauthorized and retired bundles return `not_found`. Clients discover this optional operation in the handshake.
+Read an authorized catalog version by `name` and positive integer `version`. Omit `module` to read the installed entry, or pass a frozen module name. The response contains `name`, `version`, `published`, `definition_id`, `engine_version`, `lua_version`, `content_sha256`, `input_contract`, `manifest` (the whole stored [manifest](cli.md#bundles), or null for a bundle installed in the earlier form), the list of module names in `modules`, and the selected `source` and `sha256`. Absent, unauthorized and retired bundles return `not_found`. Clients discover this optional operation in the handshake.
 
 ### `interaction.list`
 

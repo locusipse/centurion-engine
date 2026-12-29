@@ -145,6 +145,19 @@ export struct slot_code {
   std::string source_; ///< The code.
 };
 
+/// The most bundles a start may list as children, counting the children of its children.
+export inline constexpr std::size_t max_listed_children = 1024;
+
+/// A bundle the started one lists in `children`, itself or through another child.
+export struct child_content {
+  std::string   name_;        ///< The bundle.
+  std::uint64_t version_{};   ///< The listed version.
+  bool          installed_{}; ///< Whether the run could start it now: installed, not retired and open to its starter.
+  /// Its content digest (`bundle_content_sha256`); empty when it is not installed, or was installed before digests
+  /// were kept.
+  std::string content_sha256_{};
+};
+
 /// What a host is asked about before a root bundle run may start.
 export struct start_subject {
   std::string_view                         run_id_;         ///< The run, before it exists.
@@ -153,6 +166,11 @@ export struct start_subject {
   std::uint64_t                            bundle_version_; ///< Its version.
   std::span<const store::capability_grant> grants_;         ///< The grants it would hold, blanks filled.
   std::span<const slot_code>               slots_{};        ///< The code it gives for its slots, by name.
+  /// The bundle's content digest (`bundle_content_sha256`); empty when it was installed before digests were kept.
+  std::string_view content_sha256_{};
+  /// Every bundle it lists, also through its children, once each and by name and version; itself left out. No run of
+  /// this start can start a child that is not here.
+  std::span<const child_content> children_{};
 };
 
 /// The question a host holds a start with.
@@ -492,7 +510,33 @@ export struct bundle_manifest {
   std::vector<store::capability_grant>  grants_{};              ///< The grants every run started through it requests.
   std::vector<store::pool_use>          pools_{};               ///< The most its steps may take of each pool.
   std::string                           manifest_json_{};       ///< The whole manifest, compact.
+  /// The content digest of the manifest and the bundle's own files (`bundle_content_sha256`), from `read_bundle`.
+  std::string content_sha256_{};
 };
+
+/// The content digest of a bundle: SHA-256 over its compact manifest, its entry source and its own modules by name,
+/// each preceded by its length, so that different contents give different digests. A host's modules are not part of
+/// it, so a new host does not change it.
+/// @param manifest_json The manifest, compact, as `bundle_manifest::manifest_json_`.
+/// @param source The entry file's bytes.
+/// @param modules The bundle's own modules, in any order.
+/// @return 64 lowercase hexadecimal characters.
+export [[nodiscard]] auto bundle_content_sha256(std::string_view manifest_json, std::string_view source,
+                                                std::span<const store::definition_module> modules) -> std::string;
+
+/// The content digest of an installed bundle.
+/// @param definition The bundle's definition.
+/// @param manifest_json The bundle's manifest, as installed.
+/// @return The digest, or empty when it cannot be known: a bundle without a manifest, or one with modules that was
+/// installed before digests were kept.
+export [[nodiscard]] auto installed_content_sha256(store::workflow_definition const& definition, std::string_view manifest_json)
+    -> std::string;
+
+/// The bundles a manifest's `children` names, as names and versions: for a bundle folder, those of
+/// `bundle_manifest::manifest_json_`.
+/// @param manifest_json The manifest.
+/// @return Them, in the order listed.
+export [[nodiscard]] auto listed_children(std::string_view manifest_json) -> std::vector<std::pair<std::string, std::uint64_t>>;
 
 // ---------------------------------------------------------------------------
 // Lua modules
@@ -599,6 +643,10 @@ export struct installed_bundle_report {
   std::string qualified_name_; ///< `name@version`.
   std::string source_sha256_;  ///< Digest of the installed source.
   bool        reinstalled_{};  ///< An identical bundle was already installed.
+  std::string content_sha256_; ///< The bundle's content digest; empty when it cannot be known.
+  /// Set on a reinstall by a host whose modules differ from those the bundle was first installed with. The bundle's
+  /// own files are the same, and it keeps running the first copy of the host's modules; a new version takes the new.
+  bool kept_host_modules_{};
 };
 
 /// Installs and publishes one bundle that `read_bundle` read, keeping its manifest; one without it is refused. A host
@@ -644,6 +692,24 @@ export struct bundle_start {
   /// Refused unless `runtime_options::accepts_slot_code_`.
   std::vector<slot_code> slots_{};
 };
+
+/// What an installed bundle would run: its content digest and every child it lists, also through them.
+export struct bundle_content {
+  std::string                content_sha256_; ///< As `start_subject::content_sha256_`.
+  std::vector<child_content> children_;       ///< As `start_subject::children_`.
+};
+
+/// Reads what a start of an installed bundle by @p principal would tell the start check, without starting anything,
+/// such as before answering a held start's question. A retired bundle is read too. Use it where the database may be
+/// used, as the repositories.
+/// @param host The runtime.
+/// @param name The bundle.
+/// @param version Its version.
+/// @param principal Who would start it, which decides which children count as installed.
+/// @return The digests; `not_found` when no such bundle is installed for @p principal; `refused` with
+///         `children_too_many`; or `store`.
+export [[nodiscard]] auto read_installed_content(runtime& host, std::string_view name, std::uint64_t version,
+                                                 std::string_view principal) -> std::expected<bundle_content, error>;
 
 /// Starts a bundle run with Centurion's admission rules on engine types: an unknown, unauthorized or
 /// retired bundle is the same durable `not_found` refusal; the input must be a JSON object that

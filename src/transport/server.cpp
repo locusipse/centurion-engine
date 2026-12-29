@@ -604,6 +604,18 @@ auto interaction_list(reader& from, std::string_view principal, std::string_view
   return finished(out);
 }
 
+// A bundle's content digest, or null when it cannot be known.
+auto write_content_sha256(json::writer& out, store::workflow_definition const& definition, std::string_view manifest_json)
+    -> void {
+  auto const digest = runtime::installed_content_sha256(definition, manifest_json);
+  out.key("content_sha256");
+  if (digest.empty()) {
+    out.null();
+  } else {
+    out.value(std::string_view{digest});
+  }
+}
+
 auto bundle_list(reader& from, std::string_view principal, std::string_view args_json) -> std::expected<std::string, failure> {
   if (auto args = arguments::parse(args_json, {}); !args) {
     return std::unexpected(args.error());
@@ -622,6 +634,11 @@ auto bundle_list(reader& from, std::string_view principal, std::string_view args
       out.key("definition_id").value(entry.bundle_.definition_id_);
       out.key("published").value(entry.state_ == store::bundle_admission_state::published).key("input_contract");
       embed(out, entry.bundle_.identity_.input_contract_json_);
+      auto definition = from.workflows_.definition(entry.bundle_.definition_id_);
+      if (!definition || !*definition) {
+        return std::unexpected(internal("missing bundle definition"));
+      }
+      write_content_sha256(out, **definition, entry.bundle_.identity_.manifest_json_);
       auto purpose = std::optional<std::string>{};
       if (auto const manifest = json::document::parse(entry.bundle_.identity_.manifest_json_)) {
         if (auto const text = manifest->at_key("purpose").and_then([](json::value v) { return v.get<std::string_view>(); })) {
@@ -690,6 +707,7 @@ auto bundle_get(reader& from, std::string_view principal, std::string_view args_
       .value(def.engine_version_)
       .key("lua_version")
       .value(def.lua_version_);
+  write_content_sha256(out, def, (**bundle).identity_.manifest_json_);
   out.key("input_contract");
   embed(out, (**bundle).identity_.input_contract_json_);
   out.key("manifest");

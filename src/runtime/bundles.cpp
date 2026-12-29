@@ -126,6 +126,83 @@ auto from_store(store::error const& failure) -> error {
   return error(code, std::string(failure.message()));
 }
 
+// The bundle's manifest and its definition's content, as a digest; empty when it cannot be known.
+auto stored_content_sha256(runtime& host, store::workflow_bundle const& bundle) -> std::expected<std::string, error> {
+  auto definition = host.workflows().definition(bundle.definition_id_);
+  if (!definition) {
+    return std::unexpected(from_store(definition.error()));
+  }
+  if (!*definition) {
+    return std::unexpected(error(error_code::store, "a bundle names a missing definition"));
+  }
+  return installed_content_sha256(**definition, bundle.identity_.manifest_json_);
+}
+
+// Follows `children` from @p root. A child that is not installed, is retired or is closed to @p principal cannot be
+// started, so it is reported so and its own list is not followed. Each bundle is read once, so a cycle ends, and the
+// walk is bounded by `max_listed_children`; more refuses the start, as `children_too_many`.
+auto content_of(runtime& host, store::workflow_bundle const& root, std::string_view principal)
+    -> std::expected<bundle_content, error> {
+  auto content = bundle_content{};
+  auto own     = stored_content_sha256(host, root);
+  if (!own) {
+    return std::unexpected(std::move(own.error()));
+  }
+  content.content_sha256_ = std::move(*own);
+
+  using reference     = std::pair<std::string, std::uint64_t>;
+  auto       listed   = std::set<reference>{{root.identity_.name_, root.identity_.version_}};
+  auto       pending  = std::vector<reference>{};
+  auto       too_many = false;
+  auto const add      = [&](std::string_view manifest_json) {
+    for (auto& child : listed_children(manifest_json)) {
+      if (listed.insert(child).second) {
+        too_many = too_many || listed.size() > max_listed_children + 1U;
+        if (too_many) {
+          return;
+        }
+        pending.push_back(std::move(child));
+      }
+    }
+  };
+  add(root.identity_.manifest_json_);
+  while (!pending.empty() && !too_many) {
+    auto const [name, version] = std::move(pending.back());
+    pending.pop_back();
+    auto child = child_content{.name_ = name, .version_ = version};
+    // No installed version is larger than the database holds.
+    auto found = version <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
+                     ? host.bundles().find(name, version)
+                     : std::optional<store::workflow_bundle>{};
+    if (!found) {
+      return std::unexpected(from_store(found.error()));
+    }
+    if (*found && std::ranges::contains((**found).identity_.authorized_principals_, principal)) {
+      auto state = host.bundles().admission_state((**found).id_);
+      if (!state || !*state) {
+        return std::unexpected(error(error_code::store, "the bundle has no admission lifecycle record"));
+      }
+      if (**state != store::bundle_admission_state::retired) {
+        auto digest = stored_content_sha256(host, **found);
+        if (!digest) {
+          return std::unexpected(std::move(digest.error()));
+        }
+        child.installed_      = true;
+        child.content_sha256_ = std::move(*digest);
+        add((**found).identity_.manifest_json_);
+      }
+    }
+    content.children_.push_back(std::move(child));
+  }
+  if (too_many) {
+    return std::unexpected(
+        error(error_code::refused, std::format("children_too_many\nthe bundle {} lists more than {} children, counting theirs",
+                                               root.qualified_name_, max_listed_children)));
+  }
+  std::ranges::sort(content.children_, {}, [](child_content const& child) { return std::tie(child.name_, child.version_); });
+  return content;
+}
+
 // The hold of a start the host asks about: its approval question, which expires after the host's limit, or else after
 // the run's deadline.
 auto make_hold(runtime& host, start_question const& question, std::chrono::milliseconds run_deadline, store::timestamp now)
@@ -571,6 +648,7 @@ auto read_bundle(std::filesystem::path const& directory, std::string_view conver
     }
     manifest->modules_ = std::move(*modules);
   }
+  manifest->content_sha256_ = bundle_content_sha256(manifest->manifest_json_, manifest->source_, manifest->modules_);
   return manifest;
 }
 
@@ -580,6 +658,9 @@ auto install_bundle(store::bundle_repository& bundles, bundle_manifest manifest,
   if (manifest.manifest_json_.empty()) {
     return invalid("the bundle has no manifest; install what read_bundle returns");
   }
+  // Taken before the host's modules join the bundle's own, and kept with the definition, which says no longer which
+  // is which. A digest the caller set is not trusted.
+  auto const content = bundle_content_sha256(manifest.manifest_json_, manifest.source_, manifest.modules_);
   if (loads_modules(manifest.engine_version_)) {
     auto modules = with_host_modules(std::move(manifest.modules_), host_modules);
     if (!modules) {
@@ -604,7 +685,7 @@ auto install_bundle(store::bundle_repository& bundles, bundle_manifest manifest,
                                                   .source_sha256_         = manifest.source_sha256_,
                                                   .lua_version_           = manifest.lua_version_,
                                                   .engine_version_        = manifest.engine_version_,
-                                                  .capabilities_json_     = "{}",
+                                                  .capabilities_json_     = std::format(R"({{"content_sha256":"{}"}})", content),
                                                   .default_policy_json_   = "{}",
                                                   .origin_                = store::workflow_origin::file,
                                                   .created_by_session_id_ = std::nullopt,
@@ -620,9 +701,16 @@ auto install_bundle(store::bundle_repository& bundles, bundle_manifest manifest,
   if (auto published = bundles.publish(manifest.name_, manifest.version_, installed_at); !published) {
     return std::unexpected(from_store(published.error()));
   }
-  return installed_bundle_report{.qualified_name_ = installed->bundle_.qualified_name_,
-                                 .source_sha256_  = manifest.source_sha256_,
-                                 .reinstalled_    = installed->reinstalled_};
+  // A reinstall keeps what the bundle was first stored with, which may say nothing of its content.
+  auto stored               = store::workflow_definition{};
+  stored.source_            = manifest.source_;
+  stored.capabilities_json_ = installed->capabilities_json_;
+  stored.modules_           = manifest.modules_;
+  return installed_bundle_report{.qualified_name_    = installed->bundle_.qualified_name_,
+                                 .source_sha256_     = manifest.source_sha256_,
+                                 .reinstalled_       = installed->reinstalled_,
+                                 .content_sha256_    = installed_content_sha256(stored, manifest.manifest_json_),
+                                 .kept_host_modules_ = installed->kept_modules_};
 }
 
 auto install_bundles(store::bundle_repository& bundles, std::filesystem::path const& directory,
@@ -794,6 +882,20 @@ auto make_child_resolver(store::bundle_repository& bundles, store::workflow_repo
   };
 }
 
+auto read_installed_content(runtime& host, std::string_view name, std::uint64_t version, std::string_view principal)
+    -> std::expected<bundle_content, error> {
+  auto found = version <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
+                   ? host.bundles().find(name, version)
+                   : std::optional<store::workflow_bundle>{};
+  if (!found) {
+    return std::unexpected(from_store(found.error()));
+  }
+  if (!*found || !std::ranges::contains((**found).identity_.authorized_principals_, principal)) {
+    return std::unexpected(error(error_code::not_found, "host-installed workflow bundle does not exist"));
+  }
+  return content_of(host, **found, principal);
+}
+
 auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expected<store::workflow_run, error> {
   if (request.principal_.empty() || request.request_key_.empty() || request.name_.empty()) {
     return invalid("a bundle start needs a bundle name, a principal and a request key");
@@ -910,13 +1012,23 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
   }
 
   // The host's check is asked last, of a start that is otherwise admitted: a question holds it.
+  auto content = bundle_content{};
+  if (host.checks_starts()) {
+    auto read = content_of(host, bundle, request.principal_);
+    if (!read) {
+      return std::unexpected(std::move(read.error()));
+    }
+    content = std::move(*read);
+  }
   auto const run_id = host.new_identifier();
   auto const asked  = host.check_start(start_subject{.run_id_         = run_id,
                                                      .principal_      = request.principal_,
                                                      .bundle_name_    = request.name_,
                                                      .bundle_version_ = bundle.identity_.version_,
                                                      .grants_         = *needs,
-                                                     .slots_          = request.slots_});
+                                                     .slots_          = request.slots_,
+                                                     .content_sha256_ = content.content_sha256_,
+                                                     .children_       = content.children_});
   if (!asked) {
     return std::unexpected(asked.error());
   }
@@ -1288,12 +1400,21 @@ auto runtime::settle_start(std::string_view run_id, store::start_decision decisi
     for (auto const& slot : *kept) {
       slots.push_back({.name_ = slot.name_, .source_ = slot.source_});
     }
+    auto content = content_of(*this, **bundle, (**starter).principal_);
+    if (!content) {
+      auto const why = content.error().message();
+      return std::unexpected(content.error().code() == error_code::refused
+                                 ? error(error_code::refused, std::format("still_held\n{}", why.substr(why.find('\n') + 1)))
+                                 : std::move(content.error()));
+    }
     auto asked = check_start(start_subject{.run_id_         = run_id,
                                            .principal_      = (**starter).principal_,
                                            .bundle_name_    = (**starter).bundle_name_,
                                            .bundle_version_ = (**starter).bundle_version_,
                                            .grants_         = *grants,
-                                           .slots_          = slots});
+                                           .slots_          = slots,
+                                           .content_sha256_ = content->content_sha256_,
+                                           .children_       = content->children_});
     if (!asked) {
       return std::unexpected(std::move(asked.error()));
     }

@@ -121,6 +121,10 @@ TEST_CASE("the command set installs, runs, replays and exports a bundle", "[cli]
   CHECK(installed.out_.starts_with("installed greet@1"));
   CHECK(invoke(space, {"bundle", "install", space.path("bundles")}).out_.starts_with("unchanged greet@1"));
   CHECK(invoke(space, {"bundle", "list"}).out_.find("greet@1  (published)") != std::string::npos);
+  auto const content = std::format(R"("content_sha256":"{}")",
+                                   centurion::engine::runtime::read_bundle(space.path("bundles/greet")).value().content_sha256_);
+  CHECK(invoke(space, {"bundle", "list", "--json"}).out_.find(content) != std::string::npos);
+  CHECK(invoke(space, {"bundle", "install", space.path("bundles"), "--json"}).out_.find(content) != std::string::npos);
 
   auto refused = invoke(space, {"run", "start", "greet", "--input", "{}"});
   CHECK(refused.code_ == static_cast<int>(cmdlib::exit_code::failure));
