@@ -125,6 +125,10 @@ auto interaction_status_name(interaction_status value) noexcept -> std::string_v
 auto parse_interaction_status(std::string_view value) -> std::expected<interaction_status, error>;
 auto read_interaction_row(sqlite3_stmt* row) -> std::expected<interaction, error>;
 auto find_interaction(sqlite3* connection, std::string_view id) -> std::expected<std::optional<interaction>, error>;
+/// The hold of a run's start; empty when its start was never held.
+auto read_start_hold(sqlite3* connection, std::string_view run_id) -> std::expected<std::optional<start_hold>, error>;
+/// Moves the held start of a run to @p state; a `conflict` when it is not held.
+auto settle_start_hold(sqlite3* connection, std::string_view run_id, start_hold_state state) -> std::expected<void, error>;
 auto json_string_literal(std::string_view value) -> std::string;
 auto control_operation_name(run_control_operation operation) noexcept -> std::string_view;
 auto load_control_tree(sqlite3* connection, std::string_view root_id) -> std::expected<std::vector<control_tree_entry>, error>;
@@ -1549,6 +1553,57 @@ auto read_interaction_row(sqlite3_stmt* row) -> std::expected<interaction, error
                      .requested_at_             = from_milliseconds(sqlite3_column_int64(row, 16)),
                      .resolved_at_              = resolved_at,
                      .expires_at_               = expires_at};
+}
+
+constexpr auto start_hold_state_names = std::array<std::string_view, 5>{"held", "admitted", "refused", "expired", "cancelled"};
+
+auto read_start_hold(sqlite3* connection, std::string_view run_id) -> std::expected<std::optional<start_hold>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, "SELECT interaction_id, state FROM workflow_run_holds WHERE run_id = ?1");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, run_id, "bind held run"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  auto const step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<start_hold>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read the hold of a start"));
+  }
+  auto interaction_id = required_text(query.get(), 0, "workflow_run_holds.interaction_id");
+  auto state          = required_text(query.get(), 1, "workflow_run_holds.state");
+  if (!interaction_id || !state) {
+    return std::unexpected(error(error_code::sqlite, "the hold of a start is malformed"));
+  }
+  auto const found = std::ranges::find(start_hold_state_names, std::string_view{*state});
+  if (found == start_hold_state_names.end()) {
+    return std::unexpected(error(error_code::sqlite, "the hold of a start has an unknown state"));
+  }
+  return start_hold{.interaction_id_ = std::move(*interaction_id),
+                    .state_          = static_cast<start_hold_state>(found - start_hold_state_names.begin())};
+}
+
+auto settle_start_hold(sqlite3* connection, std::string_view run_id, start_hold_state state) -> std::expected<void, error> {
+  statement update;
+  if (auto prepared = update.prepare(connection, "UPDATE workflow_run_holds SET state = ?2 WHERE run_id = ?1 AND state = 'held'");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, update.get(), 1, run_id, "bind held run"); !bound) {
+    return bound;
+  }
+  if (auto bound =
+          bind_text(connection, update.get(), 2, start_hold_state_names[static_cast<std::size_t>(state)], "bind hold state");
+      !bound) {
+    return bound;
+  }
+  if (sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1) {
+    return std::unexpected(error(error_code::conflict, "the start is no longer held"));
+  }
+  return {};
 }
 
 auto find_interaction(sqlite3* connection, std::string_view id) -> std::expected<std::optional<interaction>, error> {

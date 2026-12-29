@@ -56,6 +56,36 @@ auto from_store(store::error const& failure) -> error {
   return error(code, std::string(failure.message()));
 }
 
+// The hold of a start the host asks about: its approval question, which expires after the host's limit, or else after
+// the run's deadline.
+auto make_hold(runtime& host, start_question const& question, std::chrono::milliseconds run_deadline, store::timestamp now)
+    -> std::expected<store::new_start_hold, error> {
+  auto const limit = question.time_limit_.value_or(run_deadline);
+  if (limit <= std::chrono::milliseconds::zero() || limit > std::chrono::days{365}) {
+    return std::unexpected(error(error_code::invalid, "a held start's time limit is more than 0 and at most 365 days"));
+  }
+  if (question.prompt_.empty() || question.prompt_.size() > std::size_t{16} * 1024U) {
+    return std::unexpected(error(error_code::invalid, "a held start's question is 1 to 16384 bytes"));
+  }
+  auto const   expires = std::chrono::time_point_cast<std::chrono::milliseconds>(now + limit);
+  json::writer spec;
+  spec.begin_object();
+  spec.key("version").value(std::int64_t{1});
+  spec.key("type").value("approval");
+  spec.key("prompt").value(std::string_view{question.prompt_});
+  spec.key("expires_at").value(std::int64_t{expires.time_since_epoch().count()});
+  spec.end_object();
+  auto text = spec.finish();
+  if (!text) {
+    return std::unexpected(error(error_code::invalid, "a held start's question is not UTF-8 text"));
+  }
+  return store::new_start_hold{.interaction_id_ = host.new_identifier(),
+                               .event_id_       = host.new_identifier(),
+                               .prompt_         = question.prompt_,
+                               .spec_json_      = std::move(*text),
+                               .expires_at_     = expires};
+}
+
 // The member of a start's input that holds its settings, which no input contract declares.
 constexpr auto options_member_name = std::array<std::string_view, 1>{"options"};
 constexpr auto options_member      = std::span<const std::string_view>{options_member_name};
@@ -785,8 +815,26 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
     return std::unexpected(std::move(admitted_grants.error()));
   }
 
-  auto const run_id  = host.new_identifier();
-  auto       created = host.workflows().create_run(
+  // The host's check is asked last, of a start that is otherwise admitted: a question holds it.
+  auto const run_id = host.new_identifier();
+  auto const asked  = host.check_start(start_subject{.run_id_         = run_id,
+                                                     .principal_      = request.principal_,
+                                                     .bundle_name_    = request.name_,
+                                                     .bundle_version_ = bundle.identity_.version_,
+                                                     .grants_         = *needs});
+  if (!asked) {
+    return std::unexpected(asked.error());
+  }
+  auto const started_at = utc_now();
+  auto       hold       = std::optional<store::new_start_hold>{};
+  if (*asked) {
+    auto made = make_hold(host, **asked, std::chrono::milliseconds{admitted->run_deadline_ms_.amount_}, started_at);
+    if (!made) {
+      return std::unexpected(std::move(made.error()));
+    }
+    hold = std::move(*made);
+  }
+  auto created = host.workflows().create_run(
       store::new_workflow_run{.id_                    = run_id,
                               .definition_id_         = bundle.definition_id_,
                               .parent_run_id_         = std::nullopt,
@@ -801,14 +849,14 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
                               .event_id_              = host.new_identifier(),
                               .correlation_id_        = run_id,
                               .started_payload_json_  = {},
-                              .created_at_            = utc_now(),
+                              .created_at_            = started_at,
                               .grants_                = *needs,
                               .effects_               = *effects},
       identity,
       [&filled_input](store::workflow_definition const& definition) -> std::expected<std::string, store::error> {
         return started_payload(definition, *filled_input);
       },
-      std::nullopt, store::new_bundle_admission{.bundle_id_ = bundle.id_, .principal_ = request.principal_});
+      std::nullopt, store::new_bundle_admission{.bundle_id_ = bundle.id_, .principal_ = request.principal_}, std::move(hold));
   if (!created) {
     return std::unexpected(from_store(created.error()));
   }
@@ -1072,6 +1120,109 @@ auto check_script(runtime& host, std::string_view source, std::string_view engin
     return std::unexpected(error(error_code::execution, "the script evaluation did not finish"));
   }
   return std::move(*result);
+}
+
+auto runtime::settle_start(std::string_view run_id, store::start_decision decision, std::string_view principal,
+                           std::string_view request_key) -> std::expected<store::workflow_run, error> {
+  auto const stored = [](store::error const& failed) { return std::unexpected(from_store(failed)); };
+  auto const absent = [] { return std::unexpected(error(error_code::not_found, "workflow run does not exist")); };
+  auto       run    = workflows().run(run_id);
+  if (!run) {
+    return stored(run.error());
+  }
+  if (!*run) {
+    return absent();
+  }
+  // Ownership is judged before the host's check is asked, so that a stranger learns nothing from it.
+  auto owners = workflows().run_principals((**run).root_run_id_);
+  if (!owners) {
+    return stored(owners.error());
+  }
+  if (!std::ranges::contains(*owners, principal)) {
+    return absent();
+  }
+  auto hold = workflows().start_hold_of(run_id);
+  if (!hold) {
+    return stored(hold.error());
+  }
+  if (!*hold) {
+    return std::unexpected(error(error_code::refused, "not_held\nthe run's start was never held"));
+  }
+  if (decision == store::start_decision::admit && (**hold).state_ == store::start_hold_state::held) {
+    // Without a check nothing says what the person was asked about is now allowed.
+    if (!checks_starts()) {
+      return std::unexpected(error(error_code::refused, "still_held\nthis host cannot check a start, so it admits none"));
+    }
+    auto starter = workflows().bundle_starter_of(run_id);
+    if (!starter) {
+      return stored(starter.error());
+    }
+    auto grants = workflows().grants(run_id);
+    if (!grants) {
+      return stored(grants.error());
+    }
+    if (!*starter) {
+      return std::unexpected(error(error_code::store, "a held run has no bundle admission"));
+    }
+    // A person's answer admits no more than a start of today would be allowed: the bundle may still start, and the
+    // grants still fit the policy.
+    auto bundle = bundles().find((**starter).bundle_name_, (**starter).bundle_version_);
+    if (!bundle || !*bundle) {
+      return std::unexpected(error(error_code::store, "a held run names a missing bundle"));
+    }
+    auto state = bundles().admission_state((**bundle).id_);
+    if (!state || !*state) {
+      return std::unexpected(error(error_code::store, "the bundle has no admission lifecycle record"));
+    }
+    if (**state == store::bundle_admission_state::retired) {
+      return std::unexpected(
+          error(error_code::refused, std::format("still_held\nthe bundle {} was retired; refuse the start or cancel the run",
+                                                 (**bundle).qualified_name_)));
+    }
+    if (auto allowed = admit_grants((**starter).principal_, *grants); !allowed) {
+      return std::unexpected(std::move(allowed.error()));
+    }
+    auto asked = check_start(start_subject{.run_id_         = run_id,
+                                           .principal_      = (**starter).principal_,
+                                           .bundle_name_    = (**starter).bundle_name_,
+                                           .bundle_version_ = (**starter).bundle_version_,
+                                           .grants_         = *grants});
+    if (!asked) {
+      return std::unexpected(std::move(asked.error()));
+    }
+    if (*asked) {
+      return std::unexpected(
+          error(error_code::refused, std::format("still_held\nthe start is still not allowed: {}", (**asked).prompt_)));
+    }
+  }
+  auto const admit    = decision == store::start_decision::admit;
+  auto const response = std::string{admit ? R"("approve")" : R"("reject")"};
+  auto const digest   = crypto::sha256_hex(response);
+  auto const id       = (**hold).interaction_id_;
+  auto       answered = interactions().answer(store::interaction_answer_request{
+      .lineage_ref_           = std::nullopt,
+      .interaction_id_        = id,
+      .response_json_         = response,
+      .response_sha256_       = digest,
+      .expected_run_sequence_ = std::nullopt,
+      .event_id_              = new_identifier(),
+      .correlation_id_        = id,
+      .answered_at_           = utc_now(),
+      .request_ =
+          store::request_identity{.scope_            = std::string{principal},
+                                  .key_              = request_key.empty() ? new_identifier() : std::string{request_key},
+                                  .operation_digest_ = crypto::sha256_hex(std::format("settle_start\n{}\n{}", id, digest))},
+      .start_decision_  = decision,
+      .failed_event_id_ = admit ? std::string{} : new_identifier(),
+  });
+  if (!answered) {
+    return stored(answered.error());
+  }
+  auto settled_run = workflows().run(run_id);
+  if (!settled_run || !*settled_run) {
+    return std::unexpected(error(error_code::store, "a settled run cannot be read back"));
+  }
+  return std::move(**settled_run);
 }
 
 } // namespace centurion::engine::runtime

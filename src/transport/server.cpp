@@ -482,6 +482,7 @@ auto write_interaction(json::writer& out, store::interaction_summary const& item
   } else {
     out.null();
   }
+  out.key("held_start").value(item.held_start_);
   out.end_object();
 }
 
@@ -825,6 +826,12 @@ auto from_store(store::error const& failed) -> failure {
   case store::error_code::conflict:
   case store::error_code::invalid_state:
   case store::error_code::already_exists:
+    // The question of a held start takes no ordinary answer: the client is told which refusal this is.
+    if (auto const prefix = std::string_view{"held_start\n"}; message.starts_with(prefix)) {
+      return failure{.code_         = wire::status::conflict,
+                     .message_      = message.substr(prefix.size()),
+                     .details_json_ = R"({"reason":"held_start"})"};
+    }
     return failure{.code_ = wire::status::conflict, .message_ = message, .details_json_ = "{}"};
   case store::error_code::invalid_data:
     return invalid(message);

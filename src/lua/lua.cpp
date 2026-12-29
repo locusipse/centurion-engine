@@ -216,6 +216,9 @@ auto parse_interaction_command(std::string_view command_key, std::string_view in
     -> std::expected<workflow::interaction_command, std::string> {
   if (command_key.empty() || command_key.size() > 256U || !valid_utf8(command_key))
     return std::unexpected("interaction command key is invalid or exceeds its bound");
+  if (command_key == store::held_start_command_key)
+    return std::unexpected(
+        std::format("interaction command key {} is reserved for the question of a held start", store::held_start_command_key));
   if (input.empty() || input.size() > 64U * 1024U || !valid_utf8(input))
     return std::unexpected("interaction specification is invalid or exceeds its bound");
   auto doc_exp = centurion::engine::json::document::parse(input);

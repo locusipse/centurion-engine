@@ -227,8 +227,9 @@ and `nondeterministic`. `input`, `result` and `error` are JSON values.
 `correlation_id`, `payload` (a JSON value) and `created_at`.
 
 **An interaction:** `id`, `run_id`, `type` (`question`, `approval` or
-`choice`), `prompt`, `options` (a choice's array, else null), `requested_at`
-and `expires_at` (or null).
+`choice`), `prompt`, `options` (a choice's array, else null), `requested_at`,
+`expires_at` (or null) and `held_start`, true for the question of a
+[held start](cli.md#held-starts), which `interaction.answer` does not take.
 
 **An activity group:** `type`, `effect`, `contract_id`, `served` (whether
 this daemon can run them now), `served_by` (`in_process`, `worker` for a
@@ -434,6 +435,10 @@ Refusals:
 | `answer` | yes | the answer, a JSON value: `"approve"` or `"reject"` for an approval, one of the options for a choice, a string for a question |
 | `request_key` | yes | |
 | `expected_sequence` | no | answer only if the run's `last_event_sequence` is still this |
+
+The question of a [held start](cli.md#held-starts) is refused as `conflict`,
+with `{"reason": "held_start"}` in `details`: the program that serves the
+daemon settles it with an operation of its own.
 
 Result: `{"id", "run_id", "outcome", "replayed", "released"}`. `outcome` is
 `answered`, or `achieved` when the same answer was already given. `released`

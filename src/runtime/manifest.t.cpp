@@ -79,7 +79,9 @@ auto scalar(rt::runtime& host, std::string const& sql) -> std::string {
 auto upgrade_from_before_manifests(rt::runtime& host) -> void {
   auto const migrations = st::engine_migrations();
   REQUIRE(migrations.has_value());
-  REQUIRE(migrations->revert(host.database()).has_value());
+  // 0015 holds starts; under it, 0014 is the manifests.
+  REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{15});
+  REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{14});
   REQUIRE(st::migrate(host.database()).has_value());
   CHECK(scalar(host, "SELECT count(*) FROM workflow_bundle_manifests") == "0");
 }
@@ -522,6 +524,34 @@ return workflow.complete(one))lua",
   auto const later = script("after");
   REQUIRE(later.has_value());
   CHECK(contains(settle(host, later->id_).error_json_.value_or(""), "manifest_form"));
+}
+
+TEST_CASE("a child that lacks a need is refused, unless its run was open before manifests",
+          "[runtime][manifest][children][migration]") {
+  for (auto const earlier : {false, true}) {
+    workspace  space;
+    auto       host         = open();
+    auto const install_both = [&](std::string const& version) {
+      auto const needs = R"([{"capability":"process.exec"}])";
+      install(host, space.bundle({.name_ = "asks", .version_ = version, .needs_ = needs}, "return workflow.complete('{}')"));
+    };
+    install_both("1");
+    install(host, space.bundle({.name_ = "parent", .children_ = R"(["asks@1"])"}, R"lua(
+local group = workflow.children("g", { workflow = "asks", on_failure = "collect_all", items = { { key = "a", input = "{}" } } })
+return workflow.complete(json.encode({ ran = group.succeeded }))
+)lua"));
+    auto const pending = start(host, "parent");
+    REQUIRE(pending.has_value());
+    if (earlier) {
+      upgrade_from_before_manifests(host);
+    }
+    auto const done = settle(host, pending->id_);
+    INFO("open before manifests: " << earlier);
+    CHECK(done.result_json_ == (earlier ? R"({"ran":1})" : R"({"ran":0})"));
+    // The exemption lets the child run; it gives it nothing its parent does not hold.
+    CHECK(scalar(host, "SELECT count(*) FROM run_capability_grants") == "0");
+    CHECK(consistent(host, pending->id_));
+  }
 }
 
 TEST_CASE("a blank names a required string field of the input", "[runtime][manifest][blanks]") {
