@@ -15,7 +15,7 @@ and so is any consumer built on it.
 
 ## Status
 
-Status (2026-12-15): the engine is built and in use, and it is pre-1.0: its
+Status (2026-12-29): the engine is built and in use, and it is pre-1.0: its
 interfaces, the Lua host versions and the schema can still change, with a
 migration for the schema. What is not built yet is listed in
 [use cases](docs/use-cases.md#not-supported-yet). There are no packages or
@@ -25,7 +25,7 @@ releases yet: a consumer builds it as a CMake subproject
 - [impulsor](https://github.com/locusipse/impulsor), the first, in use: it
   drives live chats with coding agents from Lua scenarios.
 - [Centurion](https://github.com/locusipse/centurion), from which the engine
-  was extracted, is being rebuilt on it.
+  was extracted, is built on it.
 
 ## Getting started
 
@@ -55,6 +55,10 @@ To build the engine into your own program, see
   scheduler with leases, retries and effect-evidence reconciliation. Also
   workflow bundles with input contracts, run control (pause, resume,
   cancel), per-run resource budgets, and recovery after a crash.
+- **For a host that lets workflows act:** [capability grants](docs/cli.md#capabilities-and-grants),
+  [the effect log](docs/cli.md#the-effect-log), [Lua activities](docs/cli.md#lua-activities),
+  [pools](docs/cli.md#pools), the [bundle manifest](docs/cli.md#bundles),
+  [held starts](docs/cli.md#held-starts) and [slots](docs/cli.md#slots).
 - **An extension registry** for a program's activities. Each one has a
   frozen contract: name and version, schema digests, effect class and
   required capabilities.

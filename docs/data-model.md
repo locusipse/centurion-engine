@@ -16,7 +16,7 @@ same change.
 
 ## Overview
 
-Thirty-seven tables in six areas. Arrows point from a table to the table it
+Thirty-nine tables in six areas. Arrows point from a table to the table it
 references.
 
 ```mermaid
@@ -41,6 +41,8 @@ flowchart LR
     workflow_child_groups
     workflow_child_items
     workflow_runs_before_manifests
+    workflow_run_holds
+    workflow_run_slots
   end
   subgraph activities [Activities]
     activities_t[activities]
@@ -79,6 +81,9 @@ flowchart LR
   workflow_child_items --> workflow_runs
   workflow_events --> workflow_runs
   run_capability_grants --> workflow_runs
+  workflow_run_holds --> workflow_runs
+  workflow_run_slots --> workflow_runs
+  workflow_run_slots --> lua_module_sources
   run_effect_settings --> workflow_runs
   capability_calls --> activity_attempts
   capability_calls --> capability_calls
