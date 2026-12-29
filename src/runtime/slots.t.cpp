@@ -1,0 +1,510 @@
+// Verifies slots through a whole runtime: a start gives a project's code for a slot its bundle names, the run keeps a
+// copy and passes it to the runs it starts, a call is a recorded step under the calling run's grants, the slot's
+// contracts are held on both sides, and a killed process finishes from the copy.
+#include <catch2/catch_test_macros.hpp>
+#include <csignal>
+#include <sqlite3.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+import centurion.engine.async;
+import centurion.engine.capability;
+import centurion.engine.json;
+import centurion.engine.runtime;
+import centurion.engine.store;
+import centurion.engine.workflow;
+import std;
+
+#include "manifest_testing.hpp"
+
+namespace {
+
+namespace cap  = centurion::engine::capability;
+namespace json = centurion::engine::json;
+namespace rt   = centurion::engine::runtime;
+namespace st   = centurion::engine::store;
+namespace wf   = centurion::engine::workflow;
+
+using std::chrono::milliseconds;
+
+constexpr std::string_view slots = R"([{"name":"check","input":{"required":{"unit":"string"}},)"
+                                   R"("output":{"required":{"checks":"array"}}}])";
+
+// Takes the run's own step without code, and calls the slot with it.
+constexpr std::string_view ask = R"lua(
+if not workflow.has_slot("check") then return workflow.complete([[{"own":true}]]) end
+return workflow.complete(workflow.slot("one", "check", [[{"unit":"a"}]]))
+)lua";
+
+constexpr std::string_view good = R"lua(return { checks = { "first:" .. input.unit } })lua";
+
+// What a test counts across processes: one line for each real call.
+struct journal {
+  std::filesystem::path path_;
+  bool                  die_{}; ///< Whether `die` kills the process instead of answering.
+
+  auto add(std::string_view line) const -> void {
+    std::ofstream(path_, std::ios::app) << line << '\n';
+  }
+  [[nodiscard]] auto count(std::string_view line) const -> std::size_t {
+    std::ifstream input(path_);
+    auto          found = std::size_t{0};
+    for (std::string read; std::getline(input, read);) {
+      found += read == line ? 1U : 0U;
+    }
+    return found;
+  }
+};
+
+class counted final : public cap::capability {
+  cap::capability_descriptor _descriptor;
+  std::shared_ptr<journal>   _journal;
+
+public:
+  counted(std::string name, cap::call_default fallback, std::shared_ptr<journal> seen)
+      : _descriptor{.name_                 = std::move(name),
+                    .version_              = 1,
+                    .input_schema_digest_  = "in",
+                    .output_schema_digest_ = "out",
+                    .limits_schema_digest_ = "limits",
+                    .default_              = fallback,
+                    .implementation_       = "fake"},
+        _journal(std::move(seen)) {
+  }
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+  auto call(cap::capability_context, json::value, json::value) -> centurion::engine::async::task<cap::call_outcome> override {
+    if (_descriptor.name_.starts_with("die") && _journal->die_) {
+      std::raise(SIGKILL); // This process only: no close, no checkpoint.
+    }
+    _journal->add(_descriptor.name_);
+    co_return cap::capability_result{.value_    = json::document::parse("{}").value(),
+                                     .recorded_ = json::document::parse("{}").value()};
+  }
+};
+
+class workspace {
+  std::filesystem::path _path;
+
+public:
+  workspace()
+      : _path(std::filesystem::temp_directory_path() /
+              std::format("centurion-slots-{}-{}", ::getpid(), std::chrono::steady_clock::now().time_since_epoch().count())) {
+    std::filesystem::create_directories(_path / "bundles");
+  }
+  ~workspace() {
+    std::error_code ignored;
+    std::filesystem::remove_all(_path, ignored);
+  }
+  workspace(workspace const&)                    = delete;
+  auto operator=(workspace const&) -> workspace& = delete;
+
+  [[nodiscard]] auto path() const -> std::filesystem::path const& {
+    return _path;
+  }
+
+  auto bundle(std::string_view name, std::string_view main, centurion::engine::testing::manifest_spec spec = {}) const -> void {
+    spec.name_ = name;
+    if (spec.engine_version_ == "lua-5.5-v12") {
+      spec.engine_version_ = "lua-5.5-v13";
+    }
+    std::filesystem::create_directories(_path / "bundles" / name);
+    std::ofstream(_path / "bundles" / name / "bundle.json") << centurion::engine::testing::manifest_text(spec);
+    std::ofstream(_path / "bundles" / name / "main.lua") << main;
+  }
+};
+
+struct engine {
+  std::shared_ptr<journal>   seen_;
+  std::optional<rt::runtime> host_;
+  std::vector<std::string>   asked_{};
+
+  explicit engine(workspace const& space, bool die = false, bool accepts = true)
+      : seen_(std::make_shared<journal>(journal{.path_ = space.path() / "calls", .die_ = die})) {
+    auto options                = rt::runtime_options{};
+    options.database_           = st::options{.path_ = space.path() / "engine.db"};
+    options.accepts_slot_code_  = accepts;
+    options.lease_duration_     = milliseconds{300};
+    options.heartbeat_interval_ = milliseconds{100};
+    options.capabilities_       = {std::make_shared<counted>("note", cap::call_default::once, seen_),
+                                   std::make_shared<counted>("die.again", cap::call_default::run_again, seen_),
+                                   std::make_shared<counted>("die.once", cap::call_default::once, seen_),
+                                   std::make_shared<counted>("secret", cap::call_default::run_again, seen_)};
+    auto opened                 = rt::runtime::open(std::move(options));
+    INFO((opened ? std::string_view{} : opened.error().message()));
+    REQUIRE(opened.has_value());
+    host_.emplace(std::move(*opened));
+    auto installed = rt::install_bundles(
+        host_->bundles(), space.path() / "bundles", [this] { return host_->new_identifier(); }, rt::utc_now());
+    INFO((installed ? std::string_view{} : installed.error().message()));
+    REQUIRE(installed.has_value());
+  }
+
+  auto begin(std::string name, std::vector<rt::slot_code> code, std::string key = "k")
+      -> std::expected<st::workflow_run, rt::error> {
+    return rt::start_bundle_run(
+        *host_, rt::bundle_start{
+                    .name_ = std::move(name), .principal_ = "local", .request_key_ = std::move(key), .slots_ = std::move(code)});
+  }
+
+  auto start(std::string name, std::vector<rt::slot_code> code, std::string key = "k") -> std::string {
+    auto run = begin(std::move(name), std::move(code), std::move(key));
+    INFO((run ? std::string_view{} : run.error().message()));
+    REQUIRE(run.has_value());
+    return run->id_;
+  }
+
+  auto drain() -> void {
+    auto drained = host_->drain();
+    INFO((drained ? std::string_view{} : drained.error().message()));
+    REQUIRE(drained.has_value());
+  }
+
+  auto read(std::string const& id) -> st::workflow_run {
+    auto found = host_->workflows().run(id);
+    REQUIRE((found.has_value() && found->has_value()));
+    return **found;
+  }
+
+  auto settle(std::string const& id) -> st::workflow_run {
+    drain();
+    return read(id);
+  }
+
+  auto result(std::string const& id) -> std::string {
+    auto const run = settle(id);
+    INFO(run.error_json_.value_or(""));
+    CHECK(run.status_ == st::run_status::completed);
+    return rows(std::format("SELECT payload_json FROM workflow_events WHERE run_id = '{}' AND event_type = "
+                            "'workflow.completed'",
+                            id))
+        .at(0);
+  }
+
+  auto failure(std::string const& id) -> std::string {
+    auto const run = settle(id);
+    CHECK(run.status_ == st::run_status::failed);
+    return run.error_json_.value_or("");
+  }
+
+  auto rows(std::string const& sql) -> std::vector<std::string> {
+    sqlite3_stmt* query = nullptr;
+    INFO(sql);
+    REQUIRE(sqlite3_prepare_v2(host_->database().native_handle(), sql.c_str(), -1, &query, nullptr) == SQLITE_OK);
+    auto out = std::vector<std::string>{};
+    while (sqlite3_step(query) == SQLITE_ROW) {
+      auto const* text = sqlite3_column_text(query, 0);
+      out.emplace_back(text ? reinterpret_cast<char const*>(text) : "NULL");
+    }
+    sqlite3_finalize(query);
+    return out;
+  }
+
+  auto attempts(std::string const& id) -> std::string {
+    return rows(std::format("SELECT count(*) FROM activity_attempts t JOIN activities a ON a.id = t.activity_id "
+                            "WHERE a.run_id = '{}'",
+                            id))
+        .at(0);
+  }
+
+  auto child_of(std::string const& id, std::string_view column, std::string_view bundle) -> std::string {
+    return rows(std::format("SELECT r.id FROM workflow_runs r JOIN workflow_bundles b ON b.definition_id = r.definition_id "
+                            "WHERE r.{} = '{}' AND b.bundle_name = '{}'",
+                            column, id, bundle))
+        .at(0);
+  }
+
+  auto consistent(std::string const& id) -> void {
+    auto report = host_->replay(id);
+    INFO((report ? std::string_view{report->detail_} : report.error().message()));
+    REQUIRE(report.has_value());
+    CHECK(report->verdict_ == wf::replay_verdict::consistent);
+  }
+};
+
+auto check_code(std::string_view source) -> std::vector<rt::slot_code> {
+  return {rt::slot_code{.name_ = "check", .source_ = std::string{source}}};
+}
+
+auto contains(std::string_view text, std::string_view part) -> bool {
+  INFO(text);
+  return text.find(part) != std::string_view::npos;
+}
+
+// Kills a process that started a run of `build` with @p source while the slot's call is under way, and returns the
+// run's ID. The fork is made before any database is open.
+auto killed_in_the_call(workspace const& space, std::string_view source) -> std::string {
+  auto const report = space.path() / "run-id";
+  auto const child  = ::fork();
+  REQUIRE(child >= 0);
+  if (child == 0) {
+    engine host(space, true);
+    std::ofstream(report) << host.start("build", check_code(source));
+    host.drain();
+    ::_exit(1);
+  }
+  int status = 0;
+  REQUIRE(::waitpid(child, &status, 0) == child);
+  REQUIRE(WIFSIGNALED(status));
+  REQUIRE(WTERMSIG(status) == SIGKILL);
+  auto id = std::string{};
+  std::ifstream(report) >> id;
+  REQUIRE_FALSE(id.empty());
+  std::this_thread::sleep_for(milliseconds{600}); // The dead process's lease runs out.
+  return id;
+}
+
+} // namespace
+
+TEST_CASE("a slot runs the code its run was started with, and a run without takes its own step", "[runtime][slot]") {
+  workspace space;
+  space.bundle("build", ask, {.slots_ = slots});
+  engine     host(space);
+  auto const with    = host.start("build", check_code(good), "with");
+  auto const without = host.start("build", {}, "without");
+  CHECK(contains(host.result(with), R"({"checks":["first:a"]})"));
+  CHECK(contains(host.result(without), R"({"own":true})"));
+  CHECK(host.rows("SELECT count(*) FROM activities") == std::vector<std::string>{"1"});
+  CHECK(host.rows("SELECT surface FROM workflow_run_slots") == std::vector<std::string>{"lua-5.5-activity-v1"});
+  host.consistent(with);
+  host.consistent(without);
+}
+
+TEST_CASE("a slot runs the copy after the process was killed, and repeats no finished call", "[runtime][slot]") {
+  workspace space;
+  space.bundle("build", ask, {.needs_ = R"([{"capability":"die.again"},{"capability":"note"}])", .slots_ = slots});
+  auto const id = killed_in_the_call(space, R"lua(
+capability.call("note", {})
+capability.call("die.again", {})
+return { checks = { "copy" } }
+)lua");
+
+  engine host(space);
+  REQUIRE(host.host_->recover().has_value());
+  // The file a project now holds says something else; the same start is not given it.
+  auto other = host.begin("build", check_code(good));
+  REQUIRE_FALSE(other.has_value());
+  CHECK(contains(other.error().message(), "different operation"));
+  CHECK(contains(host.result(id), R"({"checks":["copy"]})"));
+  CHECK(host.seen_->count("note") == 1U);
+  CHECK(host.seen_->count("die.again") == 1U);
+  host.consistent(id);
+}
+
+TEST_CASE("a command a restart cut off waits for a person, unless the code says it may be repeated", "[runtime][slot]") {
+  auto const code = [](std::string_view options) {
+    return std::format("capability.call('die.once', {{}}, {})\nreturn {{ checks = json.array({{}}) }}", options);
+  };
+  SECTION("by default it waits") {
+    workspace space;
+    space.bundle("build", ask, {.needs_ = R"([{"capability":"die.once"}])", .slots_ = slots});
+    auto const id = killed_in_the_call(space, code("{}"));
+    engine     host(space);
+    REQUIRE(host.host_->recover().has_value());
+    host.drain();
+    CHECK(host.seen_->count("die.once") == 0U);
+    CHECK(host.rows(std::format("SELECT status FROM activities WHERE run_id = '{}'", id)) ==
+          std::vector<std::string>{"reconciliation_required"});
+    CHECK(host.read(id).status_ != st::run_status::completed);
+  }
+  SECTION("repeated when the code says so") {
+    workspace space;
+    space.bundle("build", ask, {.needs_ = R"([{"capability":"die.once"}])", .slots_ = slots});
+    auto const id = killed_in_the_call(space, code("{ again = true }"));
+    engine     host(space);
+    REQUIRE(host.host_->recover().has_value());
+    CHECK(contains(host.result(id), "checks"));
+    CHECK(host.seen_->count("die.once") == 1U);
+  }
+}
+
+TEST_CASE("a slot's contracts are held on both sides, and a break is not tried again", "[runtime][slot]") {
+  struct broken {
+    std::string_view main;
+    std::string_view source;
+    std::string_view code;
+    std::string_view says;
+  };
+  constexpr auto retried = std::string_view{
+      R"lua(return workflow.complete(workflow.slot("one", "check", [[{"unit":"a"}]], { retry = { max_attempts = 3, initial_ms = 1 } })))lua"};
+  constexpr auto wrong_input = std::string_view{
+      R"lua(return workflow.complete(workflow.slot("one", "check", [[{"unit":7}]], { retry = { max_attempts = 3, initial_ms = 1 } })))lua"};
+  for (auto const& each : {
+           broken{wrong_input, good, "slot_input", "unit"},
+           broken{retried, "return { other = 1 }", "slot_result", "checks"},
+           broken{retried, "return { checks = 'none' }", "slot_result", "checks"},
+           broken{retried, "return 7", "slot_result", "slot check"},
+           broken{retried, "local a\nreturn a.argv", "slot_failed", "slot check: "},
+           broken{retried, "return (", "slot_failed", "slot check: "},
+           broken{retried, "require('util')", "slot_failed", "util"},
+           broken{retried, "capability.call('secret', {})\nreturn { checks = json.array({}) }", "capability_not_granted",
+                  "secret"},
+       }) {
+    workspace space;
+    space.bundle("build", each.main, {.slots_ = slots});
+    engine     host(space);
+    auto const id      = host.start("build", check_code(each.source));
+    auto const failure = host.failure(id);
+    INFO(each.source);
+    CHECK(contains(failure, each.code));
+    CHECK(contains(failure, each.says));
+    CHECK(host.attempts(id) == "1");
+    CHECK(host.seen_->count("secret") == 0U);
+  }
+}
+
+TEST_CASE("the runs a run starts hold its copy, and use it only when their manifest names the slot", "[runtime][slot]") {
+  workspace      space;
+  constexpr auto children = std::string_view{R"(["named@1","silent@1"])"};
+  space.bundle("build", R"lua(
+workflow.child("a", "named", "{}")
+workflow.child("b", "silent", "{}")
+workflow.start("c", "named", "{}")
+workflow.complete("{}")
+)lua",
+               {.children_ = children, .slots_ = slots});
+  space.bundle("named", ask, {.slots_ = slots});
+  // It names no slot: it takes its own step, and passes the copy on.
+  space.bundle("silent", R"lua(
+local own = workflow.has_slot("check")
+workflow.child("g", "named", "{}")
+workflow.complete(own and '{"own":false}' or '{"own":true}')
+)lua",
+               {.children_ = children});
+  engine     host(space);
+  auto const root = host.start("build", check_code(good));
+  host.result(root);
+  auto const named   = host.child_of(root, "parent_run_id", "named");
+  auto const silent  = host.child_of(root, "parent_run_id", "silent");
+  auto const started = host.child_of(root, "started_by_run_id", "named");
+  auto const grand   = host.child_of(silent, "parent_run_id", "named");
+  for (auto const& id : {named, started, grand}) {
+    CHECK(contains(host.result(id), R"(first:a)"));
+    host.consistent(id);
+  }
+  CHECK(contains(host.result(silent), R"({"own":true})"));
+  CHECK(host.rows("SELECT count(*) FROM workflow_run_slots") == std::vector<std::string>{"5"});
+}
+
+TEST_CASE("a run whose manifest does not name the slot cannot call it", "[runtime][slot]") {
+  workspace space;
+  space.bundle("build", "workflow.child('b', 'silent', '{}')\nworkflow.complete('{}')",
+               {.children_ = R"(["silent@1"])", .slots_ = slots});
+  SECTION("by the call") {
+    space.bundle("silent", "workflow.complete(workflow.slot('one', 'check', [[{\"unit\":\"a\"}]]))");
+    engine     host(space);
+    auto const root = host.start("build", check_code(good));
+    CHECK(contains(host.failure(root), "slot_unavailable"));
+    CHECK(host.rows("SELECT count(*) FROM activities") == std::vector<std::string>{"0"});
+  }
+  SECTION("nor by the activity's name, on a surface that does not resolve names") {
+    space.bundle("silent",
+                 R"lua(workflow.complete(workflow.activity('one', 'slot@1', '{"slot":"check","input":{"unit":"a"}}')))lua",
+                 {.engine_version_ = "lua-5.5-v2"});
+    engine     host(space);
+    auto const root = host.start("build", check_code(good));
+    host.drain();
+    // The step is scheduled as repeating nothing safely, so the slot's handler never claims it.
+    CHECK(host.rows("SELECT count(*) FROM activity_attempts") == std::vector<std::string>{"0"});
+    CHECK(host.read(root).status_ != st::run_status::completed);
+  }
+}
+
+TEST_CASE("a start is refused for code its manifest has no slot for, and on a host that takes none", "[runtime][slot]") {
+  workspace space;
+  space.bundle("build", ask, {.slots_ = slots});
+  engine host(space);
+  auto   unknown = host.begin("build", {rt::slot_code{.name_ = "chek", .source_ = "return 1"}}, "unknown");
+  REQUIRE_FALSE(unknown.has_value());
+  CHECK(contains(unknown.error().message(), "slot_not_named\nbuild@1 has no slot named chek; its slots are: check"));
+  auto empty = host.begin("build", check_code(""), "empty");
+  REQUIRE_FALSE(empty.has_value());
+  CHECK(contains(empty.error().message(), "slot_code_invalid\n"));
+  auto huge = host.begin("build", check_code(std::string(64U * 1024U + 1U, ' ')), "huge");
+  REQUIRE_FALSE(huge.has_value());
+  CHECK(contains(huge.error().message(), "slot_code_invalid\n"));
+  auto twice = check_code(good);
+  twice.push_back(twice.front());
+  auto doubled = host.begin("build", twice, "twice");
+  REQUIRE_FALSE(doubled.has_value());
+  CHECK(contains(doubled.error().message(), "slot_code_invalid\n"));
+  CHECK(host.rows("SELECT count(*) FROM workflow_runs") == std::vector<std::string>{"0"});
+
+  engine closed(space, false, false);
+  auto   refused = closed.begin("build", check_code(good), "closed");
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(contains(refused.error().message(), "slot_not_accepted\n"));
+  CHECK(closed.begin("build", {}, "plain").has_value());
+}
+
+TEST_CASE("a run's copy is never changed or deleted", "[runtime][slot]") {
+  workspace space;
+  space.bundle("build", ask, {.slots_ = slots});
+  engine host(space);
+  host.start("build", check_code(good));
+  auto* connection = host.host_->database().native_handle();
+  CHECK(sqlite3_exec(connection, "UPDATE workflow_run_slots SET name = 'other'", nullptr, nullptr, nullptr) != SQLITE_OK);
+  CHECK(sqlite3_exec(connection, "DELETE FROM workflow_run_slots", nullptr, nullptr, nullptr) != SQLITE_OK);
+}
+
+TEST_CASE("migration 16 is not reverted once a run holds a copy of a slot's code", "[runtime][slot][migration]") {
+  workspace space;
+  space.bundle("build", ask, {.slots_ = slots});
+  engine     host(space);
+  auto const migrations = st::engine_migrations();
+  REQUIRE(migrations.has_value());
+  host.start("build", {}, "without");
+  REQUIRE(migrations->revert(host.host_->database()).value() == std::optional<std::int64_t>{16});
+  REQUIRE(st::migrate(host.host_->database()).value() == 1U);
+  host.start("build", check_code(good), "with");
+  CHECK_FALSE(migrations->revert(host.host_->database()).has_value());
+  CHECK(host.rows("SELECT count(*) FROM workflow_run_slots") == std::vector<std::string>{"1"});
+}
+
+TEST_CASE("a host's check sees the code a start gives, also when the held start is admitted", "[runtime][slot]") {
+  workspace space;
+  space.bundle("build", ask, {.slots_ = slots});
+  auto allowed               = std::make_shared<bool>(false);
+  auto asked                 = std::make_shared<std::vector<std::string>>();
+  auto options               = rt::runtime_options{};
+  options.database_          = st::options{.path_ = space.path() / "engine.db"};
+  options.accepts_slot_code_ = true;
+  options.start_check_ =
+      [allowed, asked](rt::start_subject const& subject) -> std::expected<std::optional<rt::start_question>, std::string> {
+    for (auto const& code : subject.slots_) {
+      asked->push_back(code.name_ + "=" + code.source_);
+    }
+    if (*allowed) {
+      return std::optional<rt::start_question>{};
+    }
+    return rt::start_question{.prompt_ = "May this code run?"};
+  };
+  auto host = rt::runtime::open(std::move(options));
+  REQUIRE(host.has_value());
+  REQUIRE(rt::install_bundles(
+              host->bundles(), space.path() / "bundles", [&host] { return host->new_identifier(); }, rt::utc_now())
+              .has_value());
+  auto run = rt::start_bundle_run(
+      *host, rt::bundle_start{.name_ = "build", .principal_ = "local", .request_key_ = "k", .slots_ = check_code(good)});
+  REQUIRE(run.has_value());
+  *allowed      = true;
+  auto admitted = host->settle_start(run->id_, st::start_decision::admit, "local", "yes");
+  INFO((admitted ? std::string_view{} : admitted.error().message()));
+  REQUIRE(admitted.has_value());
+  CHECK(*asked == std::vector<std::string>(2, "check=" + std::string{good}));
+}
+
+TEST_CASE("a bundle that can call a slot states both its contracts", "[runtime][slot]") {
+  constexpr auto loose = std::string_view{R"([{"name":"check","input":{"unit":"string"},"output":{"checks":"array"}}])"};
+  auto const     parse = [](std::string_view version, std::string_view declared) {
+    return rt::parse_bundle_manifest(
+        centurion::engine::testing::manifest_text({.name_ = "b", .engine_version_ = version, .slots_ = declared}), "", "b");
+  };
+  auto refused = parse("lua-5.5-v13", loose);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(contains(refused.error().message(), "slots[0].input"));
+  CHECK(parse("lua-5.5-v13", slots).has_value());
+  // A bundle on an earlier surface cannot call a slot, and installs as before.
+  CHECK(parse("lua-5.5-v12", loose).has_value());
+}

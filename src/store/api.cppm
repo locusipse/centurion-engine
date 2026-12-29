@@ -211,6 +211,20 @@ export [[nodiscard]] auto parse_effect_capture(std::string_view text) -> std::op
 /** @brief Parses an unclear-call setting. @param text `park` or `fail`. @return The setting, or empty when unknown. */
 export [[nodiscard]] auto parse_unclear_call(std::string_view text) -> std::optional<unclear_call>;
 
+/** @brief A run's copy of the code it was started with for one slot. */
+export struct run_slot {
+  std::string name_;    /**< The slot. */
+  std::string source_;  /**< The code, one Lua file. */
+  std::string surface_; /**< The version of the Lua activity functions it was written for. */
+};
+
+/** @brief A copy a run can call: its own manifest names the slot, and these are the contracts it gives it. */
+export struct usable_slot {
+  run_slot    code_;                 /**< The run's copy. */
+  std::string input_contract_json_;  /**< What a call is given. */
+  std::string output_contract_json_; /**< What a call returns. */
+};
+
 /** @brief Input for atomically creating a run and its first history event. */
 export struct new_workflow_run {
   std::string                id_;                    /**< New run identifier. */
@@ -238,6 +252,8 @@ export struct new_workflow_run {
    * or a continuation always holds its lineage's, and a value given for one must equal them.
    */
   std::optional<effect_settings> effects_{};
+  /** A root run's copies of slots' code. A run with a lineage holds its lineage's, and gives none here. */
+  std::vector<run_slot> slots_{};
 };
 
 /** @brief The command key of the question a held start waits on. No workflow may use it for a question of its own. */
@@ -711,6 +727,18 @@ public:
    * @return Matching projection, empty when absent, or a classified store error.
    */
   [[nodiscard]] auto run(std::string_view id) const -> std::expected<std::optional<workflow_run>, error>;
+  /**
+   * @brief Read a run's copies of slots' code, whether or not it can call them.
+   * @param run_id Run identifier.
+   * @return The copies sorted by slot, or a store error.
+   */
+  [[nodiscard]] auto run_slots(std::string_view run_id) const -> std::expected<std::vector<run_slot>, error>;
+  /**
+   * @brief Read the copies a run can call: those whose slot its own bundle's manifest names.
+   * @param run_id Run identifier.
+   * @return The copies with their contracts, sorted by slot, or a store error.
+   */
+  [[nodiscard]] auto usable_slots(std::string_view run_id) const -> std::expected<std::vector<usable_slot>, error>;
   /**
    * @brief Read the capability grants a run holds.
    * @param run_id Run identifier.

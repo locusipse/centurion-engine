@@ -319,6 +319,30 @@ auto check_slots(json::value const& element) -> refusal {
   });
 }
 
+// What a call of each slot is given and returns, as contracts. Asked of a bundle that can call one: an earlier
+// surface has no call of a slot, and its bundles install as before.
+auto check_slot_contracts(json::value const& slots) -> refusal {
+  auto const entries = slots.get_array();
+  if (!entries) {
+    return std::nullopt;
+  }
+  auto position = std::size_t{0};
+  for (auto const entry : *entries) {
+    for (auto const [key, subject] :
+         {std::pair{"input", workflow::contract_subject::argument}, std::pair{"output", workflow::contract_subject::output}}) {
+      auto const text = json::minify(*entry.at_key(key));
+      if (!text) {
+        return std::format("slots[{}].{} cannot be canonicalized", position, key);
+      }
+      if (auto broken = workflow::validate_contract(*text, subject)) {
+        return std::format("slots[{}].{}: {}", position, key, *broken);
+      }
+    }
+    ++position;
+  }
+  return std::nullopt;
+}
+
 // The member that makes an object in a grant's limits a blank: a value that a start takes from its input.
 constexpr std::string_view blank_key = "from_input";
 
@@ -646,6 +670,11 @@ auto parse_bundle_manifest(std::string_view text, std::string_view convert_comma
   // Judged last: it needs both `needs` and the input contract, in whatever order the manifest wrote them.
   if (auto broken = check_needs_blanks(top)) {
     return invalid(std::move(*broken));
+  }
+  if (auto const slots = top.at_key("slots"); slots && calls_slots(manifest.engine_version_)) {
+    if (auto broken = check_slot_contracts(*slots)) {
+      return invalid(std::move(*broken));
+    }
   }
   auto compact = json::minify(top);
   if (!compact) {

@@ -155,6 +155,10 @@ auto           insert_grants(sqlite3* connection, std::string_view table, std::s
                              const std::vector<capability_grant>& grants) -> std::expected<void, error>;
 auto           read_grants(sqlite3* connection, std::string_view table, std::string_view owner_column, std::string_view owner)
     -> std::expected<std::vector<capability_grant>, error>;
+// Keeps a root run's copies of slots' code, and gives a run that another started that run's copies.
+auto insert_run_slots(sqlite3* connection, std::string_view run_id, const std::vector<run_slot>& slots, timestamp at)
+    -> std::expected<void, error>;
+auto copy_run_slots(sqlite3* connection, std::string_view from, std::string_view run_id) -> std::expected<void, error>;
 auto valid_effect_settings(effect_settings const& settings) -> std::expected<void, error>;
 auto insert_effect_settings(sqlite3* connection, std::string_view run_id, effect_settings const& settings)
     -> std::expected<void, error>;
@@ -2131,6 +2135,64 @@ auto insert_grants(sqlite3* connection, std::string_view table, std::string_view
     if (sqlite3_step(insert.get()) != SQLITE_DONE) {
       return std::unexpected(constraint_error(connection, std::format("insert grant of {}", grant.capability_)));
     }
+  }
+  return {};
+}
+
+auto insert_run_slots(sqlite3* connection, std::string_view run_id, const std::vector<run_slot>& slots, timestamp at)
+    -> std::expected<void, error> {
+  for (auto const& slot : slots) {
+    auto const digest = crypto::sha256_hex(slot.source_);
+    statement  source;
+    if (auto prepared = source.prepare(connection, "INSERT INTO lua_module_sources (source_sha256, source, created_at) "
+                                                   "VALUES (?1, ?2, ?3) ON CONFLICT (source_sha256) DO NOTHING");
+        !prepared) {
+      return prepared;
+    }
+    if (auto bound = bind_text(connection, source.get(), 1, digest, "bind slot source digest"); !bound) {
+      return bound;
+    }
+    if (auto bound = bind_text(connection, source.get(), 2, slot.source_, "bind slot source"); !bound) {
+      return bound;
+    }
+    if (sqlite3_bind_int64(source.get(), 3, to_milliseconds(at)) != SQLITE_OK || sqlite3_step(source.get()) != SQLITE_DONE) {
+      return std::unexpected(constraint_error(connection, "store a slot's code"));
+    }
+    statement copy;
+    if (auto prepared = copy.prepare(connection, "INSERT INTO workflow_run_slots (run_id, name, surface, source_sha256) "
+                                                 "VALUES (?1, ?2, ?3, ?4)");
+        !prepared) {
+      return prepared;
+    }
+    for (int  index = 0;
+         auto value : {run_id, std::string_view{slot.name_}, std::string_view{slot.surface_}, std::string_view{digest}}) {
+      if (auto bound = bind_text(connection, copy.get(), ++index, value, "bind a run's slot"); !bound) {
+        return bound;
+      }
+    }
+    if (sqlite3_step(copy.get()) != SQLITE_DONE) {
+      return std::unexpected(constraint_error(connection, "keep a run's copy of a slot's code"));
+    }
+  }
+  return {};
+}
+
+auto copy_run_slots(sqlite3* connection, std::string_view from, std::string_view run_id) -> std::expected<void, error> {
+  statement copy;
+  if (auto prepared = copy.prepare(connection, "INSERT INTO workflow_run_slots (run_id, name, surface, source_sha256) "
+                                               "SELECT ?2, name, surface, source_sha256 FROM workflow_run_slots "
+                                               "WHERE run_id = ?1");
+      !prepared) {
+    return prepared;
+  }
+  if (auto bound = bind_text(connection, copy.get(), 1, from, "bind the run copied from"); !bound) {
+    return bound;
+  }
+  if (auto bound = bind_text(connection, copy.get(), 2, run_id, "bind the run copied to"); !bound) {
+    return bound;
+  }
+  if (sqlite3_step(copy.get()) != SQLITE_DONE) {
+    return std::unexpected(constraint_error(connection, "pass on a run's copies of slots"));
   }
   return {};
 }

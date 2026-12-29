@@ -110,6 +110,15 @@ export enum class host_api {
    * capacity, or more than the run's bundle states fails the run.
    */
   durable_v12,
+  /**
+   * @brief V12 plus slots, for `lua-5.5-v13`.
+   *
+   * Adds `workflow.has_slot(name)`, whether the run can call a slot: it holds code for it, and its bundle's manifest
+   * names it. Adds `workflow.slot(key, name, input [, options])`, which runs that code as one durable activity of type
+   * `slot@1`, with the options of `workflow.activity`, and returns its result's JSON. A call of a slot the run can't
+   * call fails the run.
+   */
+  durable_v13,
 };
 
 /**

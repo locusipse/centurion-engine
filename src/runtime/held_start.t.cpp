@@ -530,16 +530,20 @@ TEST_CASE("migration 15 keeps the runs of a database of version 14, and is not r
   auto const open_run = start(host, "open");
   drain_at(host, rt::utc_now()); // Both ask their own question.
   control(host, st::run_control_operation::cancel, finished.id_);
+  REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{16});
   REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{15});
-  REQUIRE(st::migrate(host.database()).value() == 1U);
+  REQUIRE(st::migrate(host.database()).value() == 2U);
   CHECK(read(host, finished.id_).status_ == st::run_status::cancelled);
   CHECK(read(host, open_run.id_).status_ == st::run_status::waiting_user);
 
   check->allowed_ = false;
   auto const held = start(host, "held");
+  REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{16});
   CHECK_FALSE(migrations->revert(host.database()).has_value());
   CHECK(state_of(host, held.id_) == st::start_hold_state::held);
+  REQUIRE(st::migrate(host.database()).value() == 1U); // 0016 went before 0015 was refused.
   control(host, st::run_control_operation::cancel, held.id_);
+  REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{16});
   REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{15});
 }
 

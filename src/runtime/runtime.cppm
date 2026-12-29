@@ -138,6 +138,13 @@ export struct lua_module {
 export using grant_policy =
     std::function<std::expected<void, std::string>(std::string_view principal, std::span<const store::capability_grant> grants)>;
 
+/// The code a start gives for one slot of its bundle's manifest: one Lua file in the form of a Lua activity, at most
+/// 64 KiB. It loads no other file. The run keeps it for good, so it must hold no password.
+export struct slot_code {
+  std::string name_;   ///< The slot.
+  std::string source_; ///< The code.
+};
+
 /// What a host is asked about before a root bundle run may start.
 export struct start_subject {
   std::string_view                         run_id_;         ///< The run, before it exists.
@@ -145,6 +152,7 @@ export struct start_subject {
   std::string_view                         bundle_name_;    ///< The bundle.
   std::uint64_t                            bundle_version_; ///< Its version.
   std::span<const store::capability_grant> grants_;         ///< The grants it would hold, blanks filled.
+  std::span<const slot_code>               slots_{};        ///< The code it gives for its slots, by name.
 };
 
 /// The question a host holds a start with.
@@ -189,6 +197,9 @@ export struct runtime_options {
   /// The host's command that rewrites a bundle of the earlier form, without the folder, which a refusal of such a
   /// bundle names after it. Empty, a refusal only says to convert the bundle.
   std::string convert_command_{};
+  /// Whether a start may give code for slots. Off by default: a host that turns it on approves the code before it
+  /// passes it on, as its `start_check_` also sees it. Runs that already hold code run it either way.
+  bool accepts_slot_code_{};
 };
 
 /// Whether a run has stopped needing the engine: it is terminal, or waits on something outside it
@@ -439,6 +450,8 @@ public:
   /// Whether the host has a `runtime_options::start_check_`.
   /// @return Whether it has one.
   [[nodiscard]] auto checks_starts() const -> bool;
+  /// @return Whether a start may give code for slots (`runtime_options::accepts_slot_code_`).
+  [[nodiscard]] auto accepts_slot_code() const -> bool;
 
   /// Asks `runtime_options::start_check_`, or answers none when the host has no check.
   /// @param subject The start.
@@ -488,6 +501,11 @@ export struct bundle_manifest {
 /// @param engine_version A host surface, such as `lua-5.5-v9`.
 /// @return `true` from `lua-5.5-v10`.
 export [[nodiscard]] auto loads_modules(std::string_view engine_version) -> bool;
+
+/// Whether an engine version can call a slot: `lua-5.5-v13` and later.
+/// @param engine_version A host surface.
+/// @return `true` from `lua-5.5-v13`.
+auto calls_slots(std::string_view engine_version) -> bool;
 
 /// Whether @p name is a valid module name: 1 to 128 characters of `a-z`, `0-9`, `_` and `.`.
 /// @param name The name.
@@ -622,6 +640,9 @@ export struct bundle_start {
   bool                         auto_resume_{true}; ///< Resume automatically after a restart.
   run_budget                   budget_{};          ///< This run's budget, over the runtime's.
   run_effects                  effects_{};         ///< What the run records of its capability calls.
+  /// Code for slots of the bundle's manifest. The host hands in what it approved; the engine does not ask who did.
+  /// Refused unless `runtime_options::accepts_slot_code_`.
+  std::vector<slot_code> slots_{};
 };
 
 /// Starts a bundle run with Centurion's admission rules on engine types: an unknown, unauthorized or

@@ -148,6 +148,8 @@ struct evaluation_state {
   // `lua-5.5-v7` reads an options table as `workflow.activity`'s fourth argument.
   bool call_options_{};
   bool pool_uses_{}; // the options take `uses`
+  // The slots the run can call, from `durable_v13`.
+  std::span<const std::string> slots_{};
   // Recorded timers, consumed in order like activities.
   std::span<const workflow::recorded_timer> timers_{};
   std::vector<workflow::timer_command>      replayed_timers_{};
@@ -604,8 +606,16 @@ auto engine_limit(std::string_view error_json) -> bool {
   return parsed && parsed->root().at_key("ceiling").has_value();
 }
 
-auto schedule_activity(lua_State* state, bool as_value) -> int {
-  const auto* name = as_value ? "workflow.try_activity" : "workflow.activity";
+// Which of the three calls schedules an activity.
+enum class scheduling : std::uint8_t { activity, try_activity, slot };
+
+// The activity type of a call of a slot. The run's copy of the code is found by the slot's name in its input.
+constexpr std::string_view slot_activity_type = "slot@1";
+
+auto schedule_activity(lua_State* state, scheduling kind) -> int {
+  const auto  as_value = kind == scheduling::try_activity;
+  const auto  is_slot  = kind == scheduling::slot;
+  const auto* name     = as_value ? "workflow.try_activity" : is_slot ? "workflow.slot" : "workflow.activity";
   sandbox::refuse_while_unwinding(state, name);
   auto& evaluation = *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
   if (evaluation.result_json_) {
@@ -621,9 +631,30 @@ auto schedule_activity(lua_State* state, bool as_value) -> int {
     return luaL_error(state, "%s requires non-empty command key and activity type", name);
   }
   std::string input_json(input, input_length);
-  const auto  valid_input = centurion::engine::json::document::parse(input_json).has_value();
-  if (!valid_input) {
+  const auto  parsed_input = centurion::engine::json::document::parse(input_json);
+  if (!parsed_input) {
     return luaL_error(state, "%s input must be valid JSON", name);
+  }
+  if (is_slot) {
+    const auto slot = std::string_view(activity_type, activity_type_length);
+    if (!std::ranges::contains(evaluation.slots_, slot)) {
+      centurion::engine::json::writer err_out;
+      err_out.begin_object();
+      err_out.key("code").value("slot_unavailable");
+      err_out.key("message").value(
+          std::format("{}: the run has no code for slot {}, or its manifest doesn't name it", name, slot));
+      err_out.key("retryable").value(false);
+      err_out.end_object();
+      evaluation.error_json_ = err_out.finish().value_or(std::string{});
+      return stop_evaluation(state, invalid_argument_sentinel);
+    }
+    centurion::engine::json::writer call;
+    call.begin_object().key("slot").value(slot).key("input").value(parsed_input->root()).end_object();
+    auto written = call.finish();
+    if (!written) {
+      return luaL_error(state, "%s input cannot be written", name);
+    }
+    input_json = std::move(*written);
   }
   std::string retry_policy_json{R"json({"max_attempts":1})json"};
   if (evaluation.call_options_ && !lua_isnoneornil(state, 4)) {
@@ -640,14 +671,15 @@ auto schedule_activity(lua_State* state, bool as_value) -> int {
     }
   }
   workflow::activity_command command{
-      .command_key_                = std::string(command_key, command_key_length),
-      .activity_type_              = std::string(activity_type, activity_type_length),
-      .effect_                     = store::activity_effect::pure,
+      .command_key_   = std::string(command_key, command_key_length),
+      .activity_type_ = is_slot ? std::string{slot_activity_type} : std::string(activity_type, activity_type_length),
+      // A slot's code is a Lua activity: its attempts repeat safely, each call following its own rule.
+      .effect_                     = is_slot ? store::activity_effect::idempotent : store::activity_effect::pure,
       .idempotency_key_            = std::nullopt,
       .reconciliation_policy_json_ = "{}",
       .late_result_policy_json_    = "{}",
-      .input_json_                 = std::move(input_json),
-      .input_sha256_               = crypto::sha256_hex(std::string_view(input, input_length)),
+      .input_json_                 = input_json,
+      .input_sha256_               = crypto::sha256_hex(input_json),
       .retry_policy_json_          = std::move(retry_policy_json),
       .timeout_at_                 = std::nullopt,
   };
@@ -662,7 +694,7 @@ auto schedule_activity(lua_State* state, bool as_value) -> int {
     // A genuinely new scheduling decision: resolve effect and contract from the live registry. Neither the
     // workflow source nor caller input ever supplies these fields, so a script cannot downgrade an unsafe
     // contract to `pure` or invent a contract row for an unauthorized extension.
-    if (evaluation.contract_resolver_) {
+    if (evaluation.contract_resolver_ && !is_slot) {
       auto lookup = (*evaluation.contract_resolver_)(command.activity_type_);
       if (!lookup.registered_) {
         evaluation.error_json_ =
@@ -682,7 +714,7 @@ auto schedule_activity(lua_State* state, bool as_value) -> int {
   }
 
   const auto& recorded = evaluation.activities_[ordinal];
-  if (evaluation.contract_resolver_) {
+  if (evaluation.contract_resolver_ && !is_slot) {
     // Replay trusts the recorded row rather than re-resolving: an extension uninstalled or redefined since
     // this run was first scheduled must never change what that already-committed decision meant.
     command.effect_      = recorded.effect_;
@@ -713,11 +745,25 @@ auto schedule_activity(lua_State* state, bool as_value) -> int {
 }
 
 auto run_activity(lua_State* state) -> int {
-  return schedule_activity(state, false);
+  return schedule_activity(state, scheduling::activity);
 }
 
 auto try_activity(lua_State* state) -> int {
-  return schedule_activity(state, true);
+  return schedule_activity(state, scheduling::try_activity);
+}
+
+auto run_slot(lua_State* state) -> int {
+  return schedule_activity(state, scheduling::slot);
+}
+
+// `workflow.has_slot(name)`: whether the run can call the slot. Fixed at the run's start, so a replay answers as
+// the first evaluation did.
+auto has_slot(lua_State* state) -> int {
+  auto&       evaluation = *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
+  std::size_t length{};
+  const auto* raw = luaL_checklstring(state, 1, &length);
+  lua_pushboolean(state, std::ranges::contains(evaluation.slots_, std::string_view(raw, length)) ? 1 : 0);
+  return 1;
 }
 
 // `workflow.fail(error_json)`: ends the run `failed` with a structured error, at once. A boundary, so
@@ -1419,7 +1465,8 @@ auto failure_result(std::string_view code, std::vector<workflow::activity_comman
 
 auto evaluate_with(workflow::evaluation_context& context, evaluation_state& execution, host_api api, sandbox_limits limits)
     -> workflow::evaluation_result {
-  execution.api_ = api;
+  execution.api_   = api;
+  execution.slots_ = context.slots_;
   allocator_state allocation{.limit_ = limits.memory_bytes_};
   auto*           state = lua_newstate(limited_allocate, std::addressof(allocation), workflow_hash_seed);
   if (!state) {
@@ -1504,6 +1551,15 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
       }
     }
     execution.pool_uses_ = since(api, host_api::durable_v12);
+    // Registered from `durable_v13`.
+    if (since(api, host_api::durable_v13)) {
+      for (auto const& [name, function] :
+           std::initializer_list<std::pair<const char*, lua_CFunction>>{{"slot", run_slot}, {"has_slot", has_slot}}) {
+        lua_pushlightuserdata(state, std::addressof(execution));
+        lua_pushcclosure(state, function, 1);
+        lua_setfield(state, -2, name);
+      }
+    }
     // Registered from `durable_v9`.
     if (since(api, host_api::durable_v9)) {
       lua_pushlightuserdata(state, std::addressof(execution));
@@ -1744,6 +1800,8 @@ auto engine_version(host_api api) noexcept -> std::string_view {
     return "lua-5.5-v11";
   case host_api::durable_v12:
     return "lua-5.5-v12";
+  case host_api::durable_v13:
+    return "lua-5.5-v13";
   }
   std::unreachable();
 }

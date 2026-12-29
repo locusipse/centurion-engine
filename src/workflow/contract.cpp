@@ -18,7 +18,7 @@ struct wording {
 };
 
 auto wording_of(contract_subject subject) noexcept -> wording {
-  if (subject == contract_subject::input) {
+  if (subject != contract_subject::output) {
     return {.value_ = "input", .contract_ = "input contract", .root_ = "input"};
   }
   return {.value_ = "result", .contract_ = "output contract", .root_ = "the result"};

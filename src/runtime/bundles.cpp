@@ -47,6 +47,76 @@ auto stays_within(std::filesystem::path const& directory, std::filesystem::path 
   return true;
 }
 
+// The most a start gives for one slot.
+constexpr auto slot_code_bytes = std::size_t{64} * 1024U;
+
+// The version of the Lua activity functions that code given at a start is written for.
+constexpr std::string_view slot_surface = "lua-5.5-activity-v1";
+
+// What a start's request digest adds for its code: nothing without any, so older keys keep matching.
+auto slots_digest_line(std::span<const slot_code> slots) -> std::string {
+  auto lines = std::vector<std::string>{};
+  for (auto const& slot : slots) {
+    lines.push_back(std::format("\nslot {} {}", crypto::sha256_hex(slot.name_), crypto::sha256_hex(slot.source_)));
+  }
+  std::ranges::sort(lines);
+  auto line = std::string{};
+  for (auto const& one : lines) {
+    line += one;
+  }
+  return line;
+}
+
+// The names of the slots a manifest has.
+auto slot_names(std::string_view manifest_json) -> std::vector<std::string> {
+  auto names    = std::vector<std::string>{};
+  auto document = json::document::parse(manifest_json);
+  if (!document) {
+    return names;
+  }
+  auto const slots = document->root().at_key("slots").and_then([](json::value v) { return v.get_array(); });
+  if (slots) {
+    for (auto const slot : *slots) {
+      names.emplace_back(slot.at_key("name").and_then([](json::value v) { return v.get<std::string_view>(); }).value_or(""));
+    }
+  }
+  return names;
+}
+
+auto kept_slots(std::span<const slot_code> slots) -> std::vector<store::run_slot> {
+  auto kept = std::vector<store::run_slot>{};
+  for (auto const& slot : slots) {
+    kept.push_back({.name_ = slot.name_, .source_ = slot.source_, .surface_ = std::string{slot_surface}});
+  }
+  return kept;
+}
+
+// Why the code a start gives can't be kept, as a code and a message, or nothing.
+auto unusable_slots(store::workflow_bundle const& bundle, std::span<const slot_code> slots)
+    -> std::optional<std::pair<std::string_view, std::string>> {
+  auto const named = slot_names(bundle.identity_.manifest_json_);
+  auto       given = std::set<std::string_view>{};
+  for (auto const& slot : slots) {
+    if (!std::ranges::contains(named, slot.name_)) {
+      auto all = std::string{};
+      for (auto const& name : named) {
+        all += std::format("{}{}", all.empty() ? "" : ", ", name);
+      }
+      return std::pair{std::string_view{"slot_not_named"},
+                       std::format("{} has no slot named {}; its slots are: {}", bundle.qualified_name_,
+                                   std::string_view{slot.name_}.substr(0, 64), all.empty() ? "none" : all)};
+    }
+    if (!given.insert(slot.name_).second) {
+      return std::pair{std::string_view{"slot_code_invalid"}, std::format("slot {} is given twice", slot.name_)};
+    }
+    if (slot.source_.empty() || slot.source_.size() > slot_code_bytes || slot.source_.contains('\0')) {
+      return std::pair{std::string_view{"slot_code_invalid"},
+                       std::format("the code of slot {} is 1 to {} bytes of text", slot.name_, slot_code_bytes)};
+    }
+  }
+  return std::nullopt;
+}
+
 auto from_store(store::error const& failure) -> error {
   auto const code = failure.code() == store::error_code::invalid_state  ? error_code::refused
                     : failure.code() == store::error_code::conflict     ? error_code::conflict
@@ -366,15 +436,28 @@ auto grants_digest_line(std::span<const store::capability_grant> grants) -> std:
 // ---------------------------------------------------------------------------
 // Lua modules
 
-auto loads_modules(std::string_view engine_version) -> bool {
+namespace {
+
+// The number of a `lua-5.5-v<N>` surface, or 0.
+auto surface_number(std::string_view engine_version) -> std::uint64_t {
   constexpr auto prefix = std::string_view{"lua-5.5-v"};
   if (!engine_version.starts_with(prefix)) {
-    return false;
+    return 0;
   }
   auto const    digits      = engine_version.substr(prefix.size());
   std::uint64_t number      = 0;
   auto const [end, failure] = std::from_chars(digits.data(), digits.data() + digits.size(), number);
-  return failure == std::errc{} && end == digits.data() + digits.size() && number >= 10U;
+  return failure == std::errc{} && end == digits.data() + digits.size() ? number : 0;
+}
+
+} // namespace
+
+auto loads_modules(std::string_view engine_version) -> bool {
+  return surface_number(engine_version) >= 10U;
+}
+
+auto calls_slots(std::string_view engine_version) -> bool {
+  return surface_number(engine_version) >= 13U;
 }
 
 auto valid_module_name(std::string_view name) -> bool {
@@ -721,9 +804,10 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
     return std::unexpected(effects.error());
   }
   // The digest covers the whole request, so reusing the key for a different start conflicts.
-  auto const digest = crypto::sha256_hex(std::format(
-      "bundle.start\n{}\n{}\n{}\n{}{}", request.name_, request.version_ ? std::to_string(*request.version_) : "published",
-      canonical_input.value_or(request.input_json_), request.auto_resume_, effects_digest_line(*effects)));
+  auto const digest = crypto::sha256_hex(std::format("bundle.start\n{}\n{}\n{}\n{}{}{}", request.name_,
+                                                     request.version_ ? std::to_string(*request.version_) : "published",
+                                                     canonical_input.value_or(request.input_json_), request.auto_resume_,
+                                                     effects_digest_line(*effects), slots_digest_line(request.slots_)));
   auto const identity =
       store::request_identity{.scope_ = request.principal_, .key_ = request.request_key_, .operation_digest_ = digest};
   auto const refuse = [&](std::string_view code, std::string message) -> std::expected<store::workflow_run, error> {
@@ -794,6 +878,16 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
     return refuse("resource_exhausted", "input exceeds the admitted input byte ceiling");
   }
 
+  if (!request.slots_.empty()) {
+    // Not recorded under the request, as it is the host's to set right.
+    if (!host.accepts_slot_code()) {
+      return std::unexpected(error(error_code::refused, "slot_not_accepted\nthis host takes no code for a slot"));
+    }
+    if (auto unusable = unusable_slots(bundle, request.slots_)) {
+      return refuse(unusable->first, std::move(unusable->second));
+    }
+  }
+
   // A pool the host doesn't have refuses the start. Not recorded under the request, as it is the host's to set right.
   auto missing = host.bundles().missing_pools(bundle.id_);
   if (!missing) {
@@ -821,7 +915,8 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
                                                      .principal_      = request.principal_,
                                                      .bundle_name_    = request.name_,
                                                      .bundle_version_ = bundle.identity_.version_,
-                                                     .grants_         = *needs});
+                                                     .grants_         = *needs,
+                                                     .slots_          = request.slots_});
   if (!asked) {
     return std::unexpected(asked.error());
   }
@@ -851,7 +946,8 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
                               .started_payload_json_  = {},
                               .created_at_            = started_at,
                               .grants_                = *needs,
-                              .effects_               = *effects},
+                              .effects_               = *effects,
+                              .slots_                 = kept_slots(request.slots_)},
       identity,
       [&filled_input](store::workflow_definition const& definition) -> std::expected<std::string, store::error> {
         return started_payload(definition, *filled_input);
@@ -1184,11 +1280,20 @@ auto runtime::settle_start(std::string_view run_id, store::start_decision decisi
           error(error_code::refused,
                 std::format("still_held\n{}", allowed.error().message().substr(allowed.error().message().find('\n') + 1))));
     }
+    auto kept = workflows().run_slots(run_id);
+    if (!kept) {
+      return stored(kept.error());
+    }
+    auto slots = std::vector<slot_code>{};
+    for (auto const& slot : *kept) {
+      slots.push_back({.name_ = slot.name_, .source_ = slot.source_});
+    }
     auto asked = check_start(start_subject{.run_id_         = run_id,
                                            .principal_      = (**starter).principal_,
                                            .bundle_name_    = (**starter).bundle_name_,
                                            .bundle_version_ = (**starter).bundle_version_,
-                                           .grants_         = *grants});
+                                           .grants_         = *grants,
+                                           .slots_          = slots});
     if (!asked) {
       return std::unexpected(std::move(asked.error()));
     }
