@@ -1180,7 +1180,9 @@ auto runtime::settle_start(std::string_view run_id, store::start_decision decisi
                                                  (**bundle).qualified_name_)));
     }
     if (auto allowed = admit_grants((**starter).principal_, *grants); !allowed) {
-      return std::unexpected(std::move(allowed.error()));
+      return std::unexpected(
+          error(error_code::refused,
+                std::format("still_held\n{}", allowed.error().message().substr(allowed.error().message().find('\n') + 1))));
     }
     auto asked = check_start(start_subject{.run_id_         = run_id,
                                            .principal_      = (**starter).principal_,

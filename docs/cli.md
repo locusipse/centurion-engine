@@ -395,7 +395,7 @@ run:
 
 | Decision | Result |
 |---|---|
-| admit | the run's bundle must not be retired (`still_held`), its grants must still pass the grant policy (`grant_refused`), and the check is asked again with them: only no question admits (`still_held`). Then the run becomes `pending`, and its deadline moves by the time it was held. A refused admission leaves it held. A host with no start check admits none |
+| admit | the run's bundle must not be retired (`still_held`), its grants must still pass the grant policy (`still_held`), and the check is asked again with them: only no question admits (`still_held`). Then the run becomes `pending`, and its deadline moves by the time it was held. A refused admission leaves it held. A host with no start check admits none |
 | refuse | the run fails with `grant_refused`, without having run |
 
 An ordinary answer to the question (`interaction.answer`) is refused with

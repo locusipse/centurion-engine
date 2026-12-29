@@ -580,7 +580,7 @@ TEST_CASE("a held start is admitted only if the grant policy still allows it", "
   REQUIRE(strict.has_value());
   auto const refused = strict->settle_start(run.id_, st::start_decision::admit, "local");
   REQUIRE_FALSE(refused.has_value());
-  CHECK(refused.error().message() == "grant_refused\nno clocks any more");
+  CHECK(refused.error().message() == "still_held\nno clocks any more");
   CHECK(*judged == std::vector<std::string>{"local clock"});
   CHECK(state_of(host, run.id_) == st::start_hold_state::held);
   CHECK(never_ran(host, run.id_));
