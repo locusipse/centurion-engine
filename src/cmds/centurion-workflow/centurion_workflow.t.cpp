@@ -3,6 +3,7 @@
 // waiting run, export a run, and the exit codes scripts branch on.
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -1024,12 +1025,19 @@ public:
     _listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
     REQUIRE(::bind(_listener, reinterpret_cast<::sockaddr const*>(&address), sizeof address) == 0);
     REQUIRE(::listen(_listener, 8) == 0);
-    _thread = std::jthread{[this, greeting = std::move(greeting)]() mutable {
-      for (;;) {
+    _thread = std::jthread{[this, greeting = std::move(greeting)](std::stop_token const& stop) mutable {
+      // Neither wait is left open: a test that goes wrong fails here rather than hangs.
+      while (!stop.stop_requested()) {
+        auto ready = ::pollfd{.fd = _listener, .events = POLLIN, .revents = 0};
+        if (::poll(&ready, 1, 20) <= 0) {
+          continue;
+        }
         auto const connection = ::accept(_listener, nullptr, nullptr);
         if (connection < 0) {
-          return;
+          continue;
         }
+        auto const limit = ::timeval{.tv_sec = 30, .tv_usec = 0};
+        ::setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
         serve(connection, greeting);
         ::close(connection);
       }
@@ -1039,7 +1047,8 @@ public:
   auto operator=(answering_daemon const&) -> answering_daemon& = delete;
   ~answering_daemon() {
     die();
-    ::close(_listener); // Before the thread is joined: only this ends its wait for a connection.
+    _thread = {}; // Stops and joins it.
+    ::close(_listener);
   }
   // Stops being there: the socket goes and the lock is released.
   void die() {
