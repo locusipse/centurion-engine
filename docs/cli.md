@@ -661,8 +661,16 @@ recovers; `serve status` says first what it is doing. The command line prints
 the message and exits 1. A program that embeds the engine gets `conflict` from
 `runtime::open` and from `store::migrate`; its own command may differ, and it
 should name it. The daemon takes its lock before it opens its database, so it
-migrates at its own start. A database with nothing pending opens as before, and
-so does one in memory. A lock left by a process that ended is not held.
+migrates at its own start; a command that meets one doing so waits up to a
+second for it before it refuses. While a program migrates, it holds the lock
+shared, so no daemon starts in between: one started then waits a quarter of a
+second and otherwise gives up as for a served database. A database with nothing
+pending opens as before, and so does one in memory. A lock left by a process
+that ended is not held. A lock file that cannot be read refuses the migration.
+
+The lock lies beside the path the daemon was given. A daemon started through a
+link to the database file is not seen by a program that opens the file by its
+own path: give a daemon and its clients the same path.
 
 ## Telemetry
 

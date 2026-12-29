@@ -28,7 +28,8 @@ table, in the same database file.
 `store::migrate` applies nothing and fails with `conflict` when a migration is
 pending and another process holds the database's daemon lock
 ([updating under a running daemon](cli.md#updating-under-a-running-daemon)).
-Programs that migrate one database at once apply each migration once.
+It holds that lock shared while it
+migrates. Programs that migrate one database at once apply each migration once.
 
 Rules for a new migration:
 
