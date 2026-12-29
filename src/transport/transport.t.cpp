@@ -763,6 +763,7 @@ TEST_CASE("interactions are listed for their owner and answered over the socket"
   REQUIRE(listed.outcome_.has_value());
   CHECK(field(*listed.outcome_, "/interactions/0/run_id") == std::format("\"{}\"", run));
   CHECK(field(*listed.outcome_, "/interactions/0/type") == R"("approval")");
+  CHECK(field(*listed.outcome_, "/interactions/0/held_start") == "false");
   CHECK(field(*listed.outcome_, "/interactions/0/prompt") == R"("Go?")");
   auto const id  = field(*listed.outcome_, "/interactions/0/id");
   auto       got = alice.call(2, "run.get", std::format(R"({{"run_id":"{}"}})", run));
@@ -2417,12 +2418,15 @@ TEST_CASE("the question of a held start takes no answer over the socket", "[tran
   alice.hello("alice");
   auto listed = alice.call(1, "interaction.list");
   REQUIRE(listed.outcome_.has_value());
+  CHECK(field(*listed.outcome_, "/interactions/0/held_start") == "true");
   auto const id = field(*listed.outcome_, "/interactions/0/id");
   auto       answered =
       alice.call(2, "interaction.answer", std::format(R"({{"interaction_id":{},"answer":"approve","request_key":"a"}})", id));
   REQUIRE_FALSE(answered.outcome_.has_value());
   CHECK(answered.outcome_.error().code_ == wire::status::conflict);
   CHECK(answered.outcome_.error().details_json_ == R"({"reason":"held_start"})");
+  CHECK(answered.outcome_.error().message_ ==
+        "this question is about a run's start: the host that asked settles it, or cancel the run");
   auto got = alice.call(3, "run.get", std::format(R"({{"run_id":"{}"}})", run->id_));
   REQUIRE(got.outcome_.has_value());
   CHECK(field(*got.outcome_, "/run/status") == R"("waiting_user")");

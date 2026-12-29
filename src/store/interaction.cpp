@@ -226,7 +226,7 @@ SELECT interactions.id, interactions.run_id, interactions.interaction_version, i
        interactions.status, interactions.prompt, interactions.options_json,
        interactions.response_json, interactions.requested_event_sequence,
        interactions.terminal_event_sequence, interactions.requested_at,
-       interactions.resolved_at, interactions.expires_at
+       interactions.resolved_at, interactions.expires_at, interactions.command_key
 FROM interactions
 INNER JOIN run_owners ON run_owners.run_id = interactions.run_id
 WHERE run_owners.lineage_ref IS ?1 AND run_owners.principal = ?2
@@ -292,7 +292,8 @@ LIMIT ?6
                                           : std::optional{from_milliseconds(sqlite3_column_int64(query.get(), 11))},
          .expires_at_               = sqlite3_column_type(query.get(), 12) == SQLITE_NULL
                                           ? std::optional<timestamp>{}
-                                          : std::optional{from_milliseconds(sqlite3_column_int64(query.get(), 12))}});
+                                          : std::optional{from_milliseconds(sqlite3_column_int64(query.get(), 12))},
+         .held_start_               = optional_text(query.get(), 13) == held_start_command_key});
   }
 }
 
@@ -358,7 +359,7 @@ auto interaction_repository::answer(const interaction_answer_request& request)
   const auto of_start = *hold && (**hold).interaction_id_ == (**target).id_;
   if (of_start && !request.start_decision_)
     return finish_failure(error_code::invalid_state,
-                          "held_start\nthis question is about a run's start: answer it as a gate, or cancel the run");
+                          "held_start\nthis question is about a run's start: the host that asked settles it, or cancel the run");
   if (!of_start && request.start_decision_)
     return finish_failure(error_code::invalid_state, "this question is not about a run's start");
   if (of_start && request.response_json_ != (*request.start_decision_ == start_decision::admit ? "\"approve\"" : "\"reject\""))

@@ -172,10 +172,12 @@ export struct runtime_options {
   std::vector<lua_module> lua_modules_{};
   /// The capabilities this runtime serves; a substitute registers under the name it stands in for.
   std::vector<std::shared_ptr<capability::capability>> capabilities_{};
-  /// Refuses grants a root run's start requests, or allows them; none allows every grant.
+  /// Refuses grants that a run a host starts requests, or allows them; none allows every grant.
   grant_policy grant_policy_{};
-  /// Asked, after the policy, about each root bundle run that is about to start, and again before a held start is
-  /// admitted. None holds nothing, and can admit no start that another host held.
+  /// Asked, after the policy, about each bundle run a host is about to start, and again before a held start is
+  /// admitted. None holds nothing, and can admit no start that another host held. Neither this nor the policy is asked
+  /// about a run that a run starts, a child or `workflow.start`: it gets no more than its starter holds. A script run
+  /// is not asked about here.
   start_check start_check_{};
   /// How often the scheduler's thread samples the backlog gauges while telemetry is installed. The first sample
   /// is taken after the first pass; a sample happens on a pass, so a quieter scheduler samples less often.
@@ -442,9 +444,10 @@ public:
   /// @return The question to hold it with, or none; or a `refused` error, `grant_refused` and the check's reason.
   [[nodiscard]] auto check_start(start_subject const& subject) const -> std::expected<std::optional<start_question>, error>;
 
-  /// Settles a held start. Admitting asks the start check again with the run's grants, and only no question admits:
-  /// the run becomes `pending`, and its deadline moves by the time it was held. Refusing fails the run with
-  /// `grant_refused`; it never runs. The answer is recorded on the start's question, as the principal's.
+  /// Settles a held start. Admitting requires that the run's bundle is not retired and that the grant policy still
+  /// allows its grants, and asks the start check again with them, of which only no question admits: the run becomes `pending`,
+  /// and its deadline moves by the time it was held. Refusing fails the run with `grant_refused`; it never runs. The answer is
+  /// recorded on the start's question, as the principal's.
   /// @param run_id The held run.
   /// @param decision Admit or refuse.
   /// @param principal Who decides; must own the run.

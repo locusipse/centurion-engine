@@ -382,7 +382,8 @@ TEST_CASE("an ordinary answer does not settle a held start, nor does a change to
   auto const run   = start(host);
   auto const plain = answer(host, run.id_, std::nullopt, rt::utc_now(), "plain");
   REQUIRE_FALSE(plain.has_value());
-  CHECK(plain.error().message() == "held_start\nthis question is about a run's start: answer it as a gate, or cancel the run");
+  CHECK(plain.error().message() ==
+        "held_start\nthis question is about a run's start: the host that asked settles it, or cancel the run");
   auto const mismatched = answer(host, run.id_, st::start_decision::admit, rt::utc_now(), "mixed", R"("reject")");
   CHECK_FALSE(mismatched.has_value());
 
@@ -540,4 +541,95 @@ TEST_CASE("migration 15 keeps the runs of a database of version 14, and is not r
   CHECK(state_of(host, held.id_) == st::start_hold_state::held);
   control(host, st::run_control_operation::cancel, held.id_);
   REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{15});
+}
+
+TEST_CASE("a held start is not admitted once its bundle is retired", "[runtime][held]") {
+  workspace  space;
+  auto       check = std::make_shared<gate>();
+  auto       host  = open(space, check);
+  auto const run   = start(host);
+  REQUIRE(host.bundles().retire("asks", 1, rt::utc_now()).has_value());
+  check->allowed_    = true;
+  auto const refused = host.settle_start(run.id_, st::start_decision::admit, "local");
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().message() == "still_held\nthe bundle asks@1 was retired; refuse the start or cancel the run");
+  CHECK(state_of(host, run.id_) == st::start_hold_state::held);
+  CHECK(never_ran(host, run.id_));
+  REQUIRE(host.settle_start(run.id_, st::start_decision::refuse, "local").has_value());
+  CHECK(read(host, run.id_).status_ == st::run_status::failed);
+}
+
+TEST_CASE("a held start is admitted only if the grant policy still allows it", "[runtime][held]") {
+  workspace  space;
+  auto       check = std::make_shared<gate>();
+  auto       host  = open(space, check);
+  auto const run   = start(host);
+
+  auto judged          = std::make_shared<std::vector<std::string>>();
+  auto options         = rt::runtime_options{};
+  options.database_    = st::options{.path_ = space.database()};
+  options.start_check_ = [](rt::start_subject const&) -> std::expected<std::optional<rt::start_question>, std::string> {
+    return std::optional<rt::start_question>{};
+  };
+  options.grant_policy_ = [judged](std::string_view                      principal,
+                                   std::span<const st::capability_grant> grants) -> std::expected<void, std::string> {
+    judged->push_back(std::format("{} {}", principal, grants.front().capability_));
+    return std::unexpected("no clocks any more");
+  };
+  auto strict = rt::runtime::open(std::move(options));
+  REQUIRE(strict.has_value());
+  auto const refused = strict->settle_start(run.id_, st::start_decision::admit, "local");
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().message() == "grant_refused\nno clocks any more");
+  CHECK(*judged == std::vector<std::string>{"local clock"});
+  CHECK(state_of(host, run.id_) == st::start_hold_state::held);
+  CHECK(never_ran(host, run.id_));
+}
+
+TEST_CASE("of two decisions taken at once, the start leaves its hold once", "[runtime][held][race]") {
+  workspace space;
+  // Each side has its own connection and its own check, as two processes would.
+  auto allow = [] {
+    auto check      = std::make_shared<gate>();
+    check->allowed_ = true;
+    return check;
+  };
+  auto holding = std::make_shared<gate>();
+  auto host    = open(space, holding);
+  auto first   = open(space, allow());
+  auto second  = open(space, allow());
+
+  using pair = std::pair<st::start_decision, st::start_decision>;
+  auto round = 0;
+  for (auto const& [left, right] :
+       {pair{st::start_decision::admit, st::start_decision::refuse}, pair{st::start_decision::admit, st::start_decision::admit},
+        pair{st::start_decision::refuse, st::start_decision::refuse}}) {
+    for (auto index = 0; index < 8; ++index) {
+      auto const run  = start(host, std::format("round-{}", ++round));
+      auto       gate = std::barrier{2};
+      auto       won  = std::array<bool, 2>{};
+      {
+        auto const settle = [&](rt::runtime& side, st::start_decision decision, std::size_t slot) {
+          gate.arrive_and_wait();
+          won[slot] = side.settle_start(run.id_, decision, "local").has_value();
+        };
+        auto one = std::jthread{settle, std::ref(first), left, 0U};
+        auto two = std::jthread{settle, std::ref(second), right, 1U};
+      }
+      INFO("round " << round);
+      auto const state = state_of(host, run.id_);
+      auto const ended = read(host, run.id_).status_;
+      CHECK((state == st::start_hold_state::admitted
+                 ? ended == st::run_status::pending
+                 : state == st::start_hold_state::refused && ended == st::run_status::failed));
+      CHECK((won[0] || won[1]));
+      if (left != right) {
+        CHECK(won[0] != won[1]);
+        CHECK(won[state == st::start_hold_state::admitted ? 0 : 1]);
+      }
+      CHECK(rows(host, std::format("SELECT count(*) FROM workflow_events WHERE run_id = '{}' AND event_type = "
+                                   "'interaction.answered'",
+                                   run.id_)) == std::vector<std::string>{"1"});
+    }
+  }
 }

@@ -1,7 +1,8 @@
 -- Held starts: a root run that waits, before its first step, for a person's
 -- answer to what its start asks for. The run holds one pending interaction and
--- one row here. Nothing but an admission lets such a run start, and the
--- triggers below keep that true against any writer of this database.
+-- one row here. Nothing but an admission lets such a run start: whoever writes,
+-- the triggers below keep its status from moving on, and its question from
+-- taking an answer, while it is held. They do not freeze its input or grants.
 CREATE TABLE workflow_run_holds (
   run_id text primary key not null references workflow_runs (id) on delete restrict,
   interaction_id text not null unique references interactions (id) on delete restrict,

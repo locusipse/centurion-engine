@@ -482,6 +482,7 @@ auto write_interaction(json::writer& out, store::interaction_summary const& item
   } else {
     out.null();
   }
+  out.key("held_start").value(item.held_start_);
   out.end_object();
 }
 

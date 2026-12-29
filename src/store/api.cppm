@@ -2216,6 +2216,7 @@ export struct interaction_summary {
   timestamp                    requested_at_;             /**< Request ordering time. */
   std::optional<timestamp>     resolved_at_;              /**< Terminal decision time. */
   std::optional<timestamp>     expires_at_;               /**< Frozen absolute deadline. */
+  bool                         held_start_{};             /**< The question of a held start: only the host settles it. */
 };
 
 /** @brief Stable interaction page boundary. */

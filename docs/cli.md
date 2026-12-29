@@ -54,7 +54,7 @@ paths, `--daemon` and `interaction list --status` choose among their words,
 | `run prune-effects` | drop the payloads each run's retention allows, and say how many calls lost them |
 | `run pause` / `run resume` / `run cancel <id> [--lineage REF] [--key K]`; `run cancel` also `[--reason TEXT]` | durable run control, authorized against the run's owners; through the daemon when one serves the database. `--reason` is the reason recorded with the control, "cancel requested from the command line" when not given |
 | `run signal <id> <name> [--payload JSON] [--lineage REF] [--key K]` | send a signal to the run's inbox, authorized against the run's owners and idempotent by key; prints the signal, its ordinal, and whether it was `delivered` to a waiting receive or `queued`; through the daemon when one serves the database |
-| `interaction list [--status S] [--lineage REF]` | the interactions (`workflow.interact`) of runs the principal owns, oldest first: `pending` by default, or `answered`, `expired` or `cancelled`; each with its prompt and what it takes |
+| `interaction list [--status S] [--lineage REF]` | the interactions (`workflow.interact`) of runs the principal owns, oldest first: `pending` by default, or `answered`, `expired` or `cancelled`; each with its prompt and what it takes. The question of a [held start](#held-starts) takes no answer here: `--json` marks it `held_start` |
 | `interaction answer <id> <answer> [--lineage REF] [--key K]` | answer one: `approve` or `reject`, one of a choice's options, or any text for a question. An answer it doesn't take exits with the usage code. A run waiting on it becomes runnable, and continues at the next scheduler pass. Through the daemon when one serves the database |
 | `pool list` | each [pool of slots](#pools) of the database: its capacity, who holds its slots and who waits, since when; `--json` gives it as the protocol's [`pool.list`](protocol.md#poollist) does |
 | `run replay <id> [--source FILE]` | re-evaluate the run against its frozen source, or against `FILE`, and report any divergence; read-only |
@@ -369,12 +369,17 @@ capability enforces, as `[{"capability": "kv.lookup", "limits": {"keys":
   `capability_not_granted`. Without `grants`, and on older surfaces, a child
   holds everything its parent holds;
 - the host's `runtime_options::grant_policy_` sees the principal and the
-  requested grants of every root start, and may refuse them. The start then
-  fails with `grant_refused` and the policy's reason. The engine has no
-  policy of its own.
-- after the policy, the host's `runtime_options::start_check_` sees each root
-  bundle run about to start and may [hold it](#held-starts) until a person has
-  answered.
+  requested grants of every run a host starts, from a bundle or a script, and
+  may refuse them. The start then fails with `grant_refused` and the policy's
+  reason. The engine has no policy of its own.
+- after the policy, the host's `runtime_options::start_check_` sees each bundle
+  run a host starts (`run start`, `run.start_bundle`) and may
+  [hold it](#held-starts) until a person has answered.
+
+Neither is asked about a run that a run starts: a child, or a run started with
+`workflow.start`. It gets no more than its starter holds, so what was allowed
+for the starter bounds it, also when that has since changed. A script run is
+not asked about by the start check.
 
 #### Held starts
 
@@ -390,7 +395,7 @@ run:
 
 | Decision | Result |
 |---|---|
-| admit | the check is asked again with the run's grants, and only no question admits: the run becomes `pending`, and its deadline moves by the time it was held. Otherwise `still_held`, and it stays held. A host with no start check admits none |
+| admit | the run's bundle must not be retired (`still_held`), its grants must still pass the grant policy (`grant_refused`), and the check is asked again with them: only no question admits (`still_held`). Then the run becomes `pending`, and its deadline moves by the time it was held. A refused admission leaves it held. A host with no start check admits none |
 | refuse | the run fails with `grant_refused`, without having run |
 
 An ordinary answer to the question (`interaction.answer`) is refused with

@@ -1164,6 +1164,24 @@ auto runtime::settle_start(std::string_view run_id, store::start_decision decisi
     if (!*starter) {
       return std::unexpected(error(error_code::store, "a held run has no bundle admission"));
     }
+    // A person's answer admits no more than a start of today would be allowed: the bundle may still start, and the
+    // grants still fit the policy.
+    auto bundle = bundles().find((**starter).bundle_name_, (**starter).bundle_version_);
+    if (!bundle || !*bundle) {
+      return std::unexpected(error(error_code::store, "a held run names a missing bundle"));
+    }
+    auto state = bundles().admission_state((**bundle).id_);
+    if (!state || !*state) {
+      return std::unexpected(error(error_code::store, "the bundle has no admission lifecycle record"));
+    }
+    if (**state == store::bundle_admission_state::retired) {
+      return std::unexpected(
+          error(error_code::refused, std::format("still_held\nthe bundle {} was retired; refuse the start or cancel the run",
+                                                 (**bundle).qualified_name_)));
+    }
+    if (auto allowed = admit_grants((**starter).principal_, *grants); !allowed) {
+      return std::unexpected(std::move(allowed.error()));
+    }
     auto asked = check_start(start_subject{.run_id_         = run_id,
                                            .principal_      = (**starter).principal_,
                                            .bundle_name_    = (**starter).bundle_name_,

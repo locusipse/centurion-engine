@@ -227,8 +227,9 @@ and `nondeterministic`. `input`, `result` and `error` are JSON values.
 `correlation_id`, `payload` (a JSON value) and `created_at`.
 
 **An interaction:** `id`, `run_id`, `type` (`question`, `approval` or
-`choice`), `prompt`, `options` (a choice's array, else null), `requested_at`
-and `expires_at` (or null).
+`choice`), `prompt`, `options` (a choice's array, else null), `requested_at`,
+`expires_at` (or null) and `held_start`, true for the question of a
+[held start](cli.md#held-starts), which `interaction.answer` does not take.
 
 **An activity group:** `type`, `effect`, `contract_id`, `served` (whether
 this daemon can run them now), `served_by` (`in_process`, `worker` for a

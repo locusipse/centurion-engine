@@ -902,3 +902,53 @@ TEST_CASE("pool list shows each pool of the database, as text and as JSON", "[cl
   CHECK(invoke(space, {"pool", "list", "--json"}).out_ == "{\"pools\":[]}\n");
   CHECK(invoke(space, {"pool"}).code_ == static_cast<int>(cmdlib::exit_code::usage));
 }
+
+TEST_CASE("a held run is listed as one, cannot be answered, and exports", "[cli][e2e][held]") {
+  namespace rt = centurion::engine::runtime;
+  workspace space;
+  space.write("bundles/greet/bundle.json", manifest);
+  space.write("bundles/greet/main.lua", "return workflow.complete(workflow.input())\n");
+  {
+    auto options         = rt::runtime_options{};
+    options.database_    = {.path_ = space.path("engine.db")};
+    options.start_check_ = [](rt::start_subject const&) -> std::expected<std::optional<rt::start_question>, std::string> {
+      return rt::start_question{.prompt_ = "May greet start?"};
+    };
+    auto host = rt::runtime::open(std::move(options));
+    REQUIRE(host.has_value());
+    REQUIRE(rt::install_bundles(
+                host->bundles(), space.path("bundles"), [&host] { return host->new_identifier(); }, rt::utc_now())
+                .has_value());
+    REQUIRE(
+        rt::start_bundle_run(
+            *host,
+            rt::bundle_start{.name_ = "greet", .input_json_ = R"({"who":"x"})", .principal_ = "local", .request_key_ = "held"})
+            .has_value());
+  }
+  auto const run_id = first_run_id(space);
+
+  auto listed = invoke(space, {"interaction", "list"});
+  REQUIRE(listed.code_ == 0);
+  CHECK(listed.out_.find("May greet start?") != std::string::npos);
+  CHECK(listed.out_.find("held start: the host that asked settles it") != std::string::npos);
+  CHECK(listed.out_.find("approve, reject") == std::string::npos);
+  auto const json_list = invoke(space, {"--json", "interaction", "list"});
+  CHECK(json_list.out_.find(R"("held_start":true)") != std::string::npos);
+  auto const at = json_list.out_.find(R"("id":")");
+  REQUIRE(at != std::string::npos);
+  auto const id = json_list.out_.substr(at + 6, 36);
+
+  auto answered = invoke(space, {"interaction", "answer", id, "approve"});
+  CHECK(answered.code_ == static_cast<int>(cmdlib::exit_code::failure));
+  CHECK(answered.err_.find("the host that asked settles it, or cancel the run") != std::string::npos);
+  CHECK(answered.err_.find("gate") == std::string::npos);
+
+  auto exported = invoke(space, {"run", "export", run_id});
+  CHECK(exported.code_ == 0);
+  CHECK(exported.out_.find("waiting_user") != std::string::npos);
+  CHECK(exported.out_.find("interaction.requested") != std::string::npos);
+  CHECK(exported.out_.find("May greet start?") != std::string::npos);
+  auto const replayed = invoke(space, {"--json", "run", "replay", run_id});
+  CHECK(replayed.code_ == 0);
+  CHECK(replayed.out_.find(R"("verdict":"consistent")") != std::string::npos);
+}
