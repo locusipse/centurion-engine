@@ -26,6 +26,12 @@ table, in the same database file.
 | 0014 | `0014_bundle_manifests` | Bundle manifests: `workflow_bundle_manifests`, each bundle's manifest, never changed; `workflow_runs_before_manifests`, the runs that were open when it was applied; and `workflow_child_items.run_input_json`, a child's input with its options filled in. A bundle installed before it has no manifest and starts no run. Its down migration drops all three; bundles stay, and a child not yet started runs with the input its parent gave. Applying it again does not bring the manifests back, and reinstalling an unchanged folder is refused as a redefinition, so each bundle then needs a new version |
 | 0015 | `0015_held_starts` | Held starts: `workflow_run_holds`, the hold of a root run's start, `held` until it is `admitted`, `refused`, `expired` or `cancelled`. Triggers keep a run that was not admitted from starting and its question from taking an answer while it is held. Its down migration refuses while a start is held |
 
+`store::migrate` applies nothing and fails with `conflict` when a migration is
+pending and another process holds the database's daemon lock
+([updating under a running daemon](cli.md#updating-under-a-running-daemon)).
+It holds that lock shared while it
+migrates. Programs that migrate one database at once apply each migration once.
+
 Rules for a new migration:
 
 - A reversible pair, `NNNN_name.up.sql` and `NNNN_name.down.sql`, with the

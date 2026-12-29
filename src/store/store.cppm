@@ -57,9 +57,12 @@ export struct admission_budget {
 /// @return The policy snapshot and the budget snapshot; a value outside its bounds is refused by `create_run`.
 export [[nodiscard]] auto admission_snapshots(admission_budget const& budget) -> std::pair<std::string, std::string>;
 
-/// Applies every pending engine migration to @p target.
+/// Applies every pending engine migration to @p target. With one pending and another process holding the database's
+/// daemon lock (`<database>.serve.lock`), it applies nothing: stop that daemon first. A daemon takes its lock before
+/// it opens its database, and so migrates its own. Programs may call this at once; each migration is applied once.
 /// @param target The open database.
-/// @return How many migrations were applied, or an error.
+/// @return How many migrations this call applied, `conflict` when another process's daemon serves the database, or
+///         another error.
 export auto migrate(database& target) -> std::expected<std::size_t, error>;
 
 } // namespace centurion::engine::store

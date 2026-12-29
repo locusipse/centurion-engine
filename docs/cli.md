@@ -20,7 +20,7 @@ the CLI and for the Lua host surfaces the engine serves.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--database PATH` | `$CENTURION_WORKFLOW_DATABASE`, else `centurion-workflow.db` | the SQLite file; it is migrated whenever a runtime opens it |
+| `--database PATH` | `$CENTURION_WORKFLOW_DATABASE`, else `centurion-workflow.db` | the SQLite file; it is migrated whenever a runtime opens it, except [under another process's daemon](#updating-under-a-running-daemon) |
 | `--principal NAME` | `local` | who is acting: the bundle authorization and run-owner identity |
 | `--json` | off | machine-readable output (one JSON document, or JSON lines for `run history`) |
 | `--daemon MODE` | `join` | how a command reaches the daemon: `never`, `join` or `auto` ([client mode](#client-mode)); anything else exits 2 |
@@ -395,7 +395,7 @@ run:
 
 | Decision | Result |
 |---|---|
-| admit | the run's bundle must not be retired (`still_held`), its grants must still pass the grant policy (`grant_refused`), and the check is asked again with them: only no question admits (`still_held`). Then the run becomes `pending`, and its deadline moves by the time it was held. A refused admission leaves it held. A host with no start check admits none |
+| admit | the run's bundle must not be retired (`still_held`), its grants must still pass the grant policy (`still_held`), and the check is asked again with them: only no question admits (`still_held`). Then the run becomes `pending`, and its deadline moves by the time it was held. A refused admission leaves it held. A host with no start check admits none |
 | refuse | the run fails with `grant_refused`, without having run |
 
 An ordinary answer to the question (`interaction.answer`) is refused with
@@ -703,6 +703,32 @@ Under `auto` (starting on demand):
 Read-only commands always read the file directly, as the same principal. A
 daemon started with `--socket` elsewhere isn't found: client mode uses the
 default socket.
+
+### Updating under a running daemon
+
+A newer program may bring a migration that the daemon still running from the
+older one does not know. So, while another process holds the daemon lock of a
+database that has a migration pending, opening it migrates nothing and fails:
+
+```
+a daemon is serving <database>; stop it (serve stop --database <database>), then run this again
+```
+
+`serve stop` ends the daemon even with work running, which the next daemon
+recovers; `serve status` says first what it is doing. The command line prints
+the message and exits 1. A program that embeds the engine gets `conflict` from
+`runtime::open` and from `store::migrate`; its own command may differ, and it
+should name it. The daemon takes its lock before it opens its database, so it
+migrates at its own start; a command that meets one doing so waits up to a
+second for it before it refuses. While a program migrates, it holds the lock
+shared, so no daemon starts in between: one started then waits a quarter of a
+second and otherwise gives up as for a served database. A database with nothing
+pending opens as before, and so does one in memory. A lock left by a process
+that ended is not held. A lock file that cannot be read refuses the migration.
+
+The lock lies beside the path the daemon was given. A daemon started through a
+link to the database file is not seen by a program that opens the file by its
+own path: give a daemon and its clients the same path.
 
 ## Telemetry
 

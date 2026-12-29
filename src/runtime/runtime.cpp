@@ -746,6 +746,10 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
     return std::unexpected(error(error_code::open, std::string(opened.error().message())));
   }
   if (auto migrated = store::migrate(*opened); !migrated) {
+    // Another process's daemon serves the database: the message says how to go on, so it is passed as it is.
+    if (migrated.error().code() == store::error_code::conflict) {
+      return std::unexpected(error(error_code::conflict, std::string(migrated.error().message())));
+    }
     return std::unexpected(error(error_code::open, std::format("migrate: {}", migrated.error().message())));
   }
   auto  composed = std::make_unique<state>(std::move(options), std::move(*opened));

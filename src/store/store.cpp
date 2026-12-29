@@ -1,5 +1,13 @@
 /// @file
-/// @brief Builds the engine's migrator from the embedded scripts.
+/// @brief Builds the engine's migrator from the embedded scripts, and keeps it from migrating under a daemon.
+module;
+
+#include <cerrno>
+#include <fcntl.h>
+#include <sqlite3.h>
+#include <sys/file.h>
+#include <unistd.h>
+
 module centurion.engine.store;
 
 import centurion.engine.crypto;
@@ -7,6 +15,116 @@ import std;
 import :detail;
 
 namespace centurion::engine::store {
+
+namespace {
+
+// Daemons of other processes held off one database: a shared lock on its daemon lock file, kept while it migrates.
+class held_off {
+  std::vector<int> _descriptors;
+
+public:
+  held_off() = default;
+  ~held_off() {
+    release();
+  }
+  held_off(held_off&& other) noexcept : _descriptors(std::exchange(other._descriptors, {})) {
+  }
+  auto operator=(held_off&&) -> held_off&      = delete;
+  held_off(held_off const&)                    = delete;
+  auto operator=(held_off const&) -> held_off& = delete;
+
+  auto release() noexcept -> void {
+    for (auto const descriptor : _descriptors) {
+      ::close(descriptor);
+    }
+    _descriptors.clear();
+  }
+
+  // Takes the daemon lock of @p database (`<database>.serve.lock`) shared, so that no daemon can start on it. `false`
+  // when another process's daemon holds it. A daemon writes its pid in the file and knows its own lock by it; the
+  // kernel drops the lock of a process that ended, whatever the file still says.
+  auto take(std::string const& database) -> std::expected<bool, error> {
+    auto const path       = database + ".serve.lock";
+    auto const descriptor = ::open(path.c_str(), O_RDONLY | O_CREAT | O_CLOEXEC, 0600);
+    auto const failed     = [&path] {
+      return std::unexpected(
+          error(error_code::io, std::format("cannot read the daemon lock {}: {}", path, std::system_category().message(errno))));
+    };
+    if (descriptor < 0) {
+      return failed();
+    }
+    if (::flock(descriptor, LOCK_SH | LOCK_NB) == 0) {
+      _descriptors.push_back(descriptor);
+      return true;
+    }
+    if (errno != EWOULDBLOCK) {
+      auto failure = failed();
+      ::close(descriptor);
+      return failure;
+    }
+    auto       text = std::array<char, 32>{};
+    auto const read = ::pread(descriptor, text.data(), text.size() - 1, 0);
+    auto       pid  = 0;
+    if (read > 0) {
+      std::from_chars(text.data(), text.data() + read, pid);
+    }
+    ::close(descriptor);
+    return pid == ::getpid();
+  }
+};
+
+// How long another process's daemon may be at its own first migration before it counts as one that will not do it.
+constexpr auto daemon_patience = std::chrono::seconds{1};
+constexpr auto daemon_poll     = std::chrono::milliseconds{20};
+
+// With a migration pending, keeps other processes' daemons off the database until the answer is destroyed, since one of
+// an older program would go on against a schema it does not know. Refuses when such a daemon serves it already, after
+// giving one that is just starting the time to migrate its database itself.
+auto hold_off_daemons(database& target, migrator const& migrations) -> std::expected<held_off, error> {
+  auto const* file = target.is_open() ? sqlite3_db_filename(target.native_handle(), "main") : nullptr;
+  if (file == nullptr || *file == '\0') {
+    return held_off{}; // Closed, which the migrator reports, or in memory, which no daemon serves.
+  }
+  // A daemon's lock lies beside the path it was given, which may be a link to the file SQLite names.
+  auto paths = std::vector<std::string>{std::string{file}};
+  if (auto given = target.path().string(); !given.starts_with("file:") && given != paths.front()) {
+    paths.insert(paths.begin(), std::move(given));
+  }
+  auto const deadline = std::chrono::steady_clock::now() + daemon_patience;
+  while (true) {
+    auto status = migrations.status(target);
+    if (!status) {
+      return std::unexpected(std::move(status.error()));
+    }
+    if (std::ranges::all_of(*status, [](auto const& migration) { return migration.applied_; })) {
+      return held_off{};
+    }
+    auto held   = held_off{};
+    auto served = std::optional<std::string>{};
+    for (auto const& path : paths) {
+      auto taken = held.take(path);
+      if (!taken) {
+        return std::unexpected(std::move(taken.error()));
+      }
+      if (!*taken) {
+        served = path;
+        break;
+      }
+    }
+    if (!served) {
+      return held;
+    }
+    if (std::chrono::steady_clock::now() >= deadline) {
+      return std::unexpected(
+          error(error_code::conflict,
+                std::format("a daemon is serving {0}; stop it (serve stop --database {0}), then run this again", *served)));
+    }
+    held.release();
+    std::this_thread::sleep_for(daemon_poll);
+  }
+}
+
+} // namespace
 
 auto engine_migrations() -> std::expected<migrator, error> {
   auto const files = embedded_migration_files();
@@ -50,7 +168,10 @@ auto admission_snapshots(admission_budget const& budget) -> std::pair<std::strin
 }
 
 auto migrate(database& target) -> std::expected<std::size_t, error> {
-  return engine_migrations().and_then([&target](migrator const& migrations) { return migrations.run(target); });
+  return engine_migrations().and_then([&target](migrator const& migrations) {
+    auto const held = hold_off_daemons(target, migrations);
+    return held ? migrations.run(target) : std::unexpected(held.error());
+  });
 }
 
 } // namespace centurion::engine::store
