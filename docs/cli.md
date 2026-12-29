@@ -128,6 +128,32 @@ returns. A host that installs a bundle under another name stores the manifest
 as written, so its `name` stays the author's, and its `children` has to hold
 the names the children are installed under.
 
+#### Content digest
+
+A bundle's content digest is SHA-256 over its stored manifest (the manifest
+without white space), its entry file and its other Lua files with their module
+names, each preceded by its length. It leaves out the host's modules and the
+name the bundle is installed under, so a new host, and a host that renames a
+bundle, do not change it. A folder and the bundle installed from it have the
+same digest: `runtime::read_bundle` gives it for a folder
+(`bundle_manifest::content_sha256_`), `runtime::read_installed_content` for an
+installed `name@version` with its children, and the
+[start check](#what-the-start-check-is-told) is told the same values.
+`bundle list --json` and `bundle install --json` print it as `content_sha256`,
+and so do [`bundle.list` and `bundle.get`](protocol.md#bundlelist).
+
+A host whose own modules changed may install an unchanged bundle again. The
+installed bundle stays as it was, with the modules of the host that first
+installed it, so nothing changes under its runs, and its new runs use that copy
+too; only a new version takes the new modules. `bundle install --json` says so
+with `kept_host_modules`.
+
+A bundle installed by an earlier engine did not keep the digest. When it has
+modules, nothing says which were the host's, so its digest is unknown (empty in
+C++, `null` in JSON), and it is installed again only with identical modules. A
+new version has a digest. An earlier engine refuses to install again a bundle
+that this one installed, under the same version.
+
 #### Contracts
 
 A contract is `{"required": {…}}`. Each required field has a type (`null`,
@@ -313,6 +339,26 @@ activity type <type> (<effect>), which no handler in this process serves`.
 them. The binary can share a database with a consumer that serves its own
 activities, and never takes the consumer's work.
 
+### Failures
+
+A run that fails keeps `{"code", "message", "retryable"}` as its error. For a
+failure of the workflow itself the message says what went wrong, on every host
+surface:
+
+| Code | Message |
+|---|---|
+| `lua_runtime_error` | the Lua message with its file and line, such as `workflow:12: attempt to index a nil value (local 'plan')`; `workflow` is the entry, and a [module](#lua-modules) has its name. A raised value that is not a string is named by its type |
+| `lua_runtime_error` | `workflow:12: the workflow reached its limit of 1000000 instructions` |
+| `lua_memory_limit` | `the workflow reached its memory limit of 4194304 bytes`, with a line when one is known |
+| `invalid_workflow_source` | Lua's syntax error, with the line |
+| `workflow_incomplete` | `the workflow ended without calling workflow.complete` |
+| `invalid_workflow_result` | `the result given to workflow.complete is not JSON` |
+
+A message is at most 4096 bytes of valid UTF-8, ending in ` [cut]` when it was
+longer. It may quote what the script was given. It is not a decision of the
+run: a [replay](#commands) does not compare it, and runs that failed before keep
+the message they have.
+
 ### Lua modules
 
 On `lua-5.5-v10` and later a workflow can `require` Lua modules. They come from:
@@ -384,6 +430,23 @@ Neither is asked about a run that a run starts: a child, or a run started with
 `workflow.start`. It gets no more than its starter holds, so what was allowed
 for the starter bounds it, also when that has since changed. A script run is
 not asked about by the start check.
+
+#### What the start check is told
+
+`runtime::start_subject` gives the run, who starts it, the bundle's name and
+version, its grants and slot code, and:
+
+- `content_sha256_`, the bundle's [content digest](#content-digest);
+- `children_`, every bundle it lists in `children`, also through its children,
+  once each, by name and version: `installed_` and `content_sha256_`. A child
+  that is not installed, is retired or is not open to the starter is not
+  installed, and what it lists is not followed.
+
+No run of the start can start a child that is not among them, and an installed
+`name@version` never changes. A child that is missing can be installed while
+the run is open, and the run can then start it: a host that approves by digest
+refuses a start with a missing child. A start whose bundle lists more than 1024
+bundles, counting its children's, is refused with `children_too_many`.
 
 #### Held starts
 

@@ -15,6 +15,31 @@ namespace centurion::engine::store {
 using namespace detail;
 using namespace sqlite;
 
+namespace {
+
+// Whether a bundle's stored definition is the one offered.
+//
+// Its capabilities hold the digest of the bundle's own files. When that is equal, the files are, and a difference of
+// the modules can only be the host's: the definition stays as it was first stored, with the modules it had, so nothing
+// changes under a run. One stored with no capabilities, as an earlier engine stored every bundle, says nothing about
+// which modules were the host's, so it must match in all of them; it can never be written again.
+auto same_bundle_definition(workflow_definition const& stored, workflow_definition offered) -> bool {
+  if (stored.capabilities_json_ == "{}") {
+    offered.capabilities_json_ = "{}";
+  } else if (stored.capabilities_json_ == offered.capabilities_json_) {
+    offered.modules_ = stored.modules_;
+  }
+  return same_definition_content(stored, offered);
+}
+
+auto other_modules(workflow_definition const& stored, workflow_definition const& offered) -> bool {
+  return !std::ranges::equal(stored.modules_, offered.modules_, [](auto const& one, auto const& other) {
+    return one.name_ == other.name_ && one.source_sha256_ == other.source_sha256_;
+  });
+}
+
+} // namespace
+
 bundle_repository::bundle_repository(database& target) noexcept : _database(&target) {
 }
 
@@ -122,7 +147,7 @@ auto bundle_repository::install(const install_workflow_bundle_request& request)
                              canonical_principals_json(installed->identity_.authorized_principals_) == principals_json &&
                              installed->identity_.grants_ == *bundle_grants && installed->identity_.pools_ == bundle_pools &&
                              installed->identity_.manifest_json_ == identity.manifest_json_ &&
-                             same_definition_content(**installed_definition, request.definition_);
+                             same_bundle_definition(**installed_definition, request.definition_);
       if (!unchanged) {
         rollback(connection);
         return std::unexpected(
@@ -132,7 +157,10 @@ auto bundle_repository::install(const install_workflow_bundle_request& request)
         rollback(connection);
         return std::unexpected(std::move(committed.error()));
       }
-      return installed_workflow_bundle{.bundle_ = std::move(*installed), .reinstalled_ = true};
+      return installed_workflow_bundle{.bundle_            = std::move(*installed),
+                                       .reinstalled_       = true,
+                                       .capabilities_json_ = (**installed_definition).capabilities_json_,
+                                       .kept_modules_      = other_modules(**installed_definition, request.definition_)};
     }
     if (step != SQLITE_DONE) {
       auto failure = sqlite_error(connection, "read installed workflow bundle");
@@ -150,13 +178,15 @@ auto bundle_repository::install(const install_workflow_bundle_request& request)
     return std::unexpected(std::move(existing_definition.error()));
   }
   std::string definition_id = request.definition_.id_;
+  std::string capabilities  = request.definition_.capabilities_json_;
   if (*existing_definition) {
-    if (!same_definition_content(**existing_definition, request.definition_)) {
+    if (!same_bundle_definition(**existing_definition, request.definition_)) {
       rollback(connection);
       return std::unexpected(
           error(error_code::conflict, "a different workflow definition is already installed under that name and version"));
     }
     definition_id = (**existing_definition).id_;
+    capabilities  = (**existing_definition).capabilities_json_;
   } else if (auto inserted = insert_bundle_definition(connection, request.definition_, *definition_version); !inserted) {
     auto failure = std::move(inserted.error());
     rollback(connection);
@@ -290,7 +320,8 @@ VALUES (?1, ?2, ?3, 'installed', ?4)
     rollback(connection);
     return std::unexpected(std::move(committed.error()));
   }
-  return installed_workflow_bundle{.bundle_ = std::move(installed), .reinstalled_ = false};
+  return installed_workflow_bundle{
+      .bundle_ = std::move(installed), .reinstalled_ = false, .capabilities_json_ = std::move(capabilities)};
 }
 
 auto bundle_repository::find(std::string_view name, std::uint64_t version) const

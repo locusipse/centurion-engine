@@ -2501,6 +2501,10 @@ export struct install_workflow_bundle_request {
 export struct installed_workflow_bundle {
   workflow_bundle bundle_;        /**< The durable bundle row, newly written or already present. */
   bool            reinstalled_{}; /**< True when an identical bundle already existed. */
+  /** The stored definition's `capabilities_json`, which a reinstall leaves as it was. */
+  std::string capabilities_json_{};
+  /** A reinstall offered other modules than are stored, and the stored ones stay. */
+  bool kept_modules_{};
 };
 
 /**

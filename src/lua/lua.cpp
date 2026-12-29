@@ -1485,6 +1485,7 @@ auto failure_result(std::string_view code, std::vector<workflow::activity_comman
                     std::vector<workflow::interaction_command> replayed_interactions = {},
                     std::vector<workflow::replayed_command>    command_order         = {},
                     std::vector<workflow::liveness_decision>   replayed_liveness     = {}) -> workflow::evaluation_result {
+  // Only for a stop that recorded no error of its own.
   if (!error_json) {
     centurion::engine::json::writer err_out;
     err_out.begin_object();
@@ -1508,6 +1509,85 @@ auto failure_result(std::string_view code, std::vector<workflow::activity_comman
   };
 }
 
+// ---- what a failed evaluation says ------------------------------------------------------------------------------
+//
+// The message is kept with the run and read by people, and by a parent that waited for the run. No replay compares it.
+// It is bounded and valid UTF-8, and it is made only of what the script raised and what Lua and the engine say of the
+// script, none of which holds a path or an address of this process.
+
+// The chunk name of the definition's source, as Lua shows it, and as a failure names it.
+constexpr auto shown_chunk = std::string_view{R"([string "workflow"])"};
+constexpr auto entry_name  = std::string_view{"workflow"};
+
+// Where the error that reaches the top was raised.
+struct raised_at {
+  std::array<char, LUA_IDSIZE> source_{};
+  int                          line_{};
+};
+
+// The message handler of the outermost call: notes the innermost line of the workflow's own code, and passes the error
+// value on untouched. It allocates nothing.
+auto note_position(lua_State* state) -> int {
+  auto&     at = *static_cast<raised_at*>(lua_touserdata(state, lua_upvalueindex(1)));
+  lua_Debug frame{};
+  for (int level = 0; lua_getstack(state, level, &frame) != 0; ++level) {
+    if (lua_getinfo(state, "Sl", &frame) != 0 && frame.currentline > 0) {
+      std::ranges::copy(frame.short_src, at.source_.begin());
+      at.line_ = frame.currentline;
+      break;
+    }
+  }
+  lua_settop(state, 1);
+  return 1;
+}
+
+auto name_entry(std::string text) -> std::string {
+  for (auto at = text.find(shown_chunk); at != std::string::npos; at = text.find(shown_chunk, at)) {
+    text.replace(at, shown_chunk.size(), entry_name);
+  }
+  return text;
+}
+
+// `file:line: `, or nothing when no line of the workflow is known.
+auto position_text(const raised_at& at) -> std::string {
+  return at.line_ > 0 ? name_entry(std::format("{}:{}: ", at.source_.data(), at.line_)) : std::string{};
+}
+
+// Whether a message already starts with the file and line of the workflow's code, as Lua writes them.
+auto has_position(std::string_view text, std::span<const store::definition_module> modules) -> bool {
+  auto const starts = [text](std::string_view file) {
+    return text.size() > file.size() + 1U && text.starts_with(file) && text[file.size()] == ':' &&
+           text[file.size() + 1U] >= '0' && text[file.size() + 1U] <= '9';
+  };
+  return starts(entry_name) || std::ranges::any_of(modules, [&](auto const& module) { return starts(module.name_); });
+}
+
+// The value at the top of the stack as text, without running a metamethod or allocating in the state, which may be at
+// its limit. A value that is no string is named by its type: Lua would show a table by its address.
+auto raised_text(lua_State* state) -> std::string {
+  if (lua_type(state, -1) == LUA_TSTRING) {
+    std::size_t length{};
+    const auto* data = lua_tolstring(state, -1, &length);
+    return name_entry(cut_error_text(std::string_view(data, length)));
+  }
+  return std::format("the workflow raised a {}", luaL_typename(state, -1));
+}
+
+auto failure_json(std::string_view code, std::string_view message) -> std::string {
+  centurion::engine::json::writer out;
+  out.begin_object();
+  out.key("code").value(code);
+  out.key("message").value(std::string_view{cut_error_text(message)});
+  out.key("retryable").value(false);
+  out.end_object();
+  return out.finish().value_or(std::string{});
+}
+
+auto memory_failure(const sandbox_limits& limits, std::string_view position = {}) -> std::string {
+  return failure_json("lua_memory_limit",
+                      std::format("{}the workflow reached its memory limit of {} bytes", position, limits.memory_bytes_));
+}
+
 auto evaluate_with(workflow::evaluation_context& context, evaluation_state& execution, host_api api, sandbox_limits limits)
     -> workflow::evaluation_result {
   execution.api_   = api;
@@ -1515,7 +1595,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
   allocator_state allocation{.limit_ = limits.memory_bytes_};
   auto*           state = lua_newstate(limited_allocate, std::addressof(allocation), workflow_hash_seed);
   if (!state) {
-    return failure_result("lua_memory_limit");
+    return failure_result("lua_memory_limit", {}, memory_failure(limits));
   }
   const auto                                        close_state = [](lua_State* value) { lua_close(value); };
   std::unique_ptr<lua_State, decltype(close_state)> owner(state, close_state);
@@ -1528,7 +1608,7 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
   if (since(api, host_api::durable_v5)) {
     lua_pushcfunction(state, sandbox::open_v5);
     if (lua_pcall(state, 0, 0, 0) != LUA_OK) {
-      return failure_result("lua_memory_limit");
+      return failure_result("lua_memory_limit", {}, memory_failure(limits));
     }
   }
 
@@ -1619,12 +1699,19 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
     install_require(state, context.definition_.modules_);
   }
 
+  raised_at at{};
+  lua_pushlightuserdata(state, std::addressof(at));
+  lua_pushcclosure(state, note_position, 1);
+  const auto handler = lua_gettop(state);
   const auto load_status =
       luaL_loadbufferx(state, context.definition_.source_.data(), context.definition_.source_.size(), "workflow", "t");
   if (load_status != LUA_OK) {
-    return failure_result(load_status == LUA_ERRMEM ? "lua_memory_limit" : "invalid_workflow_source");
+    if (load_status == LUA_ERRMEM) {
+      return failure_result("lua_memory_limit", {}, memory_failure(limits));
+    }
+    return failure_result("invalid_workflow_source", {}, failure_json("invalid_workflow_source", raised_text(state)));
   }
-  const auto runtime_status = lua_pcall(state, 0, 0, 0);
+  const auto runtime_status = lua_pcall(state, 0, 0, handler);
   if (runtime_status != LUA_OK) {
     // The decision a boundary recorded, not the error value that reached the top: on v5 a `__close` handler runs
     // during the unwind and may raise something else, which must not change where the evaluation stopped.
@@ -1749,16 +1836,32 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
       }
     }
     const auto out_of_memory = runtime_status == LUA_ERRMEM || control.unwinding_ == sandbox::unwind::memory;
+    auto       error_json    = std::string{};
+    if (out_of_memory) {
+      error_json = memory_failure(limits, position_text(at));
+    } else if (control.unwinding_ == sandbox::unwind::budget) {
+      error_json = failure_json("lua_runtime_error", std::format("{}the workflow reached its limit of {} instructions",
+                                                                 position_text(at), limits.instructions_));
+    } else {
+      auto message = raised_text(state);
+      if (!has_position(message, context.definition_.modules_)) {
+        message.insert(0, position_text(at));
+      }
+      error_json = failure_json("lua_runtime_error", message);
+    }
     return failure_result(out_of_memory ? "lua_memory_limit" : "lua_runtime_error", std::move(execution.replayed_commands_),
-                          std::nullopt, std::move(execution.replayed_interactions_), std::move(execution.command_order_));
+                          std::move(error_json), std::move(execution.replayed_interactions_),
+                          std::move(execution.command_order_));
   }
   if (!execution.result_json_) {
-    return failure_result("workflow_incomplete", std::move(execution.replayed_commands_), std::nullopt,
+    return failure_result("workflow_incomplete", std::move(execution.replayed_commands_),
+                          failure_json("workflow_incomplete", "the workflow ended without calling workflow.complete"),
                           std::move(execution.replayed_interactions_), std::move(execution.command_order_),
                           std::move(execution.replayed_liveness_));
   }
   if (!centurion::engine::json::document::parse(*execution.result_json_)) {
-    return failure_result("invalid_workflow_result", std::move(execution.replayed_commands_), std::nullopt,
+    return failure_result("invalid_workflow_result", std::move(execution.replayed_commands_),
+                          failure_json("invalid_workflow_result", "the result given to workflow.complete is not JSON"),
                           std::move(execution.replayed_interactions_), std::move(execution.command_order_),
                           std::move(execution.replayed_liveness_));
   }

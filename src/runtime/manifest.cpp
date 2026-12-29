@@ -3,6 +3,7 @@
 module centurion.engine.runtime;
 
 import std;
+import centurion.engine.crypto;
 import centurion.engine.json;
 
 namespace centurion::engine::runtime {
@@ -780,6 +781,70 @@ auto fill_blanks(std::span<const store::capability_grant> needs, std::string_vie
     grant.limits_json_ = std::move(*text);
   }
   return filled;
+}
+
+auto bundle_content_sha256(std::string_view manifest_json, std::string_view source,
+                           std::span<const store::definition_module> modules) -> std::string {
+  auto sorted = std::vector<store::definition_module const*>{};
+  for (auto const& module : modules) {
+    sorted.push_back(&module);
+  }
+  std::ranges::sort(sorted, {}, [](auto const* module) -> std::string const& { return module->name_; });
+  // Each part is preceded by its length, so no bytes can move from one part into another.
+  auto       text = std::string{"centurion.bundle.content.v1\n"};
+  auto const add  = [&text](std::string_view part) {
+    text += std::format("{}:", part.size());
+    text += part;
+  };
+  add(manifest_json);
+  add(source);
+  for (auto const* module : sorted) {
+    add(module->name_);
+    add(module->source_);
+  }
+  return crypto::sha256_hex(text);
+}
+
+auto installed_content_sha256(store::workflow_definition const& definition, std::string_view manifest_json) -> std::string {
+  if (manifest_json.empty()) {
+    return {};
+  }
+  if (auto const kept = json::document::parse(definition.capabilities_json_)) {
+    if (auto const digest = kept->at_key("content_sha256").and_then([](json::value v) { return v.get<std::string_view>(); })) {
+      return std::string{*digest};
+    }
+  }
+  // Stored before digests were kept: nothing says which modules were the host's, unless there are none.
+  if (!definition.modules_.empty()) {
+    return {};
+  }
+  return bundle_content_sha256(manifest_json, definition.source_, {});
+}
+
+auto listed_children(std::string_view manifest_json) -> std::vector<std::pair<std::string, std::uint64_t>> {
+  auto       children = std::vector<std::pair<std::string, std::uint64_t>>{};
+  auto const manifest = json::document::parse(manifest_json);
+  if (!manifest) {
+    return children;
+  }
+  auto const list = manifest->at_key("children").and_then([](json::value v) { return v.get_array(); });
+  if (!list) {
+    return children;
+  }
+  for (auto const item : *list) {
+    auto const text = item.get<std::string_view>().value_or("");
+    auto const at   = text.rfind('@');
+    if (at == std::string_view::npos) {
+      continue;
+    }
+    auto const    digits      = text.substr(at + 1);
+    std::uint64_t version     = 0;
+    auto const [end, failure] = std::from_chars(digits.data(), digits.data() + digits.size(), version);
+    if (failure == std::errc{} && end == digits.data() + digits.size()) {
+      children.emplace_back(text.substr(0, at), version);
+    }
+  }
+  return children;
 }
 
 auto listed_versions(std::string_view manifest_json, std::string_view name) -> std::vector<std::uint64_t> {
