@@ -115,8 +115,9 @@ export enum class host_api {
    *
    * Adds `workflow.has_slot(name)`, whether the run can call a slot: it holds code for it, and its bundle's manifest
    * names it. Adds `workflow.slot(key, name, input [, options])`, which runs that code as one durable activity of type
-   * `slot@1`, with the options of `workflow.activity`, and returns its result's JSON. A call of a slot the run can't
-   * call fails the run.
+   * `slot@1`, with the options of `workflow.activity`, and returns its result's JSON. Adds `workflow.try_slot`, which
+   * returns a failure of the slot's code, contract or limits as `nil, error`, the error naming its `kind`. A call of
+   * a slot the run can't call, or whose copy is missing or changed, fails the run through either.
    */
   durable_v13,
 };
@@ -227,6 +228,14 @@ export struct activity_bridge {
   /// Records that a check found an unclear once call happened, with its value.
   std::function<capability::call_outcome(std::string const& name, json::value input, json::value value)> record_checked_;
 };
+
+/// The most bytes of an error's code or message that a Lua activity's failure keeps.
+export inline constexpr std::size_t activity_error_text_bytes = 4096;
+
+/// Cuts an error's text to `activity_error_text_bytes`, on a whole UTF-8 character, ending it with ` [cut]`.
+/// @param text The text.
+/// @return The text, cut when it was longer.
+export auto cut_error_text(std::string_view text) -> std::string;
 
 /// How a Lua activity's attempt ended.
 export enum class activity_ending : std::uint8_t {

@@ -223,6 +223,8 @@ export struct usable_slot {
   run_slot    code_;                 /**< The run's copy. */
   std::string input_contract_json_;  /**< What a call is given. */
   std::string output_contract_json_; /**< What a call returns. */
+  /** The copy's source is missing, or is not the one its digest names: it may not run. */
+  bool fault_{};
 };
 
 /** @brief Input for atomically creating a run and its first history event. */

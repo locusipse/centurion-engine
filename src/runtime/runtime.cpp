@@ -496,6 +496,9 @@ struct internals {
         co_return failed("effect_log_unavailable", "the run's slots can't be read", true);
       }
       auto const slot = std::ranges::find(*usable, name, [](store::usable_slot const& one) { return one.code_.name_; });
+      if (slot != usable->end() && slot->fault_) {
+        co_return failed("slot_code_fault", std::format("the run's copy of slot {} is missing or changed", name), false);
+      }
       if (slot == usable->end() || !input) {
         co_return failed("slot_unavailable",
                          std::format("the run has no code for slot {}, or its manifest doesn't name it", name.substr(0, 64)),
@@ -506,7 +509,7 @@ struct internals {
                          false);
       }
       if (auto broken = workflow::check_contract(slot->input_contract_json_, *input, workflow::contract_subject::argument)) {
-        co_return failed("slot_input", std::format("slot {}: {}", name, *broken), false);
+        co_return code_failure("slot_input", std::format("slot {}: {}", name, *broken), "contract", false);
       }
 
       auto calls = co_await on_store(store, [&] { return calls_for(s, context.claim_, context.cancellation_, store); });
@@ -540,15 +543,46 @@ struct internals {
       if (result.status_ == activity::execution_status::succeeded) {
         if (auto broken = workflow::check_contract(slot->output_contract_json_, result.result_json_.value_or("null"),
                                                    workflow::contract_subject::output)) {
-          co_return failed("slot_result", std::format("slot {}: {}", name, *broken), false);
+          co_return code_failure("slot_result", std::format("slot {}: {}", name, *broken), "contract", false);
         }
-      } else if (result.error_class_ == "activity_error" || result.error_class_ == "invalid_activity_source") {
-        // An error the code did not name: a fault of the code itself.
-        co_return failed("slot_failed", std::format("slot {}: {}", name, result.error_message_), false);
+      } else if (result.status_ == activity::execution_status::failed && !result.park_) {
+        // An error the code did not name is a fault of the code itself; a coded one keeps its code.
+        if (result.error_class_ == "activity_error" || result.error_class_ == "invalid_activity_source") {
+          co_return code_failure("slot_failed", std::format("slot {}: {}", name, result.error_message_), "error", false);
+        }
+        auto const* kind  = result.error_class_ == "resource_exhausted" ? "limit" : "error";
+        auto const  again = retryable(result);
+        co_return code_failure(result.error_class_, std::move(result.error_message_), kind, again);
       }
       co_return result;
     }
   };
+
+  // A failure of a slot's code, naming its kind, which `workflow.try_slot` returns.
+  static auto code_failure(std::string_view code, std::string message, std::string_view kind, bool retryable)
+      -> activity::execution_result {
+    auto         result = failed(code, lua::cut_error_text(message), retryable);
+    json::writer out;
+    out.begin_object();
+    out.key("code").value(code);
+    out.key("message").value(std::string_view{result.error_message_});
+    out.key("retryable").value(retryable);
+    out.key("kind").value(kind);
+    out.end_object();
+    if (auto written = out.finish()) {
+      result.error_json_ = std::move(*written);
+    }
+    return result;
+  }
+
+  static auto retryable(activity::execution_result const& result) -> bool {
+    auto parsed = json::document::parse(result.error_json_.value_or("{}"));
+    if (!parsed) {
+      return false;
+    }
+    auto const field = parsed->root().at_key("retryable");
+    return field && field->get<bool>().value_or(false);
+  }
 
   static auto run_slot(runtime::state& s, activity::activity_context context) -> async::task<activity::execution_result> {
     return slot_handler::execute(s, std::move(context));

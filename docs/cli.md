@@ -300,7 +300,8 @@ nondeterminism; a group that names none keeps the digest it had on v10.
 refuse it as an unknown option, and a call without it is recorded as before.
 
 `lua-5.5-v13` is v12 plus [slots](#slots), and is always served:
-`workflow.has_slot(name)` and `workflow.slot(key, name, input [, options])`.
+`workflow.has_slot(name)`, `workflow.slot(key, name, input [, options])` and
+`workflow.try_slot` with the same arguments.
 
 The engine's own binary registers no activities, so its runs can complete,
 interact, hold and release. A run that schedules an activity waits in
@@ -600,7 +601,9 @@ string `code` is its failure, retryable only if it says `retryable = true`;
 any other error is `activity_error`, not retryable. The memory and
 instruction ceilings (64 MiB and 100 million instructions by default) fail
 the attempt with `resource_exhausted`, retryable, and the attempt's
-cancellation or timeout stops the code at its next instruction check.
+cancellation or timeout stops the code at its next instruction check. A
+failure's `code` and `message` are each kept up to 4096 bytes: a longer one is
+cut on a whole character and ends in ` [cut]`.
 
 A retry starts the code from the top. Each `capability.call` then follows
 these rules, by its position in the attempt's call order and the digest of
@@ -633,7 +636,9 @@ which runs on the runtime's Lua executor. Lua activities run in the engine's
 worker only: a remote worker doesn't serve them. They are meant for a
 runtime whose scheduler runs on its thread (`start`, `run_until_settled`, a
 daemon): under `drain`, the effect log is written from the draining thread,
-so a call made after a drain returns waits for the next one.
+so a call made after a drain returns waits for the next one. `drain` also renews
+no lease while a call's code runs: an attempt that outlives its lease under
+`drain` is claimed a second time, and the pass fails.
 
 ### Slots
 
@@ -686,10 +691,38 @@ call with an unclear outcome, such as a command cut off half way, parks for
 the run's owner unless the call says it may run again. At most 4 attempts of
 slot calls run at once in a process.
 
+A step that parked waits for its run's owner, and no command settles it: the
+owner cancels the run, or starts it with `park_timeout_ms` in its effect
+settings (`--effects`), which fails a step nobody settled in that time. The
+step's failure after that time has no `kind`, so it fails the run through
+`try_slot` too.
+
 A call of a slot the run can't call fails the run with `slot_unavailable`. The
 step fails, and is not tried again, with `slot_input` when the input breaks the
 contract, `slot_result` when the result does, and `slot_failed` when the code
 raises an error it gave no `code`, or does not load.
+
+`workflow.try_slot` is to `workflow.slot` what `workflow.try_activity` is to
+`workflow.activity`: it returns the result's JSON, or `nil` and the failed
+step's error as JSON, with its `code`, `message`, `retryable` and `kind`:
+
+| `kind` | The step failed because |
+|---|---|
+| `error` | the code raised an error, did not load, or a call of its own failed it |
+| `contract` | the input or the result breaks the slot's contract |
+| `limit` | the code reached its memory or instruction limit, the attempt or the step timed out, or the result is larger than the attempt reserved |
+
+A run does not go on past a fault of the copy itself. A slot it can't call
+(`slot_unavailable`) and a copy whose source is missing or is not the one its
+digest names (`slot_code_fault`, from `slot` as from `try_slot`; `has_slot`
+still answers true, so the run never takes its own step in the copy's place)
+fail the run; so do the budget refusals that
+`try_activity` never returns, and a cancelled step.
+
+A result is held to what its attempt reserved of the run's result bytes: 256 KiB
+under the default budget (`result_bytes` 1 MiB shared by 4 activities at once).
+A larger one fails the step with `result_exceeds_reservation`, after the code
+has run, its commands included.
 
 A start is refused with `slot_not_accepted` by a host that takes no code,
 `slot_not_named` for a slot the manifest does not have, and

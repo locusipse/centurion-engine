@@ -76,7 +76,7 @@ public:
   }
   auto call(cap::capability_context, json::value, json::value) -> centurion::engine::async::task<cap::call_outcome> override {
     if (_descriptor.name_ == "slow") {
-      std::this_thread::sleep_for(milliseconds{700}); // Longer than the lease.
+      std::this_thread::sleep_for(milliseconds{1500}); // Longer than the lease, and than the shortest timeout.
     }
     if (_descriptor.name_.starts_with("die") && _journal->die_) {
       std::raise(SIGKILL); // This process only: no close, no checkpoint.
@@ -159,16 +159,32 @@ struct engine {
     return run->id_;
   }
 
+  // A drain can return before an attempt's thread has asked for its next call, so this one goes on until no
+  // attempt is in flight.
   auto drain() -> void {
-    auto drained = host_->drain();
-    INFO((drained ? std::string_view{} : drained.error().message()));
-    REQUIRE(drained.has_value());
+    while (true) {
+      auto drained = host_->drain();
+      INFO((drained ? std::string_view{} : drained.error().message()));
+      REQUIRE(drained.has_value());
+      if (drained->in_flight_ == 0U) {
+        return;
+      }
+      std::this_thread::sleep_for(milliseconds{1});
+    }
   }
 
   auto read(std::string const& id) -> st::workflow_run {
     auto found = host_->workflows().run(id);
     REQUIRE((found.has_value() && found->has_value()));
     return **found;
+  }
+
+  // Runs on the scheduler's thread, which renews the lease of an attempt that takes long, until the run settles.
+  auto run_to_the_end(std::string const& id) -> void {
+    REQUIRE(host_->start().has_value());
+    auto settled = host_->run_until_settled(id, std::chrono::seconds{30});
+    REQUIRE(settled.has_value());
+    REQUIRE(host_->stop().has_value());
   }
 
   auto settle(std::string const& id) -> st::workflow_run {
@@ -538,7 +554,8 @@ TEST_CASE("try_slot returns a failed step with its code, message and kind, and t
     workspace space;
     space.bundle("build", tried, {.slots_ = slots});
     engine     host(space);
-    auto const id  = host.start("build", check_code(each.source));
+    auto const id = host.start("build", check_code(each.source));
+    host.run_to_the_end(id);
     auto const got = host.result(id);
     CHECK(contains(got, std::format(R"("code":"{}")", each.code)));
     CHECK(contains(got, std::format(R"("kind":"{}")", each.kind)));
@@ -546,6 +563,26 @@ TEST_CASE("try_slot returns a failed step with its code, message and kind, and t
     CHECK(host.attempts(id) == "1");
     host.consistent(id);
   }
+}
+
+TEST_CASE("try_slot returns a result too large for its attempt and a timed out attempt as limits", "[runtime][slot]") {
+  workspace space;
+  space.bundle("build", tried, {.slots_ = slots});
+  space.bundle("timed", R"lua(
+local got, failed = workflow.try_slot("one", "check", [[{"unit":"a"}]], { attempt_timeout_ms = 1000 })
+return workflow.complete(got or failed)
+)lua",
+               {.needs_ = R"([{"capability":"slow"}])", .slots_ = slots});
+  engine     host(space);
+  auto const large = host.start("build", check_code("return { checks = { string.rep('x', 300 * 1024) } }"), "large");
+  auto const big   = host.result(large);
+  CHECK(contains(big, R"("code":"result_exceeds_reservation")"));
+  CHECK(contains(big, R"("kind":"limit")"));
+  auto const timed = host.start("timed", check_code("capability.call('slow', {})\nreturn { checks = json.array({}) }"), "timed");
+  host.run_to_the_end(timed);
+  auto const late = host.result(timed);
+  CHECK(contains(late, R"("code":"attempt_timed_out")"));
+  CHECK(contains(late, R"("kind":"limit")"));
 }
 
 TEST_CASE("try_slot returns a result as slot does, and an input that breaks the contract", "[runtime][slot]") {
@@ -591,23 +628,27 @@ TEST_CASE("try_slot fails the run when the slot can't be called", "[runtime][slo
   CHECK(contains(host.failure(id), "slot_unavailable"));
 }
 
-TEST_CASE("a copy whose source is missing or changed fails the run, whatever asks for it", "[runtime][slot]") {
-  struct fault {
-    std::string_view name;
-    std::string_view main;
-    std::string_view edit;
-  };
+TEST_CASE("a copy whose source is missing or changed fails the run that calls it", "[runtime][slot]") {
   constexpr auto dropped = std::string_view{
       "PRAGMA foreign_keys=OFF; INSERT OR REPLACE INTO workflow_run_slots SELECT run_id, name, surface, "
       "'0000000000000000000000000000000000000000000000000000000000000000' FROM workflow_run_slots; PRAGMA foreign_keys=ON"};
   constexpr auto changed = std::string_view{
       "DROP TRIGGER lua_module_sources_immutable; UPDATE lua_module_sources SET source = 'return { checks = { 1 } }' "
       "WHERE source_sha256 IN (SELECT source_sha256 FROM workflow_run_slots)"};
-  constexpr auto asks  = std::string_view{"if workflow.has_slot('check') then end\nworkflow.complete('{}')"};
-  constexpr auto calls = std::string_view{"workflow.complete(workflow.slot('one', 'check', [[{\"unit\":\"a\"}]]))"};
-  for (auto const& each : {fault{"has_slot, missing", asks, dropped}, fault{"slot, missing", calls, dropped},
-                           fault{"try_slot, missing", tried, dropped}, fault{"has_slot, changed", asks, changed},
-                           fault{"try_slot, changed", tried, changed}}) {
+  // The run's own step is never taken in the copy's place.
+  constexpr auto either = std::string_view{R"lua(
+if workflow.has_slot('check') then
+  return workflow.complete(workflow.slot('one', 'check', [[{"unit":"a"}]]))
+end
+workflow.complete('{"own":true}')
+)lua"};
+  struct fault {
+    std::string_view name;
+    std::string_view main;
+    std::string_view edit;
+  };
+  for (auto const& each : {fault{"slot, missing", either, dropped}, fault{"try_slot, missing", tried, dropped},
+                           fault{"slot, changed", either, changed}, fault{"try_slot, changed", tried, changed}}) {
     INFO(each.name);
     workspace space;
     space.bundle("build", each.main, {.slots_ = slots});
@@ -616,16 +657,15 @@ TEST_CASE("a copy whose source is missing or changed fails the run, whatever ask
     REQUIRE(sqlite3_exec(host.host_->database().native_handle(), std::string{each.edit}.c_str(), nullptr, nullptr, nullptr) ==
             SQLITE_OK);
     CHECK(contains(host.failure(id), "slot_code_fault"));
-    CHECK(host.rows("SELECT count(*) FROM activities") == std::vector<std::string>{"0"});
+    CHECK(host.rows("SELECT count(*) FROM activities WHERE status = 'completed'") == std::vector<std::string>{"0"});
   }
 }
 
-TEST_CASE("a fault found when the step runs is not handed back by try_slot", "[runtime][slot]") {
+TEST_CASE("a copy that changes after its step is scheduled does not run, and try_slot does not return that", "[runtime][slot]") {
   workspace space;
   space.bundle("build", tried, {.slots_ = slots});
   engine     host(space);
   auto const id = host.start("build", check_code(good));
-  // The source changes after the step is scheduled and before it is claimed.
   REQUIRE(sqlite3_exec(host.host_->database().native_handle(),
                        "DROP TRIGGER lua_module_sources_immutable; CREATE TRIGGER change_the_copy AFTER INSERT ON activities "
                        "BEGIN UPDATE lua_module_sources SET source = 'return { checks = { 1 } }' WHERE source_sha256 IN "
@@ -685,12 +725,9 @@ TEST_CASE("an error's text is cut at 4096 bytes, on a whole character", "[runtim
 TEST_CASE("a slot that runs longer than its lease finishes under the scheduler's thread, in one attempt", "[runtime][slot]") {
   workspace space;
   space.bundle("build", ask, {.needs_ = R"([{"capability":"slow"}])", .slots_ = slots});
-  engine host(space);
-  REQUIRE(host.host_->start().has_value());
-  auto const id      = host.start("build", check_code("capability.call('slow', {})\nreturn { checks = json.array({}) }"));
-  auto       settled = host.host_->run_until_settled(id, std::chrono::seconds{20});
-  REQUIRE(settled.has_value());
-  REQUIRE(host.host_->stop().has_value());
+  engine     host(space);
+  auto const id = host.start("build", check_code("capability.call('slow', {})\nreturn { checks = json.array({}) }"));
+  host.run_to_the_end(id);
   CHECK(host.read(id).status_ == st::run_status::completed);
   CHECK(host.attempts(id) == "1");
 }

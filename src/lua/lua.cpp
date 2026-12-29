@@ -599,6 +599,38 @@ auto call_policy(lua_State* state, int index, bool takes_uses, std::string& poli
   return true;
 }
 
+// The failure `workflow.try_slot` returns, with its `kind`, or none for one that must fail the run. A slot's
+// handler names the kind of every failure of its code; the engine's own time and size limits carry none. Anything
+// else, such as a copy that may not run, is not the code's failure.
+auto slot_failure_value(std::string_view error_json) -> std::optional<std::string> {
+  auto parsed = centurion::engine::json::document::parse(error_json);
+  if (!parsed) {
+    return std::nullopt;
+  }
+  auto const root = parsed->root();
+  if (root.at_key("kind").has_value()) {
+    return std::string{error_json};
+  }
+  auto const text = [&root](std::string_view key) {
+    auto const field = root.at_key(key);
+    return field ? std::string{field->get<std::string_view>().value_or("")} : std::string{};
+  };
+  auto const code = text("code");
+  if (code != "attempt_timed_out" && code != "activity_timed_out" && code != "result_exceeds_reservation") {
+    return std::nullopt;
+  }
+  centurion::engine::json::writer out;
+  out.begin_object();
+  out.key("code").value(std::string_view{code});
+  auto const message = text("message");
+  out.key("message").value(std::string_view{message});
+  out.key("retryable").value(false);
+  out.key("kind").value("limit");
+  out.end_object();
+  auto written = out.finish();
+  return written ? std::optional<std::string>{std::move(*written)} : std::nullopt;
+}
+
 // Whether a recorded activity error is one of the engine's limits (budget refusals name their
 // `ceiling`), which `workflow.try_activity` never returns as a value.
 auto engine_limit(std::string_view error_json) -> bool {
@@ -607,15 +639,18 @@ auto engine_limit(std::string_view error_json) -> bool {
 }
 
 // Which of the three calls schedules an activity.
-enum class scheduling : std::uint8_t { activity, try_activity, slot };
+enum class scheduling : std::uint8_t { activity, try_activity, slot, try_slot };
 
 // The activity type of a call of a slot. The run's copy of the code is found by the slot's name in its input.
 constexpr std::string_view slot_activity_type = "slot@1";
 
 auto schedule_activity(lua_State* state, scheduling kind) -> int {
-  const auto  as_value = kind == scheduling::try_activity;
-  const auto  is_slot  = kind == scheduling::slot;
-  const auto* name     = as_value ? "workflow.try_activity" : is_slot ? "workflow.slot" : "workflow.activity";
+  const auto  as_value = kind == scheduling::try_activity || kind == scheduling::try_slot;
+  const auto  is_slot  = kind == scheduling::slot || kind == scheduling::try_slot;
+  const auto* name     = kind == scheduling::try_slot ? "workflow.try_slot"
+                         : is_slot                    ? "workflow.slot"
+                         : as_value                   ? "workflow.try_activity"
+                                                      : "workflow.activity";
   sandbox::refuse_while_unwinding(state, name);
   auto& evaluation = *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
   if (evaluation.result_json_) {
@@ -726,12 +761,15 @@ auto schedule_activity(lua_State* state, scheduling kind) -> int {
     lua_pushlstring(state, recorded.result_json_->data(), recorded.result_json_->size());
     return 1;
   }
-  // `try_activity` returns a failed step as `nil, error`, unless the failure is one of the engine's limits.
+  // `try_activity` and `try_slot` return a failed step as `nil, error`, unless the failure is one of the engine's
+  // limits or, for a slot, not a failure of its code.
   if (as_value && recorded.status_ == store::activity_status::failed && recorded.error_json_ &&
       !engine_limit(*recorded.error_json_)) {
-    lua_pushnil(state);
-    lua_pushlstring(state, recorded.error_json_->data(), recorded.error_json_->size());
-    return 2;
+    if (auto value = is_slot ? slot_failure_value(*recorded.error_json_) : recorded.error_json_) {
+      lua_pushnil(state);
+      lua_pushlstring(state, value->data(), value->size());
+      return 2;
+    }
   }
   if (recorded.status_ == store::activity_status::failed || recorded.status_ == store::activity_status::cancelled ||
       recorded.status_ == store::activity_status::abandoned) {
@@ -756,13 +794,18 @@ auto run_slot(lua_State* state) -> int {
   return schedule_activity(state, scheduling::slot);
 }
 
+auto try_slot(lua_State* state) -> int {
+  return schedule_activity(state, scheduling::try_slot);
+}
+
 // `workflow.has_slot(name)`: whether the run can call the slot. Fixed at the run's start, so a replay answers as
 // the first evaluation did.
 auto has_slot(lua_State* state) -> int {
   auto&       evaluation = *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
   std::size_t length{};
-  const auto* raw = luaL_checklstring(state, 1, &length);
-  lua_pushboolean(state, std::ranges::contains(evaluation.slots_, std::string_view(raw, length)) ? 1 : 0);
+  const auto* raw  = luaL_checklstring(state, 1, &length);
+  auto const  slot = std::string_view(raw, length);
+  lua_pushboolean(state, std::ranges::contains(evaluation.slots_, slot) ? 1 : 0);
   return 1;
 }
 
@@ -1553,8 +1596,8 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
     execution.pool_uses_ = since(api, host_api::durable_v12);
     // Registered from `durable_v13`.
     if (since(api, host_api::durable_v13)) {
-      for (auto const& [name, function] :
-           std::initializer_list<std::pair<const char*, lua_CFunction>>{{"slot", run_slot}, {"has_slot", has_slot}}) {
+      for (auto const& [name, function] : std::initializer_list<std::pair<const char*, lua_CFunction>>{
+               {"slot", run_slot}, {"try_slot", try_slot}, {"has_slot", has_slot}}) {
         lua_pushlightuserdata(state, std::addressof(execution));
         lua_pushcclosure(state, function, 1);
         lua_setfield(state, -2, name);
@@ -2020,7 +2063,7 @@ auto activity_main(lua_State* state) -> int {
 
 auto failed_outcome(std::string_view code, std::string_view message, bool retryable) -> activity_outcome {
   auto failure =
-      capability::capability_failure{.code_ = std::string(code), .message_ = std::string(message), .retryable_ = retryable};
+      capability::capability_failure{.code_ = cut_error_text(code), .message_ = cut_error_text(message), .retryable_ = retryable};
   auto outcome        = activity_outcome{};
   outcome.ending_     = activity_ending::failed;
   outcome.error_json_ = failure_text(failure);
@@ -2049,6 +2092,19 @@ auto raised_outcome(lua_State* state) -> activity_outcome {
 }
 
 } // namespace
+
+auto cut_error_text(std::string_view text) -> std::string {
+  constexpr auto note = std::string_view{" [cut]"};
+  if (text.size() <= activity_error_text_bytes) {
+    return std::string{text};
+  }
+  auto length = activity_error_text_bytes - note.size();
+  // Back over a character's continuation bytes, so that the text stays UTF-8.
+  while (length > 0 && (static_cast<unsigned char>(text[length]) & 0xC0U) == 0x80U) {
+    --length;
+  }
+  return std::string{text.substr(0, length)} + std::string{note};
+}
 
 auto serves_activity_surface(std::string_view surface) noexcept -> bool {
   return surface == activity_surface_v1;
