@@ -2,6 +2,8 @@
 // processes and a database of an earlier schema.
 #include <catch2/catch_test_macros.hpp>
 #include <csignal>
+#include <sqlite3.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -68,7 +70,10 @@ class other_daemon {
   pid_t _child{-1};
 
 public:
-  explicit other_daemon(std::filesystem::path const& database) {
+  // With @p migrates_after, the process migrates the database that long after taking the lock, as a daemon does at
+  // its own start.
+  explicit other_daemon(std::filesystem::path const&             database,
+                        std::optional<std::chrono::milliseconds> migrates_after = std::nullopt) {
     auto ready = std::array<int, 2>{};
     auto done  = std::array<int, 2>{};
     REQUIRE(::pipe(ready.data()) == 0);
@@ -81,6 +86,12 @@ public:
       auto lock = transport::daemon_lock::acquire(database);
       auto byte = char{lock ? 'y' : 'n'};
       static_cast<void>(::write(ready[1], &byte, 1));
+      if (migrates_after) {
+        std::this_thread::sleep_for(*migrates_after);
+        if (!open(database)) {
+          ::_exit(1);
+        }
+      }
       static_cast<void>(::read(done[0], &byte, 1)); // Until the test lets go.
       ::_exit(0);
     }
@@ -221,4 +232,56 @@ TEST_CASE("programs that open an old database at once all succeed", "[transport]
     }
     CHECK(pending(space.database()) == 0U);
   }
+}
+
+TEST_CASE("no daemon can start while a migration runs", "[transport][migration]") {
+  scratch space;
+  at_version_13(space.database());
+  // Another connection's write lock keeps the migration waiting in the middle of its work.
+  sqlite3* blocker = nullptr;
+  REQUIRE(sqlite3_open(space.database().c_str(), &blocker) == SQLITE_OK);
+  REQUIRE(sqlite3_exec(blocker, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
+  auto const migrating = ::fork();
+  REQUIRE(migrating >= 0);
+  if (migrating == 0) {
+    auto host = open(space.database());
+    ::_exit(host ? 0 : 1);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds{700});
+  auto daemon = transport::daemon_lock::acquire(space.database());
+  CHECK_FALSE(daemon.has_value());
+  REQUIRE(sqlite3_exec(blocker, "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK);
+  sqlite3_close(blocker);
+  auto status = 0;
+  REQUIRE(::waitpid(migrating, &status, 0) == migrating);
+  CHECK((WIFEXITED(status) && WEXITSTATUS(status) == 0));
+  CHECK(pending(space.database()) == 0U);
+  // And it is let go of when the migration is done.
+  CHECK(transport::daemon_lock::acquire(space.database()).has_value());
+}
+
+TEST_CASE("a program that meets a new daemon at its own first start waits for it", "[transport][migration]") {
+  scratch space;
+  at_version_13(space.database());
+  auto daemon = other_daemon{space.database(), std::chrono::milliseconds{300}};
+  auto host   = open(space.database());
+  INFO((host ? std::string_view{} : host.error().message()));
+  CHECK(host.has_value());
+  CHECK(pending(space.database()) == 0U);
+}
+
+TEST_CASE("a lock file that cannot be read refuses the migration", "[transport][migration]") {
+  if (::geteuid() == 0) {
+    SKIP("the superuser reads every file");
+  }
+  scratch space;
+  at_version_13(space.database());
+  auto const left = pending(space.database());
+  auto const lock = space.database().string() + ".serve.lock";
+  std::ofstream{lock} << "1";
+  REQUIRE(::chmod(lock.c_str(), 0) == 0);
+  auto refused = open(space.database());
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().message().contains(lock));
+  CHECK(pending(space.database()) == left);
 }
