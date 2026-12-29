@@ -562,7 +562,7 @@ return workflow.complete("{{}}"))lua",
 }
 
 TEST_CASE("a Lua activity that runs out of memory anywhere ends with an outcome", "[lua][activity]") {
-  namespace lua = centurion::engine::lua;
+  namespace lua     = centurion::engine::lua;
   auto const bridge = lua::activity_bridge{};
   auto const input  = std::format(R"({{"text":"{}"}})", std::string(64U * 1024U, 'x'));
   for (std::string_view const source : {

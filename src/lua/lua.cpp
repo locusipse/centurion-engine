@@ -2052,12 +2052,72 @@ auto call_capability(lua_State* state) -> int {
   return 1;
 }
 
-// Runs the activity's chunk, argument 1, and keeps its value as canonical JSON.
+// Everything below runs protected: an activity's code can be at its memory limit, or have made a value that raises
+// when it is touched, and an error outside a protected call ends the process.
+
+// What a Lua activity's state is given before its code runs.
+struct activity_setup {
+  activity_state*                              activity_{};
+  const std::vector<store::definition_module>* modules_{};
+  std::string_view                             input_json_{};
+};
+
+// Sets `capability`, `require` and `input`, the activity's input decoded. Argument 1 is the `activity_setup`.
+auto prepare_activity(lua_State* state) -> int {
+  auto const& setup = *static_cast<const activity_setup*>(lua_touserdata(state, 1));
+  lua_createtable(state, 0, 1);
+  lua_pushlightuserdata(state, setup.activity_);
+  lua_pushcclosure(state, call_capability, 1);
+  lua_setfield(state, -2, "call");
+  lua_setglobal(state, "capability");
+  install_require(state, *setup.modules_);
+  sandbox::push_json_text(state, setup.input_json_, "the activity's input");
+  lua_setglobal(state, "input");
+  return 0;
+}
+
+// Runs the activity's chunk, argument 1, and keeps its value as canonical JSON in argument 2, the `activity_state`.
 auto activity_main(lua_State* state) -> int {
-  auto& activity = activity_of(state);
+  auto& activity = *static_cast<activity_state*>(lua_touserdata(state, 2));
   lua_pushvalue(state, 1);
   lua_call(state, 0, 1);
   activity.result_json_ = lua_isnil(state, -1) ? std::string{"null"} : sandbox::encode_json_value(state, -1);
+  return 0;
+}
+
+// The value an activity raised, as far as its failure keeps it.
+struct raised_value {
+  std::string code_{};
+  std::string message_{};
+  bool        retryable_{};
+};
+
+// Reads argument 1, the raised value, into argument 2, a `raised_value`, without running a metamethod.
+auto read_raised(lua_State* state) -> int {
+  auto&      raised = *static_cast<raised_value*>(lua_touserdata(state, 2));
+  auto const text   = [state](int index) {
+    std::size_t length{};
+    const auto* data = lua_type(state, index) == LUA_TSTRING ? lua_tolstring(state, index, &length) : nullptr;
+    return data != nullptr ? cut_error_text(std::string_view(data, length)) : std::string{};
+  };
+  if (lua_istable(state, 1)) {
+    auto const field = [state](char const* name) {
+      lua_pushstring(state, name);
+      lua_rawget(state, 1);
+    };
+    field("code");
+    raised.code_ = text(-1);
+    if (!raised.code_.empty()) {
+      field("message");
+      raised.message_ = text(-1);
+      field("retryable");
+      raised.retryable_ = lua_toboolean(state, -1) != 0;
+      return 0;
+    }
+  }
+  raised.code_ = "activity_error";
+  raised.message_ =
+      lua_type(state, 1) == LUA_TSTRING ? text(1) : std::format("the activity raised a {}", luaL_typename(state, 1));
   return 0;
 }
 
@@ -2071,24 +2131,17 @@ auto failed_outcome(std::string_view code, std::string_view message, bool retrya
   return outcome;
 }
 
-// The activity's own error: a value with a string `code` is a failure value; anything else is `activity_error`.
+// The activity's own error: a table with a string `code` of its own is a failure value; anything else is
+// `activity_error`.
 auto raised_outcome(lua_State* state) -> activity_outcome {
-  if (lua_istable(state, -1)) {
-    lua_getfield(state, -1, "code");
-    if (lua_type(state, -1) == LUA_TSTRING) {
-      auto const code = std::string(lua_tostring(state, -1));
-      lua_getfield(state, -2, "message");
-      auto const message = lua_type(state, -1) == LUA_TSTRING ? std::string(lua_tostring(state, -1)) : std::string{};
-      lua_getfield(state, -3, "retryable");
-      auto const retryable = lua_toboolean(state, -1) != 0;
-      if (!code.empty()) {
-        return failed_outcome(code, message, retryable);
-      }
-    }
+  auto raised = raised_value{};
+  lua_pushcfunction(state, read_raised);
+  lua_pushvalue(state, -2);
+  lua_pushlightuserdata(state, std::addressof(raised));
+  if (lua_pcall(state, 2, 0, 0) != LUA_OK) {
+    return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
   }
-  auto const message = lua_type(state, -1) == LUA_TSTRING ? std::string(lua_tostring(state, -1))
-                                                          : std::format("the activity raised a {}", luaL_typename(state, -1));
-  return failed_outcome("activity_error", message, false);
+  return failed_outcome(raised.code_, raised.message_, raised.retryable_);
 }
 
 } // namespace
@@ -2133,36 +2186,23 @@ auto run_activity(const store::lua_activity_code& code, std::string_view input_j
     return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
   }
   activity_state activity{.bridge_ = std::addressof(bridge), .result_json_ = std::nullopt, .unclear_ = std::nullopt};
-  lua_createtable(state, 0, 1);
-  lua_pushlightuserdata(state, std::addressof(activity));
-  lua_pushcclosure(state, call_capability, 1);
-  lua_setfield(state, -2, "call");
-  lua_setglobal(state, "capability");
-  install_require(state, code.modules_);
-
-  // `input` is the activity's input, decoded. Decoding allocates, so it runs protected.
-  lua_pushcfunction(state, [](lua_State* inner) -> int {
-    std::size_t length{};
-    const auto* text = lua_tolstring(inner, 1, &length);
-    sandbox::push_json_text(inner, std::string_view(text, length), "the activity's input");
-    lua_setglobal(inner, "input");
-    return 0;
-  });
-  lua_pushlstring(state, input_json.data(), input_json.size());
-  if (auto const decoded = lua_pcall(state, 1, 0, 0); decoded != LUA_OK) {
-    return decoded == LUA_ERRMEM ? failed_outcome("resource_exhausted", "the activity's memory limit was reached", true)
-                                 : failed_outcome("invalid_input", "the activity's input isn't JSON", false);
+  auto const setup = activity_setup{.activity_ = std::addressof(activity), .modules_ = &code.modules_, .input_json_ = input_json};
+  lua_pushcfunction(state, prepare_activity);
+  lua_pushlightuserdata(state, const_cast<activity_setup*>(std::addressof(setup)));
+  if (auto const prepared = lua_pcall(state, 1, 0, 0); prepared != LUA_OK) {
+    return prepared == LUA_ERRMEM ? failed_outcome("resource_exhausted", "the activity's memory limit was reached", true)
+                                  : failed_outcome("invalid_input", "the activity's input isn't JSON", false);
   }
 
-  lua_pushlightuserdata(state, std::addressof(activity));
-  lua_pushcclosure(state, activity_main, 1);
+  lua_pushcfunction(state, activity_main);
   if (auto const loaded = luaL_loadbufferx(state, code.source_.data(), code.source_.size(), "=activity", "t"); loaded != LUA_OK) {
     if (loaded == LUA_ERRMEM) {
       return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
     }
     return failed_outcome("invalid_activity_source", lua_tostring(state, -1) != nullptr ? lua_tostring(state, -1) : "", false);
   }
-  auto const status = lua_pcall(state, 1, 0, 0);
+  lua_pushlightuserdata(state, std::addressof(activity));
+  auto const status = lua_pcall(state, 2, 0, 0);
   if (status == LUA_OK && activity.result_json_) {
     auto outcome         = activity_outcome{};
     outcome.ending_      = activity_ending::succeeded;

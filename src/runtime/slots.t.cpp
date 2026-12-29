@@ -803,4 +803,3 @@ TEST_CASE("an error value of any kind fails the run and no more", "[runtime][slo
     fails_and_the_next_goes_on(source);
   }
 }
-

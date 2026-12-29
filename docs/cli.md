@@ -598,7 +598,9 @@ nothing changes on the workflow side. The `lua-activity`
 
 The code's return value is the activity's result. An error it raises with a
 string `code` is its failure, retryable only if it says `retryable = true`;
-any other error is `activity_error`, not retryable. The memory and
+any other error is `activity_error`, not retryable. The `code`,
+`message` and `retryable` are read from the raised table itself: one reached
+through a metatable is not seen. The memory and
 instruction ceilings (64 MiB and 100 million instructions by default) fail
 the attempt with `resource_exhausted`, retryable, and the attempt's
 cancellation or timeout stops the code at its next instruction check. A
