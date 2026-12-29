@@ -808,8 +808,8 @@ auto from_runtime(runtime::error const& failed) -> failure {
       return failure{.code_ = wire::status::resource_exhausted, .message_ = reason, .details_json_ = "{}"};
     }
     auto refusal = invalid(reason);
-    if (code == "manifest_form") {
-      refusal.details_json_ = R"({"reason":"manifest_form"})";
+    if (code == "manifest_form" || code == "slot_not_accepted") {
+      refusal.details_json_ = std::format(R"({{"reason":"{}"}})", code);
     }
     return refusal;
   }
@@ -902,9 +902,43 @@ auto run_result(store::workflow_run const& run) -> std::expected<std::string, fa
   return finished(out);
 }
 
+// The code a start gives for its bundle's slots: an object from slot name to `{"source": …}`.
+auto start_slots(arguments const& args) -> std::expected<std::vector<runtime::slot_code>, failure> {
+  auto const refused = [] { return std::unexpected(invalid("slots is an object from slot name to {\"source\": string}")); };
+  auto       text    = args.value("slots", "{}");
+  if (!text) {
+    return std::unexpected(text.error());
+  }
+  auto const document = json::document::parse(*text);
+  if (!document) {
+    return refused();
+  }
+  auto const members = document->root().get_object();
+  if (!members) {
+    return refused();
+  }
+  auto slots = std::vector<runtime::slot_code>{};
+  for (auto const [name, value] : *members) {
+    auto const fields = value.get_object();
+    auto const source = value.at_key("source").and_then([](json::value v) { return v.get<std::string_view>(); });
+    if (!fields || !source) {
+      return refused();
+    }
+    for (auto const [key, ignored] : *fields) {
+      static_cast<void>(ignored);
+      if (key != "source") {
+        return refused();
+      }
+    }
+    slots.push_back({.name_ = std::string{name}, .source_ = std::string{*source}});
+  }
+  return slots;
+}
+
 auto start_bundle(runtime::runtime& host, std::string_view principal, std::string_view args_json)
     -> std::expected<std::string, failure> {
-  auto args = arguments::parse(args_json, {"bundle", "version", "input", "request_key", "budget", "auto_resume", "effects"});
+  auto args =
+      arguments::parse(args_json, {"bundle", "version", "input", "request_key", "budget", "auto_resume", "effects", "slots"});
   if (!args) {
     return std::unexpected(args.error());
   }
@@ -929,6 +963,10 @@ auto start_bundle(runtime::runtime& host, std::string_view principal, std::strin
   if (!effects) {
     return std::unexpected(effects.error());
   }
+  auto slots = start_slots(*args);
+  if (!slots) {
+    return std::unexpected(slots.error());
+  }
   auto run =
       runtime::start_bundle_run(host, runtime::bundle_start{.name_       = **name,
                                                             .version_    = *version == 0 ? std::nullopt : std::optional{*version},
@@ -937,7 +975,8 @@ auto start_bundle(runtime::runtime& host, std::string_view principal, std::strin
                                                             .request_key_ = *key,
                                                             .auto_resume_ = *resume,
                                                             .budget_      = *budget,
-                                                            .effects_     = *effects});
+                                                            .effects_     = *effects,
+                                                            .slots_       = std::move(*slots)});
   if (!run) {
     return std::unexpected(from_runtime(run.error()));
   }

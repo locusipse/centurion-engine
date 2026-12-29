@@ -79,7 +79,8 @@ auto scalar(rt::runtime& host, std::string const& sql) -> std::string {
 auto upgrade_from_before_manifests(rt::runtime& host) -> void {
   auto const migrations = st::engine_migrations();
   REQUIRE(migrations.has_value());
-  // 0015 holds starts; under it, 0014 is the manifests.
+  // 0016 keeps slots and 0015 holds starts; under them, 0014 is the manifests.
+  REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{16});
   REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{15});
   REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{14});
   REQUIRE(st::migrate(host.database()).has_value());

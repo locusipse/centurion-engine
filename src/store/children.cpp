@@ -931,6 +931,9 @@ auto workflow_repository::start_detached(const start_detached_request& original)
     });
     if (!created)
       return std::unexpected(std::move(created.error()));
+    // It is a new root, so nothing copies these by lineage: they go on to it with what the start gave.
+    if (auto copied = copy_run_slots(connection, request.run_id_, request.child_run_id_); !copied)
+      return std::unexpected(std::move(copied.error()));
 
     statement provenance;
     if (auto prepared = provenance.prepare(connection, R"sql(

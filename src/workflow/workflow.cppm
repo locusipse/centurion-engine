@@ -32,8 +32,9 @@ export using error = centurion::engine::error::basic_error<error_code>;
 
 /** @brief Which of a bundle's two contracts is meant. */
 export enum class contract_subject {
-  input,  /**< What a run is started with. */
-  output, /**< What a run completes with. */
+  input,    /**< What a run is started with. */
+  output,   /**< What a run completes with. */
+  argument, /**< What a call of a slot is given: worded as an input, and lenient as an output. */
 };
 
 /**
@@ -332,6 +333,8 @@ export struct evaluation_context {
   std::vector<recorded_detached_start> detached_starts_{};  /**< Detached starts recorded in history, in order. */
   std::vector<recorded_timer>          timers_{};           /**< Durable timers recorded in history, in order. */
   std::vector<recorded_signal>         signals_{};          /**< Receives recorded in history, in order. */
+  /** The slots the run can call: it holds code for each, and its manifest names them. Fixed at its start. */
+  std::vector<std::string> slots_{};
 };
 
 /** @brief Coroutine handler for one compatible workflow engine version. */

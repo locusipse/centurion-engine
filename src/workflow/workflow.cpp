@@ -584,6 +584,20 @@ auto return_interrupted_run(store::workflow_repository& repository, const store:
   return true;
 }
 
+// The names of the slots a run can call.
+auto callable_slots(store::workflow_repository& workflows, std::string_view run_id)
+    -> std::expected<std::vector<std::string>, store::error> {
+  auto usable = workflows.usable_slots(run_id);
+  if (!usable) {
+    return std::unexpected(std::move(usable.error()));
+  }
+  auto names = std::vector<std::string>{};
+  for (auto& slot : *usable) {
+    names.push_back(std::move(slot.code_.name_));
+  }
+  return names;
+}
+
 } // namespace
 
 /// @cond internal
@@ -595,6 +609,7 @@ struct workflow_worker::execution_state {
   std::vector<store::interaction>     interactions_;
   std::vector<liveness_decision>      liveness_journal_;
   recorded_children                   children_;
+  std::vector<std::string>            slots_;
   evaluator_registration              registration_;
   std::shared_ptr<std::atomic_size_t> active_;
   std::stop_source                    control_stop_;
@@ -752,6 +767,10 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
     if (!children) {
       return std::unexpected(error(error_code::store, std::string(children.error().message())));
     }
+    auto slots = callable_slots(*_repository, candidate.id_);
+    if (!slots) {
+      return std::unexpected(error(error_code::store, std::string(slots.error().message())));
+    }
     const auto claimed_at = _clock();
     auto       claimed    = _repository->transition_run(store::run_transition{
         .run_id_             = candidate.id_,
@@ -785,6 +804,7 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
         .interactions_     = std::move(interactions),
         .liveness_journal_ = std::move(*journal),
         .children_         = std::move(*children),
+        .slots_            = std::move(*slots),
         .registration_     = std::move(*registration),
         .active_           = _runtime->active_,
         .control_stop_     = {},
@@ -881,6 +901,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
         .detached_starts_  = state->children_.starts_,
         .timers_           = state->children_.timers_,
         .signals_          = state->children_.signals_,
+        .slots_            = state->slots_,
     });
     result = validate_result(std::move(result));
   } catch (const std::exception&) {
@@ -1398,6 +1419,10 @@ auto replay(store::workflow_repository& workflows, store::activity_repository& a
   if (!recorded_children) {
     co_return std::unexpected(error(error_code::store, std::string(recorded_children.error().message())));
   }
+  auto slots = callable_slots(workflows, (**run).id_);
+  if (!slots) {
+    co_return std::unexpected(error(error_code::store, std::string(slots.error().message())));
+  }
   auto evaluated_definition = std::move(**definition);
   if (source) {
     evaluated_definition.source_ = std::move(*source);
@@ -1416,6 +1441,7 @@ auto replay(store::workflow_repository& workflows, store::activity_repository& a
         .detached_starts_  = recorded_children->starts_,
         .timers_           = recorded_children->timers_,
         .signals_          = recorded_children->signals_,
+        .slots_            = std::move(*slots),
     });
     result = validate_result(std::move(result));
   } catch (...) {

@@ -560,3 +560,24 @@ return workflow.complete("{{}}"))lua",
     CHECK(accepted == centurion::engine::workflow::is_permitted_liveness_byte(value));
   }
 }
+
+TEST_CASE("a Lua activity that runs out of memory anywhere ends with an outcome", "[lua][activity]") {
+  namespace lua     = centurion::engine::lua;
+  auto const bridge = lua::activity_bridge{};
+  auto const input  = std::format(R"({{"text":"{}"}})", std::string(64U * 1024U, 'x'));
+  for (std::string_view const source : {
+           "return 1",
+           "error({ code = 'mine', message = 'm', retryable = true })",
+           "error(setmetatable({}, { __index = function() error('x') end }))",
+           "local keep = {} while true do keep[#keep + 1] = { code = 'mine' } end",
+           "local keep = {} local ok = pcall(function() while true do keep[#keep + 1] = string.rep('x', 64) .. #keep end end) "
+           "error({ code = 'mine' })",
+       }) {
+    auto const code = centurion::engine::store::lua_activity_code{
+        .surface_ = "lua-5.5-activity-v1", .source_ = std::string{source}, .modules_ = {}};
+    for (std::size_t limit = 24U * 1024U; limit <= 512U * 1024U; limit += 997U) {
+      auto const outcome = lua::run_activity(code, input, bridge, lua::activity_limits{.memory_bytes_ = limit}, {});
+      REQUIRE((outcome.ending_ != lua::activity_ending::unclear));
+    }
+  }
+}

@@ -458,6 +458,7 @@ erDiagram
   workflow_runs ||--o{ interactions : "asks"
   workflow_runs ||--o| workflow_run_holds : "was held by"
   interactions ||--o| workflow_run_holds : "settles"
+  workflow_runs ||--o{ workflow_run_slots : "holds code for"
   activities ||--o{ interactions : "may originate"
 
   engine_requests {
@@ -491,6 +492,12 @@ erDiagram
     text interaction_id FK "unique"
     text state "held, admitted, refused, expired, cancelled"
   }
+  workflow_run_slots {
+    text run_id PK, FK
+    text name PK
+    text surface "lua-5.5-activity-v1"
+    text source_sha256 FK "in lua_module_sources"
+  }
   bundle_run_admissions {
     text run_id PK, FK
     text bundle_id FK
@@ -517,6 +524,7 @@ erDiagram
 | `bundle_run_admissions` | Which bundle admitted a run, for whom, under which request | The principal must equal the request's scope (schema trigger) |
 | `interactions` | Questions, approvals and choices a workflow asked, and their answers | `(run_id, command_key)` unique; one pending per run; answered once; an answer releases a `waiting_user` run |
 | `workflow_run_holds` | The starts a host held for a person's answer | One per held root run, written with the run. It leaves `held` once. While it is not `admitted`, its run stays `waiting_user` or `paused`, or ends `failed` or `cancelled`; while it is `held`, its interaction takes no answer (schema triggers) |
+| `workflow_run_slots` | Each run's copy of the code for a [slot](cli.md#slots) | Written with the run: a root run's from its start, any other's from the run that started it. Never updated or deleted (schema triggers) |
 
 ### Who may act on a run
 

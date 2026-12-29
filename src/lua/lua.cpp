@@ -148,6 +148,8 @@ struct evaluation_state {
   // `lua-5.5-v7` reads an options table as `workflow.activity`'s fourth argument.
   bool call_options_{};
   bool pool_uses_{}; // the options take `uses`
+  // The slots the run can call, from `durable_v13`.
+  std::span<const std::string> slots_{};
   // Recorded timers, consumed in order like activities.
   std::span<const workflow::recorded_timer> timers_{};
   std::vector<workflow::timer_command>      replayed_timers_{};
@@ -597,6 +599,40 @@ auto call_policy(lua_State* state, int index, bool takes_uses, std::string& poli
   return true;
 }
 
+// The failure `workflow.try_slot` returns, with its `kind`, or none for one that must fail the run. A slot's
+// handler names the kind of every failure of its code. The engine's own time and size limits and a park that timed
+// out carry none. Anything else, such as a copy that may not run, is not the code's failure.
+auto slot_failure_value(std::string_view error_json) -> std::optional<std::string> {
+  auto parsed = centurion::engine::json::document::parse(error_json);
+  if (!parsed) {
+    return std::nullopt;
+  }
+  auto const root = parsed->root();
+  if (root.at_key("kind").has_value()) {
+    return std::string{error_json};
+  }
+  auto const text = [&root](std::string_view key) {
+    auto const field = root.at_key(key);
+    return field ? std::string{field->get<std::string_view>().value_or("")} : std::string{};
+  };
+  auto const code = text("code");
+  // A park's timeout ends as an unclear call under `fail` does, which the handler names `error`.
+  auto const unclear = code == "effect_outcome_unknown";
+  if (!unclear && code != "attempt_timed_out" && code != "activity_timed_out" && code != "result_exceeds_reservation") {
+    return std::nullopt;
+  }
+  centurion::engine::json::writer out;
+  out.begin_object();
+  out.key("code").value(std::string_view{code});
+  auto const message = text("message");
+  out.key("message").value(std::string_view{message});
+  out.key("retryable").value(false);
+  out.key("kind").value(unclear ? "error" : "limit");
+  out.end_object();
+  auto written = out.finish();
+  return written ? std::optional<std::string>{std::move(*written)} : std::nullopt;
+}
+
 // Whether a recorded activity error is one of the engine's limits (budget refusals name their
 // `ceiling`), which `workflow.try_activity` never returns as a value.
 auto engine_limit(std::string_view error_json) -> bool {
@@ -604,8 +640,19 @@ auto engine_limit(std::string_view error_json) -> bool {
   return parsed && parsed->root().at_key("ceiling").has_value();
 }
 
-auto schedule_activity(lua_State* state, bool as_value) -> int {
-  const auto* name = as_value ? "workflow.try_activity" : "workflow.activity";
+// Which of the three calls schedules an activity.
+enum class scheduling : std::uint8_t { activity, try_activity, slot, try_slot };
+
+// The activity type of a call of a slot. The run's copy of the code is found by the slot's name in its input.
+constexpr std::string_view slot_activity_type = "slot@1";
+
+auto schedule_activity(lua_State* state, scheduling kind) -> int {
+  const auto  as_value = kind == scheduling::try_activity || kind == scheduling::try_slot;
+  const auto  is_slot  = kind == scheduling::slot || kind == scheduling::try_slot;
+  const auto* name     = kind == scheduling::try_slot ? "workflow.try_slot"
+                         : is_slot                    ? "workflow.slot"
+                         : as_value                   ? "workflow.try_activity"
+                                                      : "workflow.activity";
   sandbox::refuse_while_unwinding(state, name);
   auto& evaluation = *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
   if (evaluation.result_json_) {
@@ -621,9 +668,30 @@ auto schedule_activity(lua_State* state, bool as_value) -> int {
     return luaL_error(state, "%s requires non-empty command key and activity type", name);
   }
   std::string input_json(input, input_length);
-  const auto  valid_input = centurion::engine::json::document::parse(input_json).has_value();
-  if (!valid_input) {
+  const auto  parsed_input = centurion::engine::json::document::parse(input_json);
+  if (!parsed_input) {
     return luaL_error(state, "%s input must be valid JSON", name);
+  }
+  if (is_slot) {
+    const auto slot = std::string_view(activity_type, activity_type_length);
+    if (!std::ranges::contains(evaluation.slots_, slot)) {
+      centurion::engine::json::writer err_out;
+      err_out.begin_object();
+      err_out.key("code").value("slot_unavailable");
+      err_out.key("message").value(
+          std::format("{}: the run has no code for slot {}, or its manifest doesn't name it", name, slot));
+      err_out.key("retryable").value(false);
+      err_out.end_object();
+      evaluation.error_json_ = err_out.finish().value_or(std::string{});
+      return stop_evaluation(state, invalid_argument_sentinel);
+    }
+    centurion::engine::json::writer call;
+    call.begin_object().key("slot").value(slot).key("input").value(parsed_input->root()).end_object();
+    auto written = call.finish();
+    if (!written) {
+      return luaL_error(state, "%s input cannot be written", name);
+    }
+    input_json = std::move(*written);
   }
   std::string retry_policy_json{R"json({"max_attempts":1})json"};
   if (evaluation.call_options_ && !lua_isnoneornil(state, 4)) {
@@ -640,14 +708,15 @@ auto schedule_activity(lua_State* state, bool as_value) -> int {
     }
   }
   workflow::activity_command command{
-      .command_key_                = std::string(command_key, command_key_length),
-      .activity_type_              = std::string(activity_type, activity_type_length),
-      .effect_                     = store::activity_effect::pure,
+      .command_key_   = std::string(command_key, command_key_length),
+      .activity_type_ = is_slot ? std::string{slot_activity_type} : std::string(activity_type, activity_type_length),
+      // A slot's code is a Lua activity: its attempts repeat safely, each call following its own rule.
+      .effect_                     = is_slot ? store::activity_effect::idempotent : store::activity_effect::pure,
       .idempotency_key_            = std::nullopt,
       .reconciliation_policy_json_ = "{}",
       .late_result_policy_json_    = "{}",
-      .input_json_                 = std::move(input_json),
-      .input_sha256_               = crypto::sha256_hex(std::string_view(input, input_length)),
+      .input_json_                 = input_json,
+      .input_sha256_               = crypto::sha256_hex(input_json),
       .retry_policy_json_          = std::move(retry_policy_json),
       .timeout_at_                 = std::nullopt,
   };
@@ -662,7 +731,7 @@ auto schedule_activity(lua_State* state, bool as_value) -> int {
     // A genuinely new scheduling decision: resolve effect and contract from the live registry. Neither the
     // workflow source nor caller input ever supplies these fields, so a script cannot downgrade an unsafe
     // contract to `pure` or invent a contract row for an unauthorized extension.
-    if (evaluation.contract_resolver_) {
+    if (evaluation.contract_resolver_ && !is_slot) {
       auto lookup = (*evaluation.contract_resolver_)(command.activity_type_);
       if (!lookup.registered_) {
         evaluation.error_json_ =
@@ -682,7 +751,7 @@ auto schedule_activity(lua_State* state, bool as_value) -> int {
   }
 
   const auto& recorded = evaluation.activities_[ordinal];
-  if (evaluation.contract_resolver_) {
+  if (evaluation.contract_resolver_ && !is_slot) {
     // Replay trusts the recorded row rather than re-resolving: an extension uninstalled or redefined since
     // this run was first scheduled must never change what that already-committed decision meant.
     command.effect_      = recorded.effect_;
@@ -694,12 +763,15 @@ auto schedule_activity(lua_State* state, bool as_value) -> int {
     lua_pushlstring(state, recorded.result_json_->data(), recorded.result_json_->size());
     return 1;
   }
-  // `try_activity` returns a failed step as `nil, error`, unless the failure is one of the engine's limits.
+  // `try_activity` and `try_slot` return a failed step as `nil, error`, unless the failure is one of the engine's
+  // limits or, for a slot, not a failure of its code.
   if (as_value && recorded.status_ == store::activity_status::failed && recorded.error_json_ &&
       !engine_limit(*recorded.error_json_)) {
-    lua_pushnil(state);
-    lua_pushlstring(state, recorded.error_json_->data(), recorded.error_json_->size());
-    return 2;
+    if (auto value = is_slot ? slot_failure_value(*recorded.error_json_) : recorded.error_json_) {
+      lua_pushnil(state);
+      lua_pushlstring(state, value->data(), value->size());
+      return 2;
+    }
   }
   if (recorded.status_ == store::activity_status::failed || recorded.status_ == store::activity_status::cancelled ||
       recorded.status_ == store::activity_status::abandoned) {
@@ -713,11 +785,30 @@ auto schedule_activity(lua_State* state, bool as_value) -> int {
 }
 
 auto run_activity(lua_State* state) -> int {
-  return schedule_activity(state, false);
+  return schedule_activity(state, scheduling::activity);
 }
 
 auto try_activity(lua_State* state) -> int {
-  return schedule_activity(state, true);
+  return schedule_activity(state, scheduling::try_activity);
+}
+
+auto run_slot(lua_State* state) -> int {
+  return schedule_activity(state, scheduling::slot);
+}
+
+auto try_slot(lua_State* state) -> int {
+  return schedule_activity(state, scheduling::try_slot);
+}
+
+// `workflow.has_slot(name)`: whether the run can call the slot. Fixed at the run's start, so a replay answers as
+// the first evaluation did.
+auto has_slot(lua_State* state) -> int {
+  auto&       evaluation = *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
+  std::size_t length{};
+  const auto* raw  = luaL_checklstring(state, 1, &length);
+  auto const  slot = std::string_view(raw, length);
+  lua_pushboolean(state, std::ranges::contains(evaluation.slots_, slot) ? 1 : 0);
+  return 1;
 }
 
 // `workflow.fail(error_json)`: ends the run `failed` with a structured error, at once. A boundary, so
@@ -1419,7 +1510,8 @@ auto failure_result(std::string_view code, std::vector<workflow::activity_comman
 
 auto evaluate_with(workflow::evaluation_context& context, evaluation_state& execution, host_api api, sandbox_limits limits)
     -> workflow::evaluation_result {
-  execution.api_ = api;
+  execution.api_   = api;
+  execution.slots_ = context.slots_;
   allocator_state allocation{.limit_ = limits.memory_bytes_};
   auto*           state = lua_newstate(limited_allocate, std::addressof(allocation), workflow_hash_seed);
   if (!state) {
@@ -1504,6 +1596,15 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
       }
     }
     execution.pool_uses_ = since(api, host_api::durable_v12);
+    // Registered from `durable_v13`.
+    if (since(api, host_api::durable_v13)) {
+      for (auto const& [name, function] : std::initializer_list<std::pair<const char*, lua_CFunction>>{
+               {"slot", run_slot}, {"try_slot", try_slot}, {"has_slot", has_slot}}) {
+        lua_pushlightuserdata(state, std::addressof(execution));
+        lua_pushcclosure(state, function, 1);
+        lua_setfield(state, -2, name);
+      }
+    }
     // Registered from `durable_v9`.
     if (since(api, host_api::durable_v9)) {
       lua_pushlightuserdata(state, std::addressof(execution));
@@ -1744,6 +1845,8 @@ auto engine_version(host_api api) noexcept -> std::string_view {
     return "lua-5.5-v11";
   case host_api::durable_v12:
     return "lua-5.5-v12";
+  case host_api::durable_v13:
+    return "lua-5.5-v13";
   }
   std::unreachable();
 }
@@ -1951,18 +2054,106 @@ auto call_capability(lua_State* state) -> int {
   return 1;
 }
 
-// Runs the activity's chunk, argument 1, and keeps its value as canonical JSON.
+// Everything below runs protected: an activity's code can be at its memory limit, or have made a value that raises
+// when it is touched, and an error outside a protected call ends the process.
+
+// What a Lua activity's state is given before its code runs.
+struct activity_setup {
+  activity_state*                              activity_{};
+  const std::vector<store::definition_module>* modules_{};
+  std::string_view                             input_json_{};
+};
+
+// Sets `capability`, `require` and `input`, the activity's input decoded. Argument 1 is the `activity_setup`.
+auto prepare_activity(lua_State* state) -> int {
+  auto const& setup = *static_cast<const activity_setup*>(lua_touserdata(state, 1));
+  lua_createtable(state, 0, 1);
+  lua_pushlightuserdata(state, setup.activity_);
+  lua_pushcclosure(state, call_capability, 1);
+  lua_setfield(state, -2, "call");
+  lua_setglobal(state, "capability");
+  install_require(state, *setup.modules_);
+  sandbox::push_json_text(state, setup.input_json_, "the activity's input");
+  lua_setglobal(state, "input");
+  return 0;
+}
+
+// Runs the activity's chunk, argument 1, and keeps its value as canonical JSON in argument 2, the `activity_state`.
 auto activity_main(lua_State* state) -> int {
-  auto& activity = activity_of(state);
+  auto& activity = *static_cast<activity_state*>(lua_touserdata(state, 2));
   lua_pushvalue(state, 1);
   lua_call(state, 0, 1);
   activity.result_json_ = lua_isnil(state, -1) ? std::string{"null"} : sandbox::encode_json_value(state, -1);
   return 0;
 }
 
+// The value an activity raised, as far as its failure keeps it.
+struct raised_value {
+  std::string code_{};
+  std::string message_{};
+  bool        retryable_{};
+};
+
+// Reads argument 1, the raised value, into argument 2, a `raised_value`, without running a metamethod.
+auto read_raised(lua_State* state) -> int {
+  auto&      raised = *static_cast<raised_value*>(lua_touserdata(state, 2));
+  auto const text   = [state](int index) {
+    std::size_t length{};
+    const auto* data = lua_type(state, index) == LUA_TSTRING ? lua_tolstring(state, index, &length) : nullptr;
+    return data != nullptr ? cut_error_text(std::string_view(data, length)) : std::string{};
+  };
+  if (lua_istable(state, 1)) {
+    auto const field = [state](char const* name) {
+      lua_pushstring(state, name);
+      lua_rawget(state, 1);
+    };
+    field("code");
+    raised.code_ = text(-1);
+    if (!raised.code_.empty()) {
+      field("message");
+      raised.message_ = text(-1);
+      field("retryable");
+      raised.retryable_ = lua_toboolean(state, -1) != 0;
+      return 0;
+    }
+  }
+  raised.code_ = "activity_error";
+  raised.message_ =
+      lua_type(state, 1) == LUA_TSTRING ? text(1) : std::format("the activity raised a {}", luaL_typename(state, 1));
+  return 0;
+}
+
+// The bytes of the UTF-8 character @p text starts with, or 0 when it starts with none: no overlong form, no
+// surrogate, nothing above U+10FFFF.
+auto utf8_character(std::string_view text) -> std::size_t {
+  auto const byte = [text](std::size_t at) { return static_cast<unsigned>(static_cast<unsigned char>(text[at])); };
+  auto const lead = byte(0);
+  if (lead < 0x80U) {
+    return 1;
+  }
+  auto const length = lead >= 0xC2U && lead <= 0xDFU   ? std::size_t{2}
+                      : lead >= 0xE0U && lead <= 0xEFU ? std::size_t{3}
+                      : lead >= 0xF0U && lead <= 0xF4U ? std::size_t{4}
+                                                       : std::size_t{0};
+  if (length == 0 || text.size() < length) {
+    return 0;
+  }
+  for (std::size_t at = 1; at < length; ++at) {
+    if ((byte(at) & 0xC0U) != 0x80U) {
+      return 0;
+    }
+  }
+  auto const second = byte(1);
+  if ((lead == 0xE0U && second < 0xA0U) || (lead == 0xEDU && second > 0x9FU) || (lead == 0xF0U && second < 0x90U) ||
+      (lead == 0xF4U && second > 0x8FU)) {
+    return 0;
+  }
+  return length;
+}
+
 auto failed_outcome(std::string_view code, std::string_view message, bool retryable) -> activity_outcome {
   auto failure =
-      capability::capability_failure{.code_ = std::string(code), .message_ = std::string(message), .retryable_ = retryable};
+      capability::capability_failure{.code_ = cut_error_text(code), .message_ = cut_error_text(message), .retryable_ = retryable};
   auto outcome        = activity_outcome{};
   outcome.ending_     = activity_ending::failed;
   outcome.error_json_ = failure_text(failure);
@@ -1970,27 +2161,48 @@ auto failed_outcome(std::string_view code, std::string_view message, bool retrya
   return outcome;
 }
 
-// The activity's own error: a value with a string `code` is a failure value; anything else is `activity_error`.
+// The activity's own error: a table with a string `code` of its own is a failure value; anything else is
+// `activity_error`.
 auto raised_outcome(lua_State* state) -> activity_outcome {
-  if (lua_istable(state, -1)) {
-    lua_getfield(state, -1, "code");
-    if (lua_type(state, -1) == LUA_TSTRING) {
-      auto const code = std::string(lua_tostring(state, -1));
-      lua_getfield(state, -2, "message");
-      auto const message = lua_type(state, -1) == LUA_TSTRING ? std::string(lua_tostring(state, -1)) : std::string{};
-      lua_getfield(state, -3, "retryable");
-      auto const retryable = lua_toboolean(state, -1) != 0;
-      if (!code.empty()) {
-        return failed_outcome(code, message, retryable);
-      }
-    }
+  auto raised = raised_value{};
+  lua_pushcfunction(state, read_raised);
+  lua_pushvalue(state, -2);
+  lua_pushlightuserdata(state, std::addressof(raised));
+  if (lua_pcall(state, 2, 0, 0) != LUA_OK) {
+    return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
   }
-  auto const message = lua_type(state, -1) == LUA_TSTRING ? std::string(lua_tostring(state, -1))
-                                                          : std::format("the activity raised a {}", luaL_typename(state, -1));
-  return failed_outcome("activity_error", message, false);
+  return failed_outcome(raised.code_, raised.message_, raised.retryable_);
 }
 
 } // namespace
+
+auto cut_error_text(std::string_view text) -> std::string {
+  constexpr auto note        = std::string_view{" [cut]"};
+  constexpr auto replacement = std::string_view{"\xef\xbf\xbd"}; // U+FFFD
+  auto           kept        = std::string{};
+  auto           read        = std::size_t{0};
+  // No further than the limit needs: the text can be most of a state's memory.
+  while (read < text.size() && kept.size() <= activity_error_text_bytes) {
+    if (auto const length = utf8_character(text.substr(read)); length != 0) {
+      kept += text.substr(read, length);
+      read += length;
+    } else {
+      kept += replacement;
+      ++read;
+    }
+  }
+  if (kept.size() <= activity_error_text_bytes) {
+    return kept;
+  }
+  auto length = activity_error_text_bytes - note.size();
+  // Back over a character's continuation bytes, so that the text stays UTF-8.
+  while (length > 0 && (static_cast<unsigned char>(kept[length]) & 0xC0U) == 0x80U) {
+    --length;
+  }
+  kept.resize(length);
+  kept += note;
+  return kept;
+}
 
 auto serves_activity_surface(std::string_view surface) noexcept -> bool {
   return surface == activity_surface_v1;
@@ -2019,36 +2231,23 @@ auto run_activity(const store::lua_activity_code& code, std::string_view input_j
     return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
   }
   activity_state activity{.bridge_ = std::addressof(bridge), .result_json_ = std::nullopt, .unclear_ = std::nullopt};
-  lua_createtable(state, 0, 1);
-  lua_pushlightuserdata(state, std::addressof(activity));
-  lua_pushcclosure(state, call_capability, 1);
-  lua_setfield(state, -2, "call");
-  lua_setglobal(state, "capability");
-  install_require(state, code.modules_);
-
-  // `input` is the activity's input, decoded. Decoding allocates, so it runs protected.
-  lua_pushcfunction(state, [](lua_State* inner) -> int {
-    std::size_t length{};
-    const auto* text = lua_tolstring(inner, 1, &length);
-    sandbox::push_json_text(inner, std::string_view(text, length), "the activity's input");
-    lua_setglobal(inner, "input");
-    return 0;
-  });
-  lua_pushlstring(state, input_json.data(), input_json.size());
-  if (auto const decoded = lua_pcall(state, 1, 0, 0); decoded != LUA_OK) {
-    return decoded == LUA_ERRMEM ? failed_outcome("resource_exhausted", "the activity's memory limit was reached", true)
-                                 : failed_outcome("invalid_input", "the activity's input isn't JSON", false);
+  auto const setup = activity_setup{.activity_ = std::addressof(activity), .modules_ = &code.modules_, .input_json_ = input_json};
+  lua_pushcfunction(state, prepare_activity);
+  lua_pushlightuserdata(state, const_cast<activity_setup*>(std::addressof(setup)));
+  if (auto const prepared = lua_pcall(state, 1, 0, 0); prepared != LUA_OK) {
+    return prepared == LUA_ERRMEM ? failed_outcome("resource_exhausted", "the activity's memory limit was reached", true)
+                                  : failed_outcome("invalid_input", "the activity's input isn't JSON", false);
   }
 
-  lua_pushlightuserdata(state, std::addressof(activity));
-  lua_pushcclosure(state, activity_main, 1);
+  lua_pushcfunction(state, activity_main);
   if (auto const loaded = luaL_loadbufferx(state, code.source_.data(), code.source_.size(), "=activity", "t"); loaded != LUA_OK) {
     if (loaded == LUA_ERRMEM) {
       return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
     }
     return failed_outcome("invalid_activity_source", lua_tostring(state, -1) != nullptr ? lua_tostring(state, -1) : "", false);
   }
-  auto const status = lua_pcall(state, 1, 0, 0);
+  lua_pushlightuserdata(state, std::addressof(activity));
+  auto const status = lua_pcall(state, 2, 0, 0);
   if (status == LUA_OK && activity.result_json_) {
     auto outcome         = activity_outcome{};
     outcome.ending_      = activity_ending::succeeded;

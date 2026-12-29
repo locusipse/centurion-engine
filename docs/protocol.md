@@ -356,6 +356,7 @@ waiting for the fallback scan.
 | `budget` | no | the run's budget: any of `input_bytes`, `result_bytes`, `evidence_bytes`, `activity_concurrency`, `attempt_ceiling`, `run_deadline_ms` and `effect_log_bytes` |
 | `auto_resume` | no, default true | resume the run after a restart |
 | `effects` | no | what the run's [effect log](cli.md#the-effect-log) records: any of `capture` (`full` or `metadata`), `retention_ms`, `unclear` (`park` or `fail`) and `park_timeout_ms` |
+| `slots` | no | code for the bundle's [slots](cli.md#slots): an object from slot name to `{"source": "<lua>"}`. Kept with the run for good, so it must hold no password. A daemon takes it only when its host has turned it on; otherwise the start is `invalid`, with `{"reason": "slot_not_accepted"}` in `details` |
 
 `input.options` sets the bundle's [options](cli.md#options).
 

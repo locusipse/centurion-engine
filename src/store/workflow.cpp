@@ -439,6 +439,9 @@ auto workflow_repository::create_run(const new_workflow_run& request, std::optio
   if (deterministic_failure && !idempotency) {
     return std::unexpected(error(error_code::invalid_data, "a recorded refusal requires a request identity"));
   }
+  if (!request.slots_.empty() && (request.parent_run_id_ || request.continued_from_run_id_)) {
+    return std::unexpected(error(error_code::invalid_data, "a descendant run holds its lineage's copies of slots"));
+  }
   if (hold && (request.parent_run_id_ || request.continued_from_run_id_)) {
     return std::unexpected(error(error_code::invalid_data, "only a root run's start can be held"));
   }
@@ -671,6 +674,14 @@ INSERT INTO workflow_runs (
   }
   if (auto granted = insert_grants(connection, "run_capability_grants", "run_id", request.id_, *sorted); !granted) {
     return std::unexpected(std::move(granted.error()));
+  }
+  if (lineage_id) {
+    if (auto copied = copy_run_slots(connection, *lineage_id, request.id_); !copied) {
+      return std::unexpected(std::move(copied.error()));
+    }
+  }
+  if (auto stored = insert_run_slots(connection, request.id_, request.slots_, request.created_at_); !stored) {
+    return std::unexpected(std::move(stored.error()));
   }
   if (auto stored = insert_effect_settings(connection, request.id_, effects); !stored) {
     return std::unexpected(std::move(stored.error()));
@@ -1070,6 +1081,90 @@ auto workflow_repository::grants(std::string_view run_id) const -> std::expected
     return std::unexpected(error(error_code::closed, "cannot read grants from a closed database"));
   }
   return read_grants(_database->native_handle(), "run_capability_grants", "run_id", run_id);
+}
+
+auto workflow_repository::run_slots(std::string_view run_id) const -> std::expected<std::vector<run_slot>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read slots from a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT s.name, m.source, s.surface, s.source_sha256
+FROM workflow_run_slots s
+LEFT JOIN lua_module_sources m ON m.source_sha256 = s.source_sha256
+WHERE s.run_id = ?1
+ORDER BY s.name
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, run_id, "bind run id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  auto found = std::vector<run_slot>{};
+  while (true) {
+    auto const step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      return found;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read a run's slots"));
+    }
+    auto const source = optional_text(query.get(), 1);
+    if (!source || crypto::sha256_hex(*source) != optional_text(query.get(), 3).value_or(std::string{})) {
+      return std::unexpected(error(error_code::conflict, "a run's copy of a slot's code is missing or changed"));
+    }
+    found.push_back(run_slot{.name_    = optional_text(query.get(), 0).value_or(std::string{}),
+                             .source_  = *source,
+                             .surface_ = optional_text(query.get(), 2).value_or(std::string{})});
+  }
+}
+
+auto workflow_repository::usable_slots(std::string_view run_id) const -> std::expected<std::vector<usable_slot>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read slots from a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  // The run's own manifest is the one of the bundle that installed its definition.
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT s.name, l.source, s.surface, json_extract(e.value, '$.input'), json_extract(e.value, '$.output'),
+       s.source_sha256
+FROM workflow_run_slots s
+LEFT JOIN lua_module_sources l ON l.source_sha256 = s.source_sha256
+INNER JOIN workflow_runs r ON r.id = s.run_id
+INNER JOIN workflow_bundles b ON b.definition_id = r.definition_id
+INNER JOIN workflow_bundle_manifests m ON m.bundle_id = b.id
+INNER JOIN json_each(m.manifest_json, '$.slots') e ON json_extract(e.value, '$.name') = s.name
+WHERE s.run_id = ?1
+GROUP BY s.name
+ORDER BY s.name
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, run_id, "bind run id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  auto found = std::vector<usable_slot>{};
+  while (true) {
+    auto const step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      return found;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read the slots a run can call"));
+    }
+    auto const source = optional_text(query.get(), 1);
+    auto const fault  = !source || crypto::sha256_hex(*source) != optional_text(query.get(), 5).value_or(std::string{});
+    found.push_back(usable_slot{.code_ = run_slot{.name_    = optional_text(query.get(), 0).value_or(std::string{}),
+                                                  .source_  = source.value_or(std::string{}),
+                                                  .surface_ = optional_text(query.get(), 2).value_or(std::string{})},
+                                .input_contract_json_  = optional_text(query.get(), 3).value_or(std::string{}),
+                                .output_contract_json_ = optional_text(query.get(), 4).value_or(std::string{}),
+                                .fault_                = fault});
+  }
 }
 
 auto workflow_repository::started_by(std::string_view run_id) const -> std::expected<std::optional<std::string>, error> {

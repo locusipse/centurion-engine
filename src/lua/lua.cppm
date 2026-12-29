@@ -110,6 +110,16 @@ export enum class host_api {
    * capacity, or more than the run's bundle states fails the run.
    */
   durable_v12,
+  /**
+   * @brief V12 plus slots, for `lua-5.5-v13`.
+   *
+   * Adds `workflow.has_slot(name)`, whether the run can call a slot: it holds code for it, and its bundle's manifest
+   * names it. Adds `workflow.slot(key, name, input [, options])`, which runs that code as one durable activity of type
+   * `slot@1`, with the options of `workflow.activity`, and returns its result's JSON. Adds `workflow.try_slot`, which
+   * returns a failure of the slot's code, contract or limits as `nil, error`, the error naming its `kind`. A call of
+   * a slot the run can't call, or whose copy is missing or changed, fails the run through either.
+   */
+  durable_v13,
 };
 
 /**
@@ -218,6 +228,15 @@ export struct activity_bridge {
   /// Records that a check found an unclear once call happened, with its value.
   std::function<capability::call_outcome(std::string const& name, json::value input, json::value value)> record_checked_;
 };
+
+/// The most bytes of an error's code or message that a Lua activity's failure keeps.
+export inline constexpr std::size_t activity_error_text_bytes = 4096;
+
+/// Makes an error's text one that can be recorded: each byte that is not part of a UTF-8 character is replaced by
+/// U+FFFD, and a text longer than `activity_error_text_bytes` is cut on a whole character, ending with ` [cut]`.
+/// @param text The text.
+/// @return The text, UTF-8 and within the limit.
+export auto cut_error_text(std::string_view text) -> std::string;
 
 /// How a Lua activity's attempt ended.
 export enum class activity_ending : std::uint8_t {

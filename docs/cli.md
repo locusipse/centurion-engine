@@ -116,7 +116,7 @@ or `{}`). A missing one is named.
 | `gates` | `{"name", "kind", "shows"}` entries with unique names, and optionally `repeats` | checks the form |
 | `children` | `name@version` references: the bundles its runs start | [refuses a child](#children-of-a-bundle) that is not listed |
 | `effects` | `{"writes": [text], "never": [text]}` | keeps them |
-| `slots` | `{"name", "input", "output"}` entries with unique names, `input` and `output` objects | checks the form |
+| `slots` | `{"name", "input", "output"}` entries with unique names: places a project's own code can fill | from `lua-5.5-v13`, checks that `input` and `output` are [contracts](#contracts), and holds [a call of the slot](#slots) to them |
 
 The entry has to stay inside the bundle directory. Installing is idempotent
 over the whole frozen tuple: the source and the manifest. A
@@ -298,6 +298,10 @@ nondeterminism; a group that names none keeps the digest it had on v10.
 `lua-5.5-v12` is v11 plus [pools](#pools), and is always served: the options of
 `workflow.activity` and `workflow.try_activity` take `uses`. Older surfaces
 refuse it as an unknown option, and a call without it is recorded as before.
+
+`lua-5.5-v13` is v12 plus [slots](#slots), and is always served:
+`workflow.has_slot(name)`, `workflow.slot(key, name, input [, options])` and
+`workflow.try_slot` with the same arguments.
 
 The engine's own binary registers no activities, so its runs can complete,
 interact, hold and release. A run that schedules an activity waits in
@@ -594,10 +598,15 @@ nothing changes on the workflow side. The `lua-activity`
 
 The code's return value is the activity's result. An error it raises with a
 string `code` is its failure, retryable only if it says `retryable = true`;
-any other error is `activity_error`, not retryable. The memory and
+any other error is `activity_error`, not retryable. The `code`,
+`message` and `retryable` are read from the raised table itself: one reached
+through a metatable is not seen. The memory and
 instruction ceilings (64 MiB and 100 million instructions by default) fail
 the attempt with `resource_exhausted`, retryable, and the attempt's
-cancellation or timeout stops the code at its next instruction check.
+cancellation or timeout stops the code at its next instruction check. A
+failure's `code` and `message` are each kept up to 4096 bytes: a longer one is
+cut on a whole character and ends in ` [cut]`, and each byte that is not part
+of a UTF-8 character is replaced by U+FFFD.
 
 A retry starts the code from the top. Each `capability.call` then follows
 these rules, by its position in the attempt's call order and the digest of
@@ -630,7 +639,99 @@ which runs on the runtime's Lua executor. Lua activities run in the engine's
 worker only: a remote worker doesn't serve them. They are meant for a
 runtime whose scheduler runs on its thread (`start`, `run_until_settled`, a
 daemon): under `drain`, the effect log is written from the draining thread,
-so a call made after a drain returns waits for the next one.
+so a call made after a drain returns waits for the next one. `drain` also renews
+no lease while a call's code runs: an attempt that outlives its lease under
+`drain` is claimed a second time, and the pass fails.
+
+### Slots
+
+A slot is a place in a bundle that a project's own code can fill. The
+bundle's manifest names it and says what a call is given and returns, as two
+[contracts](#contracts):
+
+```json
+"slots": [{ "name": "check",
+            "input":  { "required": { "unit": "string" } },
+            "output": { "required": { "checks": "array" } } }]
+```
+
+A start through the bundle may give code for its slots:
+`bundle_start::slots_`, or `slots` of
+[`run.start_bundle`](protocol.md#runstart_bundle). The engine does not ask
+who approved the code: a host turns this on with
+`runtime_options::accepts_slot_code_`, approves the code before it passes it
+on, and sees it again in its start check (`start_subject::slots_`), also when
+it admits a [held start](#held-starts). Each slot's code is one Lua file of at
+most 64 KiB, in the form of a [Lua activity](#lua-activities)
+(`lua-5.5-activity-v1`). It can load no other file, not even a host's module.
+
+The run keeps a copy, with the version of the functions it was written for,
+and passes it to each run it starts, by `workflow.child`, `workflow.children`
+or `workflow.start`. The copy never changes and is never deleted, so **approved
+code must hold no password, key or other credential**. Whatever file it came
+from is not read again, and a run that holds a copy runs it on any later engine
+that serves the database, which keeps serving that version of the functions.
+
+A run can call a slot when it holds a copy and its **own** manifest names the
+slot. On `lua-5.5-v13`:
+
+```lua
+if workflow.has_slot("check") then
+  result = workflow.slot("check-1", "check", input_json)
+else
+  result = workflow.activity("check-1", "my.own.step@1", input_json)
+end
+```
+
+`has_slot` is fixed at the run's start, so a replay answers the same.
+`workflow.slot` takes the call options of `workflow.activity`, `uses` too, and
+returns the result's JSON. It is one recorded step, an activity of type
+`slot@1`: a replay reads its result and runs no code. The code holds the
+grants of the run that calls it and no more. A retry, and a step that a
+restart cut off, start again from the copy and follow the rules of a
+[Lua activity](#lua-activities): a finished call is not repeated, and a once
+call with an unclear outcome, such as a command cut off half way, parks for
+the run's owner unless the call says it may run again. At most 4 attempts of
+slot calls run at once in a process.
+
+A step that parked waits for its run's owner, and no command settles it: the
+owner cancels the run, or starts it with `park_timeout_ms` in its effect
+settings (`--effects`), which fails a step nobody settled in that time with
+`effect_outcome_unknown`. That fails the run through `slot`; `try_slot` returns
+it with `kind: "error"`, as it returns an unclear call under `unclear = "fail"`.
+Without `park_timeout_ms` the step keeps waiting.
+
+A call of a slot the run can't call fails the run with `slot_unavailable`. The
+step fails, and is not tried again, with `slot_input` when the input breaks the
+contract, `slot_result` when the result does, and `slot_failed` when the code
+raises an error it gave no `code`, or does not load.
+
+`workflow.try_slot` is to `workflow.slot` what `workflow.try_activity` is to
+`workflow.activity`: it returns the result's JSON, or `nil` and the failed
+step's error as JSON, with its `code`, `message`, `retryable` and `kind`:
+
+| `kind` | The step failed because |
+|---|---|
+| `error` | the code raised an error, did not load, or a call of its own failed it |
+| `contract` | the input or the result breaks the slot's contract |
+| `limit` | the code reached its memory or instruction limit, the attempt or the step timed out, or the result is larger than the attempt reserved |
+
+A run does not go on past a fault of the copy itself. A slot it can't call
+(`slot_unavailable`) and a copy whose source is missing or is not the one its
+digest names (`slot_code_fault`, from `slot` as from `try_slot`; `has_slot`
+still answers true, so the run never takes its own step in the copy's place)
+fail the run; so do the budget refusals that
+`try_activity` never returns, and a cancelled step.
+
+A result is held to what its attempt reserved of the run's result bytes: 256 KiB
+under the default budget (`result_bytes` 1 MiB shared by 4 activities at once).
+A larger one fails the step with `result_exceeds_reservation`, after the code
+has run, its commands included.
+
+A start is refused with `slot_not_accepted` by a host that takes no code,
+`slot_not_named` for a slot the manifest does not have, and
+`slot_code_invalid` for code that is empty, too long or given twice. A start
+without code is unchanged, its request digest included.
 
 ## Client mode
 

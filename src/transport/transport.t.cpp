@@ -151,11 +151,12 @@ struct served_daemon {
   // @p before runs once the daemon's runtime has started and before its server does, so a daemon that retires when
   // idle starts with the work it is given there.
   explicit served_daemon(transport::serve_options options = {}, std::shared_ptr<extension::registry> extensions = {},
-                         std::function<void(served_daemon&)> const& before = {}) {
+                         std::function<void(served_daemon&)> const& before = {}, bool takes_slot_code = false) {
     auto locked = transport::daemon_lock::acquire(space_.database());
     REQUIRE(locked.has_value());
     lock_.emplace(std::move(*locked));
-    auto opened = rt::runtime::open(rt::runtime_options{.database_ = {.path_ = space_.database()}, .extensions_ = extensions});
+    auto opened = rt::runtime::open(rt::runtime_options{
+        .database_ = {.path_ = space_.database()}, .extensions_ = extensions, .accepts_slot_code_ = takes_slot_code});
     REQUIRE(opened.has_value());
     host_.emplace(std::move(*opened));
     REQUIRE(host_->recover().has_value());
@@ -340,7 +341,8 @@ TEST_CASE("a bundle installed without a manifest is listed and read with none", 
   // Back to the schema before manifests and forward again, as a database from before them was upgraded.
   auto const migrations = store::engine_migrations();
   REQUIRE(migrations.has_value());
-  // Held starts (15) lie over the manifests (14).
+  // Slots (16) and held starts (15) lie over the manifests (14).
+  REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{16});
   REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{15});
   REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{14});
   REQUIRE(store::migrate(host.database()).has_value());
@@ -365,7 +367,8 @@ TEST_CASE("starting an earlier bundle over the socket names manifest_form", "[tr
   REQUIRE(rt::install_bundles(host.bundles(), dir, [&host] { return host.new_identifier(); }, rt::utc_now()).has_value());
   auto const migrations = store::engine_migrations();
   REQUIRE(migrations.has_value());
-  // Held starts (15) lie over the manifests (14).
+  // Slots (16) and held starts (15) lie over the manifests (14).
+  REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{16});
   REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{15});
   REQUIRE(migrations->revert(host.database()).value() == std::optional<std::int64_t>{14});
   REQUIRE(store::migrate(host.database()).has_value());
@@ -710,6 +713,37 @@ TEST_CASE("a script start over the socket is idempotent on its request key", "[t
   auto unknown = alice.call(7, "run.start_bundle", R"({"bundle":"render","input":{},"request_key":"b1"})");
   REQUIRE_FALSE(unknown.outcome_.has_value());
   CHECK(unknown.outcome_.error().code_ == wire::status::not_found);
+}
+
+TEST_CASE("a start over the socket gives a slot's code only to a daemon that takes it", "[transport][socket]") {
+  for (auto const takes : {false, true}) {
+    auto served = served_daemon{{}, {}, {}, takes};
+    auto dir    = served.space_.path_ / "bundle";
+    std::filesystem::create_directory(dir);
+    std::ofstream(dir / "bundle.json") << centurion::engine::testing::manifest_text(
+        {.name_           = "slotted",
+         .engine_version_ = "lua-5.5-v13",
+         .principals_     = R"(["owner"])",
+         .slots_          = R"([{"name":"check","input":{"required":{}},"output":{"required":{}}}])"});
+    std::ofstream(dir / "main.lua") << "return workflow.complete(workflow.slot('one', 'check', '{}'))";
+    auto& host = *served.caller_;
+    REQUIRE(rt::install_bundles(host.bundles(), dir, [&host] { return host.new_identifier(); }, rt::utc_now()).has_value());
+    auto owner = client{served.server_->socket()};
+    owner.hello("owner");
+    auto shaped = owner.call(1, "run.start_bundle", R"({"bundle":"slotted","request_key":"a","slots":{"check":"return 1"}})");
+    REQUIRE_FALSE(shaped.outcome_.has_value());
+    CHECK(shaped.outcome_.error().code_ == wire::status::invalid);
+    auto started =
+        owner.call(2, "run.start_bundle", R"({"bundle":"slotted","request_key":"k","slots":{"check":{"source":"return {}"}}})");
+    if (!takes) {
+      REQUIRE_FALSE(started.outcome_.has_value());
+      CHECK(field(started.outcome_.error().details_json_, "/reason") == R"("slot_not_accepted")");
+      continue;
+    }
+    REQUIRE(started.outcome_.has_value());
+    auto id = field(*started.outcome_, "/run/id");
+    served.wait_until(id.substr(1, id.size() - 2), store::run_status::completed);
+  }
 }
 
 TEST_CASE("run control over the socket is the owner's, fenced on a sequence, and replays on its key", "[transport][mutations]") {

@@ -129,6 +129,10 @@ struct runtime::state {
   // `lua_threads`, which it blocks. Declared first, so they are destroyed after everything that posts to them.
   std::unique_ptr<async::thread_executor>   lua_home_;
   std::unique_ptr<async::blocking_executor> lua_threads_;
+  // The same for slots' code, started at the first call of one.
+  std::once_flag                            slot_started_;
+  std::unique_ptr<async::thread_executor>   slot_home_;
+  std::unique_ptr<async::blocking_executor> slot_threads_;
   // Values of finished capability calls whose record isn't the value, for retries in this process.
   capability::value_memory                       values_;
   runtime_options                                options_;
@@ -372,51 +376,20 @@ struct internals {
     extension::lua_activity_source _source;
 
   public:
-    lua_handler(runtime::state& s, extension::lua_activity_source source)
-        : _state(std::addressof(s)), _source(std::move(source)) {
-    }
-
-    auto execute(async::task_scope&, activity::activity_context context) -> async::task<activity::execution_result> override {
-      auto& s     = *_state;
-      auto* store = store_executor(s);
-      auto  calls = co_await on_store(store, [&] { return calls_for(s, context.claim_, context.cancellation_, store); });
-      if (!calls) {
-        co_return failed("effect_log_unavailable", std::string(calls.error().message()), true);
-      }
-      auto offered =
-          store::lua_activity_code{.surface_ = _source.surface_, .source_ = _source.source_, .modules_ = _source.modules_};
-      for (auto const& module : s.options_.lua_modules_) {
-        if (!std::ranges::contains(offered.modules_, module.name_, &store::definition_module::name_)) {
-          offered.modules_.push_back(store::definition_module{
-              .name_ = module.name_, .source_sha256_ = crypto::sha256_hex(module.source_), .source_ = module.source_});
-        }
-      }
-      std::ranges::sort(offered.modules_, {}, &store::definition_module::name_);
-      auto const& activity_id = context.claim_.activity_.id_;
-      auto        pinned = co_await on_store(store, [&] { return s.effects_->pin_lua_code(activity_id, offered, s.clock_()); });
-      if (!pinned) {
-        co_return failed("effect_log_unavailable",
-                         std::format("the activity's code can't be pinned: {}", pinned.error().message()), true);
-      }
-      auto settings = co_await calls->settings();
-      if (!settings) {
-        co_return failed("effect_log_unavailable", "the run's effect settings can't be read", true);
-      }
-
-      auto& home   = *s.lua_home_;
-      auto  bridge = lua::activity_bridge{
+    // Runs one attempt's pinned code on a thread of @p threads, its capability calls running on @p home.
+    static auto run_pinned(activity::activity_context const& context, store::lua_activity_code pinned,
+                           lua::activity_limits limits, capability::attempt_calls calls,
+                           std::optional<store::effect_settings> settings, async::executor& home, async::executor& threads)
+        -> async::task<activity::execution_result> {
+      auto bridge = lua::activity_bridge{
           .call_ = [&](std::string const& name, json::value input,
-                       capability::call_options const& options) { return block_on(home, calls->call(name, input, options)); },
+                       capability::call_options const& options) { return block_on(home, calls.call(name, input, options)); },
           .record_checked_ = [&](std::string const& name, json::value input,
-                                 json::value value) { return block_on(home, calls->record_checked(name, input, value)); },
-      };
-      auto const limits = lua::activity_limits{
-          .memory_bytes_ = _source.memory_bytes_ != 0U ? _source.memory_bytes_ : lua::activity_limits{}.memory_bytes_,
-          .instructions_ = _source.instructions_ != 0U ? _source.instructions_ : lua::activity_limits{}.instructions_,
+                                 json::value value) { return block_on(home, calls.record_checked(name, input, value)); },
       };
       // The Lua runs on its own thread and blocks there on each call; the calls run here, on the home executor.
-      co_await async::resume_on(*s.lua_threads_);
-      auto outcome = lua::run_activity(*pinned, context.claim_.activity_.input_json_, bridge, limits, context.cancellation_);
+      co_await async::resume_on(threads);
+      auto outcome = lua::run_activity(pinned, context.claim_.activity_.input_json_, bridge, limits, context.cancellation_);
       co_await async::reschedule();
 
       switch (outcome.ending_) {
@@ -459,7 +432,164 @@ struct internals {
       parked.park_timeout_ = settings->park_timeout_;
       co_return parked;
     }
+
+    lua_handler(runtime::state& s, extension::lua_activity_source source)
+        : _state(std::addressof(s)), _source(std::move(source)) {
+    }
+
+    auto execute(async::task_scope&, activity::activity_context context) -> async::task<activity::execution_result> override {
+      auto& s     = *_state;
+      auto* store = store_executor(s);
+      auto  calls = co_await on_store(store, [&] { return calls_for(s, context.claim_, context.cancellation_, store); });
+      if (!calls) {
+        co_return failed("effect_log_unavailable", std::string(calls.error().message()), true);
+      }
+      auto offered =
+          store::lua_activity_code{.surface_ = _source.surface_, .source_ = _source.source_, .modules_ = _source.modules_};
+      for (auto const& module : s.options_.lua_modules_) {
+        if (!std::ranges::contains(offered.modules_, module.name_, &store::definition_module::name_)) {
+          offered.modules_.push_back(store::definition_module{
+              .name_ = module.name_, .source_sha256_ = crypto::sha256_hex(module.source_), .source_ = module.source_});
+        }
+      }
+      std::ranges::sort(offered.modules_, {}, &store::definition_module::name_);
+      auto const& activity_id = context.claim_.activity_.id_;
+      auto        pinned = co_await on_store(store, [&] { return s.effects_->pin_lua_code(activity_id, offered, s.clock_()); });
+      if (!pinned) {
+        co_return failed("effect_log_unavailable",
+                         std::format("the activity's code can't be pinned: {}", pinned.error().message()), true);
+      }
+      auto settings = co_await calls->settings();
+      if (!settings) {
+        co_return failed("effect_log_unavailable", "the run's effect settings can't be read", true);
+      }
+
+      auto const limits = lua::activity_limits{
+          .memory_bytes_ = _source.memory_bytes_ != 0U ? _source.memory_bytes_ : lua::activity_limits{}.memory_bytes_,
+          .instructions_ = _source.instructions_ != 0U ? _source.instructions_ : lua::activity_limits{}.instructions_,
+      };
+      co_return co_await run_pinned(context, std::move(*pinned), limits, std::move(*calls), std::move(settings), *s.lua_home_,
+                                    *s.lua_threads_);
+    }
   };
+
+  // One attempt of a call of a slot: the run's copy of the code, held to the slot's contracts.
+  class slot_handler final {
+  public:
+    static auto execute(runtime::state& s, activity::activity_context context) -> async::task<activity::execution_result> {
+      auto*      store  = store_executor(s);
+      auto const run_id = context.claim_.activity_.run_id_;
+      auto       name   = std::string{};
+      auto       input  = std::optional<std::string>{};
+      if (auto const call = json::document::parse(context.claim_.activity_.input_json_)) {
+        if (auto const named = call->root().at_key("slot")) {
+          name = std::string{named->get<std::string_view>().value_or("")};
+        }
+        if (auto const given = call->root().at_key("input")) {
+          if (auto compact = json::minify(*given)) {
+            input = std::move(*compact);
+          }
+        }
+      }
+      auto usable = co_await on_store(store, [&] { return s.workflows_->usable_slots(run_id); });
+      if (!usable) {
+        co_return failed("effect_log_unavailable", "the run's slots can't be read", true);
+      }
+      auto const slot = std::ranges::find(*usable, name, [](store::usable_slot const& one) { return one.code_.name_; });
+      if (slot != usable->end() && slot->fault_) {
+        co_return failed("slot_code_fault", std::format("the run's copy of slot {} is missing or changed", name), false);
+      }
+      if (slot == usable->end() || !input) {
+        co_return failed("slot_unavailable",
+                         std::format("the run has no code for slot {}, or its manifest doesn't name it", name.substr(0, 64)),
+                         false);
+      }
+      if (!lua::serves_activity_surface(slot->code_.surface_)) {
+        co_return failed("slot_unavailable", std::format("slot {}: this engine does not serve {}", name, slot->code_.surface_),
+                         false);
+      }
+      if (auto broken = workflow::check_contract(slot->input_contract_json_, *input, workflow::contract_subject::argument)) {
+        co_return code_failure("slot_input", std::format("slot {}: {}", name, *broken), "contract", false);
+      }
+
+      auto calls = co_await on_store(store, [&] { return calls_for(s, context.claim_, context.cancellation_, store); });
+      if (!calls) {
+        co_return failed("effect_log_unavailable", std::string(calls.error().message()), true);
+      }
+      // One file: no module, not even the host's.
+      auto const offered =
+          store::lua_activity_code{.surface_ = slot->code_.surface_, .source_ = slot->code_.source_, .modules_ = {}};
+      auto const& activity_id = context.claim_.activity_.id_;
+      auto        pinned = co_await on_store(store, [&] { return s.effects_->pin_lua_code(activity_id, offered, s.clock_()); });
+      if (!pinned) {
+        co_return failed("effect_log_unavailable",
+                         std::format("the activity's code can't be pinned: {}", pinned.error().message()), true);
+      }
+      auto settings = co_await calls->settings();
+      if (!settings) {
+        co_return failed("effect_log_unavailable", "the run's effect settings can't be read", true);
+      }
+
+      std::call_once(s.slot_started_, [&s] {
+        s.slot_home_    = std::make_unique<async::thread_executor>();
+        s.slot_threads_ = std::make_unique<async::blocking_executor>(
+            async::blocking_executor_config{.worker_count_ = slot_concurrency, .queue_capacity_ = slot_concurrency});
+      });
+      // The code reads what the call gave, not the slot's name around it.
+      auto attempt                         = context;
+      attempt.claim_.activity_.input_json_ = *input;
+      auto result = co_await lua_handler::run_pinned(attempt, std::move(*pinned), lua::activity_limits{}, std::move(*calls),
+                                                     std::move(settings), *s.slot_home_, *s.slot_threads_);
+      if (result.status_ == activity::execution_status::succeeded) {
+        if (auto broken = workflow::check_contract(slot->output_contract_json_, result.result_json_.value_or("null"),
+                                                   workflow::contract_subject::output)) {
+          co_return code_failure("slot_result", std::format("slot {}: {}", name, *broken), "contract", false);
+        }
+      } else if (result.status_ == activity::execution_status::failed && !result.park_) {
+        // An error the code did not name is a fault of the code itself; a coded one keeps its code.
+        if (result.error_class_ == "activity_error" || result.error_class_ == "invalid_activity_source") {
+          co_return code_failure("slot_failed", std::format("slot {}: {}", name, result.error_message_), "error", false);
+        }
+        auto const* kind  = result.error_class_ == "resource_exhausted" ? "limit" : "error";
+        auto const  again = retryable(result);
+        co_return code_failure(result.error_class_, std::move(result.error_message_), kind, again);
+      }
+      co_return result;
+    }
+  };
+
+  // A failure of a slot's code, naming its kind, which `workflow.try_slot` returns.
+  static auto code_failure(std::string_view code, std::string message, std::string_view kind, bool retryable)
+      -> activity::execution_result {
+    auto         result = failed(code, lua::cut_error_text(message), retryable);
+    json::writer out;
+    out.begin_object();
+    out.key("code").value(code);
+    out.key("message").value(std::string_view{result.error_message_});
+    out.key("retryable").value(retryable);
+    out.key("kind").value(kind);
+    out.end_object();
+    if (auto written = out.finish()) {
+      result.error_json_ = std::move(*written);
+    }
+    return result;
+  }
+
+  static auto retryable(activity::execution_result const& result) -> bool {
+    auto parsed = json::document::parse(result.error_json_.value_or("{}"));
+    if (!parsed) {
+      return false;
+    }
+    auto const field = parsed->root().at_key("retryable");
+    return field && field->get<bool>().value_or(false);
+  }
+
+  static auto run_slot(runtime::state& s, activity::activity_context context) -> async::task<activity::execution_result> {
+    return slot_handler::execute(s, std::move(context));
+  }
+
+  // All slot calls of one process share this many attempts at once.
+  static constexpr std::size_t slot_concurrency = 4;
 
   // Binds the registry's Lua activities to this runtime, and starts the threads they run on.
   static auto bind_lua_activities(runtime::state& s, extension::registry& extensions) -> void {
@@ -854,6 +984,8 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   auto v11_resolver = v5_resolver;
   // `lua-5.5-v12` is v11 plus the `uses` of a call's options, with the same resolver.
   auto v12_resolver = v5_resolver;
+  // `lua-5.5-v13` is v12 plus slots, with the same resolver.
+  auto v13_resolver = v5_resolver;
   if (auto registered =
           register_lua(lua::host_api::durable_v5, lua::make_evaluator(lua::host_api::durable_v5, std::move(v5_resolver)), false);
       !registered) {
@@ -894,6 +1026,24 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
                                      lua::make_evaluator(lua::host_api::durable_v12, std::move(v12_resolver)), false);
       !registered) {
     return std::unexpected(std::move(registered.error()));
+  }
+  if (auto registered = register_lua(lua::host_api::durable_v13,
+                                     lua::make_evaluator(lua::host_api::durable_v13, std::move(v13_resolver)), false);
+      !registered) {
+    return std::unexpected(std::move(registered.error()));
+  }
+
+  // The activity every call of a slot is: the code it runs is the calling run's own.
+  if (auto registered = s.activity_registry_.register_activity(activity::activity_registration{
+          .activity_type_ = "slot@1",
+          .effect_        = store::activity_effect::idempotent,
+          .handler_ = [state = std::addressof(s)](activity::activity_context context) -> async::task<activity::execution_result> {
+            return internals::run_slot(*state, std::move(context));
+          },
+          .max_running_ = internals::slot_concurrency,
+      });
+      !registered) {
+    return std::unexpected(error(error_code::registration, std::string(registered.error().message())));
   }
 
   auto workflow_worker = workflow::workflow_worker::create(
@@ -1376,6 +1526,10 @@ auto runtime::admit_grants(std::string_view principal, std::span<const store::ca
 
 auto runtime::checks_starts() const -> bool {
   return static_cast<bool>(_state->options_.start_check_);
+}
+
+auto runtime::accepts_slot_code() const -> bool {
+  return _state->options_.accepts_slot_code_;
 }
 
 auto runtime::check_start(start_subject const& subject) const -> std::expected<std::optional<start_question>, error> {
