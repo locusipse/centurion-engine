@@ -25,6 +25,11 @@ table, in the same database file.
 | 0013 | `0013_pools` | Pools of slots (`lua-5.5-v12`): `resource_pools`; `pool_requests` and `pool_request_slots`, the queue and what is held; `pool_workers`, what each worker serves, has room for and reserves, for one lease; `workflow_bundle_pools`, a bundle's `pools`; and `run_resource_budgets.pool_waiting_since`. Triggers on `activities` and `activity_attempts` queue an activity and release its slots on every change of status. Its down migration drops them all; a deadline that moved stays moved, and a bundle's `pools` is lost. Applying it again gives every unfinished activity with `uses` its request back: a running one holds its slots. The pools themselves are gone too: the host sets them again before it claims, or those activities fail with `pool_capacity` |
 | 0014 | `0014_bundle_manifests` | Bundle manifests: `workflow_bundle_manifests`, each bundle's manifest, never changed; `workflow_runs_before_manifests`, the runs that were open when it was applied; and `workflow_child_items.run_input_json`, a child's input with its options filled in. A bundle installed before it has no manifest and starts no run. Its down migration drops all three; bundles stay, and a child not yet started runs with the input its parent gave. Applying it again does not bring the manifests back, and reinstalling an unchanged folder is refused as a redefinition, so each bundle then needs a new version |
 
+`store::migrate` applies nothing and fails with `conflict` when a migration is
+pending and another process holds the database's daemon lock
+([updating under a running daemon](cli.md#updating-under-a-running-daemon)).
+Programs that migrate one database at once apply each migration once.
+
 Rules for a new migration:
 
 - A reversible pair, `NNNN_name.up.sql` and `NNNN_name.down.sql`, with the

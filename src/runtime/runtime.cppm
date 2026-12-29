@@ -237,7 +237,8 @@ public:
   /// `lua-5.5-v3` and `lua-5.5-v4` only when @p options supplies extensions. v5 resolves the extensions'
   /// contracts when there are any, and none otherwise. The default surface is the newest of the others.
   /// @param options The composition.
-  /// @return The runtime, or an `open` or `registration` error.
+  /// @return The runtime, or an `open` or `registration` error; or `conflict`, with nothing migrated, when a migration
+  ///         is pending and another process's daemon serves the database (`store::migrate`).
   [[nodiscard]] static auto open(runtime_options options) -> std::expected<runtime, error>;
 
   /// Recovers interrupted runs and expired activity leases. Call once before `start`.

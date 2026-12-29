@@ -129,12 +129,21 @@ auto in_memory(sqlite3* connection) -> bool {
   return file == nullptr || *file == '\0';
 }
 
-auto configure_journal(sqlite3* connection) -> std::expected<void, error> {
+// Changing the journal mode answers `SQLITE_BUSY` at once, without the busy handler, when another connection is
+// changing it too, as programs that create one database at the same moment do: so it is retried for the busy timeout.
+auto configure_journal(sqlite3* connection, std::chrono::milliseconds patience) -> std::expected<void, error> {
   statement journal;
   if (auto prepared = journal.prepare(connection, "PRAGMA journal_mode = WAL"); !prepared) {
     return prepared;
   }
-  if (sqlite3_step(journal.get()) != SQLITE_ROW) {
+  auto const deadline = std::chrono::steady_clock::now() + patience;
+  auto       result   = sqlite3_step(journal.get());
+  while ((result & 0xff) == SQLITE_BUSY && std::chrono::steady_clock::now() < deadline) {
+    sqlite3_reset(journal.get());
+    std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    result = sqlite3_step(journal.get());
+  }
+  if (result != SQLITE_ROW) {
     return std::unexpected(sqlite_error(connection, "enable WAL journal mode"));
   }
   auto const* mode = reinterpret_cast<char const*>(sqlite3_column_text(journal.get(), 0));
@@ -274,15 +283,25 @@ auto finalize_migration_foreign_keys(sqlite3* connection, std::string_view conte
                      std::format("clear transient deferred foreign keys after {}", context));
 }
 
-auto apply_one(sqlite3* connection, std::string_view table, loaded_migration const& migration) -> std::expected<void, error> {
+// Applies @p migration, and answers `false` when another connection applied it first.
+auto apply_one(sqlite3* connection, std::string_view table, loaded_migration const& migration) -> std::expected<bool, error> {
   auto const started = std::chrono::steady_clock::now();
   if (auto result = execute_sql(connection, "BEGIN IMMEDIATE", "begin migration transaction"); !result) {
-    return result;
+    return std::unexpected(std::move(result.error()));
   }
-  auto fail = [connection](std::expected<void, error> result) {
+  auto fail = [connection](std::expected<void, error> result) -> std::expected<bool, error> {
     rollback(connection);
-    return result;
+    return std::unexpected(std::move(result.error()));
   };
+  // Read again under the write lock: what was pending a moment ago may have been applied since.
+  auto applied = read_applied(connection, table);
+  if (!applied) {
+    return fail(std::unexpected(std::move(applied.error())));
+  }
+  if (std::ranges::find(*applied, migration.version_, &applied_migration::version_) != applied->end()) {
+    rollback(connection);
+    return false;
+  }
   if (auto result = execute_sql(connection, migration.up_sql_, std::format("execute migration {}", migration.version_));
       !result) {
     return fail(std::move(result));
@@ -297,7 +316,8 @@ auto apply_one(sqlite3* connection, std::string_view table, loaded_migration con
     return fail(std::move(result));
   }
   return update_execution_time(connection, table, migration.version_,
-                               std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started));
+                               std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started))
+      .transform([] { return true; });
 }
 
 auto revert_one(sqlite3* connection, std::string_view table, loaded_migration const& migration) -> std::expected<void, error> {
@@ -786,7 +806,7 @@ auto database::open(options configuration) -> std::expected<database, error> {
   if (auto result = execute_sql(implementation->connection_, "PRAGMA foreign_keys = ON", "enable foreign keys"); !result) {
     return std::unexpected(std::move(result.error()));
   }
-  if (auto result = configure_journal(implementation->connection_); !result) {
+  if (auto result = configure_journal(implementation->connection_, configuration.busy_timeout_); !result) {
     return std::unexpected(std::move(result.error()));
   }
   auto const* synchronous =
@@ -928,10 +948,11 @@ auto migrator::run(database& target) const -> std::expected<std::size_t, error> 
     if (std::ranges::find(*applied, migration.version_, &applied_migration::version_) != applied->end()) {
       continue;
     }
-    if (auto result = apply_one(connection, _impl->table_, migration); !result) {
-      return std::unexpected(std::move(result.error()));
+    auto applied_now = apply_one(connection, _impl->table_, migration);
+    if (!applied_now) {
+      return std::unexpected(std::move(applied_now.error()));
     }
-    ++applied_count;
+    applied_count += *applied_now ? 1U : 0U;
   }
   return applied_count;
 }

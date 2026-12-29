@@ -20,7 +20,7 @@ the CLI and for the Lua host surfaces the engine serves.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--database PATH` | `$CENTURION_WORKFLOW_DATABASE`, else `centurion-workflow.db` | the SQLite file; it is migrated whenever a runtime opens it |
+| `--database PATH` | `$CENTURION_WORKFLOW_DATABASE`, else `centurion-workflow.db` | the SQLite file; it is migrated whenever a runtime opens it, except [under another process's daemon](#updating-under-a-running-daemon) |
 | `--principal NAME` | `local` | who is acting: the bundle authorization and run-owner identity |
 | `--json` | off | machine-readable output (one JSON document, or JSON lines for `run history`) |
 | `--daemon MODE` | `join` | how a command reaches the daemon: `never`, `join` or `auto` ([client mode](#client-mode)); anything else exits 2 |
@@ -645,6 +645,24 @@ Under `auto` (starting on demand):
 Read-only commands always read the file directly, as the same principal. A
 daemon started with `--socket` elsewhere isn't found: client mode uses the
 default socket.
+
+### Updating under a running daemon
+
+A newer program may bring a migration that the daemon still running from the
+older one does not know. So, while another process holds the daemon lock of a
+database that has a migration pending, opening it migrates nothing and fails:
+
+```
+a daemon is serving <database>; stop it (serve stop --database <database>), then run this again
+```
+
+`serve stop` ends the daemon even with work running, which the next daemon
+recovers; `serve status` says first what it is doing. The command line prints
+the message and exits 1. A program that embeds the engine gets `conflict` from
+`runtime::open` and from `store::migrate`; its own command may differ, and it
+should name it. The daemon takes its lock before it opens its database, so it
+migrates at its own start. A database with nothing pending opens as before, and
+so does one in memory. A lock left by a process that ended is not held.
 
 ## Telemetry
 
