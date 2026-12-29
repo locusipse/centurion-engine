@@ -629,6 +629,16 @@ TEST_CASE("a Lua activity's failures: raised values, errors and limits", "[runti
   }
 }
 
+TEST_CASE("a Lua activity's error text is cut at 4096 bytes, on a whole character", "[runtime][lua_activity]") {
+  // One byte ahead of two-byte characters, so that the limit falls inside one.
+  auto h = harness{"error('x' .. string.rep('\u{e9}', 3000000), 0)"};
+  static_cast<void>(h.run());
+  CHECK(h.rows("SELECT count(*) FROM activities WHERE length(CAST(error_json AS BLOB)) > 4200") == std::vector<std::string>{"0"});
+  auto const text = h.rows("SELECT json_extract(error_json, '$.message') FROM activities").at(0);
+  CHECK(text.size() <= 4096U);
+  CHECK(text.ends_with("\u00e9 [cut]"));
+}
+
 TEST_CASE("a Lua activity's code is pinned at its first attempt", "[runtime][lua_activity]") {
   harness test(R"lua(return { ok = true })lua");
   REQUIRE(test.run().run_->status_ == st::run_status::completed);
