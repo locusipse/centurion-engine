@@ -51,7 +51,7 @@ template <etcli::capacities Caps = tree_capacities>
 [[nodiscard]] consteval auto engine_version_option() -> etcli::option_node<Caps> {
   using profile = etcli::declaration_profile<Caps>;
   return profile::opt({.long_name_   = "--engine-version",
-                       .description_ = "Lua host surface, such as lua-5.5-v5 (default: the newest this binary serves)",
+                       .description_ = "Lua host surface, such as lua-5.5-v5 (default: lua-5.5-v2; v4 with extensions)",
                        .value_       = etcli::value_kind::text,
                        .validator_   = non_empty});
 }

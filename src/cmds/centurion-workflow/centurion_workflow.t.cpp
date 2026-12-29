@@ -1282,3 +1282,25 @@ TEST_CASE("a request a daemon never answers may have been carried out, and the c
   CHECK(silent.err_.contains(std::format("`run history r-1 --database {} --principal other`", space.path("engine.db"))));
   CHECK(daemon.asked().size() == 1);
 }
+
+TEST_CASE("bundle install says that a bundle keeps another copy of the host's modules", "[cli][bundle]") {
+  namespace rt = centurion::engine::runtime;
+  workspace space;
+  space.write("bundles/greet/bundle.json",
+              centurion::engine::testing::manifest_text({.name_ = "greet", .engine_version_ = "lua-5.5-v10"}));
+  space.write("bundles/greet/main.lua", "return workflow.complete('{}')\n");
+  {
+    auto options      = rt::runtime_options{};
+    options.database_ = centurion::engine::store::options{.path_ = space.path("engine.db")};
+    auto host         = rt::runtime::open(std::move(options));
+    REQUIRE(host.has_value());
+    auto const modules = std::vector<rt::lua_module>{{.name_ = "host.one", .source_ = "return 1"}};
+    REQUIRE(rt::install_bundles(
+                host->bundles(), space.path("bundles"), [&host] { return host->new_identifier(); }, rt::utc_now(), modules)
+                .has_value());
+  }
+  auto const again = invoke(space, {"bundle", "install", space.path("bundles")});
+  REQUIRE(again.code_ == 0);
+  CHECK(again.out_.starts_with("unchanged greet@1"));
+  CHECK(again.out_.find("keeps another copy of the host's modules") != std::string::npos);
+}

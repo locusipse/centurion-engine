@@ -53,7 +53,7 @@ The first client frame must be `hello`:
 The daemon answers with the highest version both speak:
 
 ```json
-{"type":"welcome","protocol":1,"engine":"0.1.0","principal":"app","ops":["bundle.list","bundle.get","run.start_bundle","run.start_script","run.get","run.list","run.follow","run.pause","run.resume","run.cancel","run.signal","interaction.list","interaction.answer","activity.pending","run.effects","daemon.status","daemon.stop","daemon.hold","daemon.release"],"limits":{"max_frame_bytes":8388608,"max_in_flight":64},"server":"libraryapp 3.2.0","contracts":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","schema":15}
+{"type":"welcome","protocol":1,"engine":"0.1.0","principal":"app","ops":["bundle.list","bundle.get","run.start_bundle","run.start_script","run.get","run.list","run.follow","run.pause","run.resume","run.cancel","run.signal","interaction.list","interaction.answer","activity.pending","run.effects","daemon.status","daemon.stop","daemon.hold","daemon.release"],"limits":{"max_frame_bytes":8388608,"max_in_flight":64},"server":"libraryapp 3.2.0","contracts":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","schema":16}
 ```
 
 `server`, `contracts` and `schema` were added within protocol 1,
@@ -686,8 +686,8 @@ document. The engine fixes only the following.
 
 **Names.** `<consumer>.<name>`: `<consumer>` is 1 to 32 of `a-z`, `0-9`, `_`
 and `-`, and `<name>` is 1 to 64 of `a-z`, `0-9`, `.`, `_` and `-`. The
-engine's prefixes (`bundle`, `run`, `interaction`, `activity`, `worker` and
-`daemon`) are reserved, and a name is registered once. `server::start`
+engine's prefixes (`bundle`, `run`, `interaction`, `activity`, `worker`,
+`daemon` and `pool`) are reserved, and a name is registered once. `server::start`
 refuses a list that breaks a rule, so a client never sees such a name.
 
 **Kinds.**

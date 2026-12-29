@@ -59,7 +59,7 @@ pattern or a limit (stated); **no**, needs an engine change.
 |---|---|---|---|---|
 | H1 | **Embedded, run to completion** (`run_until_settled`) | impulsor, the CLI's `--wait` | yes | [hello-activity](../src/examples/hello-activity/README.md) |
 | H2 | **Embedded, long-lived** (`start()` until `stop()`) | an app process | partial | While the scheduler's thread runs, no other thread may use the runtime: a `start_bundle_run` from another thread collides with the scheduler's transaction (`cannot start a transaction within a transaction`) and stops the scheduler, which the runtime logs at `error`. Start runs before `start()`, through another connection, or with `runtime::post`, which runs the start on the scheduler's thread between passes; followers subscribe to the run notifier. And a run-to-completion wait (`run_until_settled` on a stopped runtime) stops the scheduler when its run settles, interrupting other runs' in-flight activities; their leases are released, so the next scheduler retries them at once. An evaluation the stop interrupts is handed back too: its run is suspended, and resumed if `auto_resume` is set, so a later wait or `start()` re-evaluates it. See [start-and-forget](../src/examples/start-and-forget/README.md) |
-| H3 | **Shared daemon, several callers** | Centurion's `centuriond` (being rebuilt on the engine's daemon); an application with a UI and command-line tools | partial | See below |
+| H3 | **Shared daemon, several callers** | Centurion's `centuriond` (on the engine's daemon); an application with a UI and command-line tools | partial | See below |
 | H4 | **Several equal executors over one database** | an application whose UI and command-line tools all execute workflows | no | Run evaluation has one owner, in-process. Under the engine, such an application moves to H3: one engine process per database, with the UI and tools as callers |
 | H5 | **A caller in another language** | a program in Swift or any other language | yes | The daemon serves callers and remote activity workers over its socket. Read-only viewers can inspect installed Lua sources for visible bundle versions ([protocol](protocol.md#bundleget)). [swift-caller](../src/examples/swift-caller/README.md) is a Swift caller and worker with no engine code linked; [remote-worker](../src/examples/remote-worker/README.md) is the C++ worker. See below |
 
@@ -113,10 +113,6 @@ Swift. The needs were:
   processes;
 - **idempotent mutations** on `(principal, request_key)`, which run starts
   already have.
-
-Centurion's daemon is the reference: `RunService` (start, get, list,
-`WatchRun` with a cursor, pause, resume, cancel), `InteractionService`, a
-durable request ledger, and per-transport principals.
 
 ### A Swift caller (H5)
 

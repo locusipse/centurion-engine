@@ -145,13 +145,17 @@ and so do [`bundle.list` and `bundle.get`](protocol.md#bundlelist).
 A host whose own modules changed may install an unchanged bundle again. The
 installed bundle stays as it was, with the modules of the host that first
 installed it, so nothing changes under its runs, and its new runs use that copy
-too; only a new version takes the new modules. `bundle install --json` says so
-with `kept_host_modules`.
+too; only a new version takes the new modules. `bundle install` says so, in its
+plain output and with `kept_host_modules` in JSON. A start also
+[tells the host](#what-the-start-check-is-told) of an installed bundle that
+lacks one of the host's modules, or holds another under that name, since its
+runs may fail for it.
 
 A bundle installed by an earlier engine did not keep the digest. When it has
 modules, nothing says which were the host's, so its digest is unknown (empty in
 C++, `null` in JSON), and it is installed again only with identical modules. A
-new version has a digest. An earlier engine refuses to install again a bundle
+new version has a digest. A stored value that is not 64 lowercase hexadecimal
+characters reads as unknown too. An earlier engine refuses to install again a bundle
 that this one installed, under the same version.
 
 #### Contracts
@@ -437,8 +441,11 @@ not asked about by the start check.
 version, its grants and slot code, and:
 
 - `content_sha256_`, the bundle's [content digest](#content-digest);
+- `kept_host_modules_`, whether the installed bundle lacks one of this host's
+  modules, or holds another under that name, so its runs use what it holds;
 - `children_`, every bundle it lists in `children`, also through its children,
-  once each, by name and version: `installed_` and `content_sha256_`. A child
+  once each, by name and version: `installed_`, `content_sha256_` and
+  `kept_host_modules_`. A child
   that is not installed, is retired or is not open to the starter is not
   installed, and what it lists is not followed.
 
@@ -1245,8 +1252,9 @@ auto main(int argc, char** argv) -> int {
 ```
 
 A consumer that wants every family passes `engine_entries(session&)` instead
-of the families' `*_entries`, and declares all seven `*_family()` subtrees;
-`centurion-workflow` does
+of the families' `*_entries`, and declares the seven `*_family()` subtrees of
+`engine_entries`; `centurion-workflow` does, and adds `pool_family` for
+`pool list`
 ([application.cppm](../src/cmds/centurion-workflow/application.cppm)). A
 family a binary leaves out is absent from its tree, so its commands and their
 options are not in its help and its parser rejects them. A consumer with
@@ -1279,7 +1287,7 @@ etcli refuses a tree with a command path or an option name declared twice
 (`tree_capacities`) holds 40 commands, 8 options and 3 positionals for each,
 names and values of 32 characters (`max_name_`: command, option and variable
 names, defaults, candidates) and 80 characters of help text (`max_text_`:
-summaries and descriptions); the root and the seven families use 33 of the
+summaries and descriptions); the root and the eight families use 35 of the
 commands. The two bounds are separate, so a long help text does not widen every
 name in the tree. A consumer that needs more room, such as a binary with ten commands
 of its own beside every family, declares a profile with the sizes it needs and

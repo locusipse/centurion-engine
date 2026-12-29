@@ -810,8 +810,11 @@ auto installed_content_sha256(store::workflow_definition const& definition, std:
     return {};
   }
   if (auto const kept = json::document::parse(definition.capabilities_json_)) {
-    if (auto const digest = kept->at_key("content_sha256").and_then([](json::value v) { return v.get<std::string_view>(); })) {
-      return std::string{*digest};
+    if (auto const member = kept->at_key("content_sha256")) {
+      // Anything that is not a digest is none, whoever wrote it.
+      auto const digest = member->get<std::string_view>();
+      auto const hex    = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); };
+      return digest && digest->size() == 64U && std::ranges::all_of(*digest, hex) ? std::string{*digest} : std::string{};
     }
   }
   // Stored before digests were kept: nothing says which modules were the host's, unless there are none.
