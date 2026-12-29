@@ -308,10 +308,119 @@ auto workflow_repository::_notify(std::string_view run_id, std::uint64_t sequenc
   }
 }
 
+namespace {
+
+// The question of a held start, its event, the run's wait and its hold, in the transaction that creates the run.
+auto insert_start_hold(sqlite3* connection, const new_workflow_run& run, const new_start_hold& hold)
+    -> std::expected<void, error> {
+  auto const question = interaction{.id_                       = hold.interaction_id_,
+                                    .run_id_                   = run.id_,
+                                    .command_key_              = std::string{held_start_command_key},
+                                    .activity_id_              = std::nullopt,
+                                    .requester_ref_            = std::nullopt,
+                                    .interaction_version_      = 1U,
+                                    .type_                     = interaction_type::approval,
+                                    .status_                   = interaction_status::pending,
+                                    .prompt_                   = hold.prompt_,
+                                    .options_json_             = std::nullopt,
+                                    .spec_json_                = hold.spec_json_,
+                                    .spec_sha256_              = crypto::sha256_hex(hold.spec_json_),
+                                    .response_json_            = std::nullopt,
+                                    .response_sha256_          = std::nullopt,
+                                    .requested_event_sequence_ = 2U,
+                                    .terminal_event_sequence_  = std::nullopt,
+                                    .requested_at_             = run.created_at_,
+                                    .resolved_at_              = std::nullopt,
+                                    .expires_at_               = hold.expires_at_};
+  if (auto valid = validate_interaction_spec(connection, question); !valid) {
+    return valid;
+  }
+  if (auto inserted = insert_interaction(connection, question); !inserted) {
+    return inserted;
+  }
+  statement held;
+  if (auto prepared =
+          held.prepare(connection, "INSERT INTO workflow_run_holds (run_id, interaction_id, state) VALUES (?1, ?2, 'held')");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, held.get(), 1, run.id_, "bind held run"); !bound) {
+    return bound;
+  }
+  if (auto bound = bind_text(connection, held.get(), 2, hold.interaction_id_, "bind held question"); !bound) {
+    return bound;
+  }
+  if (sqlite3_step(held.get()) != SQLITE_DONE) {
+    return std::unexpected(constraint_error(connection, "insert the hold of a start"));
+  }
+  if (auto event = append_interaction_event(connection, question, hold.event_id_, "interaction.requested", run.correlation_id_,
+                                            run.created_at_, 2U);
+      !event) {
+    return event;
+  }
+  statement waiting;
+  if (auto prepared = waiting.prepare(connection, "UPDATE workflow_runs SET status = 'waiting_user' WHERE id = ?1"); !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, waiting.get(), 1, run.id_, "bind waiting held run"); !bound) {
+    return bound;
+  }
+  if (sqlite3_step(waiting.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1) {
+    return std::unexpected(constraint_error(connection, "hold a run's start"));
+  }
+  return {};
+}
+
+} // namespace
+
+auto workflow_repository::start_hold_of(std::string_view run_id) const -> std::expected<std::optional<start_hold>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a run's hold from a closed database"));
+  }
+  return read_start_hold(_database->native_handle(), run_id);
+}
+
+auto workflow_repository::bundle_starter_of(std::string_view run_id) const
+    -> std::expected<std::optional<bundle_starter>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a run's starter from a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT admission.principal, bundle.bundle_name, bundle.bundle_version
+FROM bundle_run_admissions AS admission
+INNER JOIN workflow_bundles AS bundle ON bundle.id = admission.bundle_id
+WHERE admission.run_id = ?1
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, run_id, "bind run id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  auto const step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<bundle_starter>{};
+  }
+  auto principal =
+      step == SQLITE_ROW
+          ? required_text(query.get(), 0, "bundle_run_admissions.principal")
+          : std::expected<std::string, error>{std::unexpected(sqlite_error(connection, "read a run's bundle starter"))};
+  auto name = principal ? required_text(query.get(), 1, "workflow_bundles.bundle_name") : principal;
+  if (!principal || !name) {
+    return std::unexpected(!principal ? std::move(principal.error()) : std::move(name.error()));
+  }
+  return bundle_starter{.principal_      = std::move(*principal),
+                        .bundle_name_    = std::move(*name),
+                        .bundle_version_ = static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 2))};
+}
+
 auto workflow_repository::create_run(const new_workflow_run& request, std::optional<request_identity> idempotency,
                                      started_payload_factory             payload_factory,
                                      std::optional<request_failure>      deterministic_failure,
-                                     std::optional<new_bundle_admission> bundle_admission) -> std::expected<workflow_run, error> {
+                                     std::optional<new_bundle_admission> bundle_admission, std::optional<new_start_hold> hold)
+    -> std::expected<workflow_run, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot create a workflow run in a closed database"));
   }
@@ -329,6 +438,9 @@ auto workflow_repository::create_run(const new_workflow_run& request, std::optio
   }
   if (deterministic_failure && !idempotency) {
     return std::unexpected(error(error_code::invalid_data, "a recorded refusal requires a request identity"));
+  }
+  if (hold && (request.parent_run_id_ || request.continued_from_run_id_)) {
+    return std::unexpected(error(error_code::invalid_data, "only a root run's start can be held"));
   }
   auto history_generation = sqlite_integer(request.history_generation_, "workflow history generation");
   if (!history_generation) {
@@ -634,6 +746,11 @@ VALUES (?1, ?2, 'bundle', NULL, ?3)
       }
     }
   }
+  if (hold) {
+    if (auto held = insert_start_hold(connection, request, *hold); !held) {
+      return std::unexpected(std::move(held.error()));
+    }
+  }
   auto created = run(request.id_);
   if (!created) {
     return std::unexpected(std::move(created.error()));
@@ -658,7 +775,7 @@ VALUES (?1, ?2, 'bundle', NULL, ?3)
       snap = _hook;
     }
     if (snap) {
-      snap(request.id_, 1U);
+      snap(request.id_, result.last_event_sequence_);
     }
   }
   return result;

@@ -32,6 +32,9 @@ constexpr auto statuses = std::array{store::interaction_status::pending, store::
 
 // What an answer may be, for the human-readable listing.
 auto answers(store::interaction_summary const& item) -> std::string {
+  if (item.held_start_) {
+    return "none here: held start: the host that asked settles it";
+  }
   switch (item.type_) {
   case store::interaction_type::approval:
     return "approve | reject";
@@ -97,6 +100,7 @@ auto interaction_list_impl(context& invocation, interaction_list_arguments const
       } else {
         out.null();
       }
+      out.key("held_start").value(item.held_start_);
       out.end_object();
     }
     out.end_array();

@@ -1374,4 +1374,19 @@ auto runtime::admit_grants(std::string_view principal, std::span<const store::ca
   return {};
 }
 
+auto runtime::checks_starts() const -> bool {
+  return static_cast<bool>(_state->options_.start_check_);
+}
+
+auto runtime::check_start(start_subject const& subject) const -> std::expected<std::optional<start_question>, error> {
+  if (!_state->options_.start_check_) {
+    return std::optional<start_question>{};
+  }
+  auto asked = _state->options_.start_check_(subject);
+  if (!asked) {
+    return std::unexpected(error(error_code::refused, std::format("grant_refused\n{}", asked.error())));
+  }
+  return std::move(*asked);
+}
+
 } // namespace centurion::engine::runtime

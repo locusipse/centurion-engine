@@ -216,7 +216,8 @@ auto load_interactions(std::span<const store::workflow_event> history, store::in
     -> std::expected<std::vector<store::interaction>, store::error> {
   std::vector<store::interaction> interactions;
   for (const auto& event : history) {
-    if (event.event_type_ != "interaction.requested")
+    // The question of a held start is the host's, asked before the script ran.
+    if (event.event_type_ != "interaction.requested" || event.command_key_ == store::held_start_command_key)
       continue;
     if (!event.interaction_id_)
       return std::unexpected(store::error(store::error_code::invalid_data,
@@ -419,7 +420,7 @@ auto expected_command_order(std::span<const store::workflow_event> history)
                       : event.event_type_ == "timer.scheduled"       ? std::optional{command_kind::timer}
                       : event.event_type_ == "signal.requested"      ? std::optional{command_kind::signal}
                                                                      : std::nullopt;
-    if (!kind)
+    if (!kind || (*kind == command_kind::interaction && event.command_key_ == store::held_start_command_key))
       continue;
     if (!event.command_key_)
       return std::unexpected(store::error(store::error_code::invalid_data, "durable command history event has no command key"));
@@ -1064,7 +1065,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
     auto const& command = *result.children_;
     auto        items   = item_requests(command);
     for (auto& item : items) {
-      auto resolved        = resolve_child(state->run_, item.workflow_ref_, item.input_json_);
+      auto resolved        = resolve_child(state->run_, item.workflow_ref_, item.input_json_, item.grant_names_);
       item.definition_id_  = std::move(resolved.definition_id_);
       item.refusal_json_   = std::move(resolved.refusal_json_);
       item.run_input_json_ = std::move(resolved.input_json_);
@@ -1139,7 +1140,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
 
   if (result.status_ == evaluation_status::start_detached) {
     auto const& command  = *result.detached_start_;
-    auto        resolved = resolve_child(state->run_, command.workflow_ref_, command.input_json_);
+    auto        resolved = resolve_child(state->run_, command.workflow_ref_, command.input_json_, command.grant_names_);
     auto        started  = _repository->start_detached(store::start_detached_request{
         .run_id_            = state->run_.id_,
         .expected_sequence_ = state->run_.last_event_sequence_,
@@ -1215,8 +1216,8 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
   }
 }
 
-auto workflow_worker::resolve_child(const store::workflow_run& parent, std::string_view workflow_ref,
-                                    std::string_view input_json) const -> child_resolution {
+auto workflow_worker::resolve_child(const store::workflow_run& parent, std::string_view workflow_ref, std::string_view input_json,
+                                    const std::optional<std::vector<std::string>>& grant_names) const -> child_resolution {
   auto const refused = [](std::string_view code, std::string_view message) {
     json::writer out;
     out.begin_object();
@@ -1229,7 +1230,7 @@ auto workflow_worker::resolve_child(const store::workflow_run& parent, std::stri
   if (!_options.child_resolver_)
     return refused("not_configured", "this runtime starts no child workflows");
   try {
-    auto resolved = _options.child_resolver_(parent, workflow_ref, input_json);
+    auto resolved = _options.child_resolver_(parent, workflow_ref, input_json, grant_names);
     if (resolved.definition_id_.has_value() == resolved.refusal_json_.has_value())
       return refused("internal_error", "the child resolver returned neither a definition nor a refusal");
     if (resolved.refusal_json_ && !json::document::parse(*resolved.refusal_json_))
@@ -1365,6 +1366,17 @@ auto replay(store::workflow_repository& workflows, store::activity_repository& a
   auto history = workflows.events(run_id);
   if (!history) {
     co_return std::unexpected(error(error_code::store, std::string(history.error().message())));
+  }
+  // A run whose start was never admitted did not run: there is nothing to reproduce, and no evaluation is made.
+  auto hold = workflows.start_hold_of(run_id);
+  if (!hold) {
+    co_return std::unexpected(error(error_code::store, std::string(hold.error().message())));
+  }
+  if (*hold && (**hold).state_ != store::start_hold_state::admitted) {
+    co_return replay_report{.verdict_  = replay_verdict::consistent,
+                            .status_   = evaluation_status::waiting_interaction,
+                            .detail_   = "the run did not start: its start was not admitted",
+                            .commands_ = 0};
   }
   auto recorded_activities = load_activities(*history, activities);
   if (!recorded_activities) {

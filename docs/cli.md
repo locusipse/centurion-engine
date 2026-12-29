@@ -54,7 +54,7 @@ paths, `--daemon` and `interaction list --status` choose among their words,
 | `run prune-effects` | drop the payloads each run's retention allows, and say how many calls lost them |
 | `run pause` / `run resume` / `run cancel <id> [--lineage REF] [--key K]`; `run cancel` also `[--reason TEXT]` | durable run control, authorized against the run's owners; through the daemon when one serves the database. `--reason` is the reason recorded with the control, "cancel requested from the command line" when not given |
 | `run signal <id> <name> [--payload JSON] [--lineage REF] [--key K]` | send a signal to the run's inbox, authorized against the run's owners and idempotent by key; prints the signal, its ordinal, and whether it was `delivered` to a waiting receive or `queued`; through the daemon when one serves the database |
-| `interaction list [--status S] [--lineage REF]` | the interactions (`workflow.interact`) of runs the principal owns, oldest first: `pending` by default, or `answered`, `expired` or `cancelled`; each with its prompt and what it takes |
+| `interaction list [--status S] [--lineage REF]` | the interactions (`workflow.interact`) of runs the principal owns, oldest first: `pending` by default, or `answered`, `expired` or `cancelled`; each with its prompt and what it takes. The question of a [held start](#held-starts) takes no answer here: `--json` marks it `held_start` |
 | `interaction answer <id> <answer> [--lineage REF] [--key K]` | answer one: `approve` or `reject`, one of a choice's options, or any text for a question. An answer it doesn't take exits with the usage code. A run waiting on it becomes runnable, and continues at the next scheduler pass. Through the daemon when one serves the database |
 | `pool list` | each [pool of slots](#pools) of the database: its capacity, who holds its slots and who waits, since when; `--json` gives it as the protocol's [`pool.list`](protocol.md#poollist) does |
 | `run replay <id> [--source FILE]` | re-evaluate the run against its frozen source, or against `FILE`, and report any divergence; read-only |
@@ -109,7 +109,7 @@ or `{}`). A missing one is named.
 | `purpose` | 1 to 500 characters: what the workflow does | keeps it |
 | `requires` | texts: what must be true before it starts | keeps them |
 | `output_contract` | a [contract](#contracts), which may give `states` | checks the result a run completes with |
-| `needs` | `{"capability", "limits"}` entries | requests these [capability grants](#capabilities-and-grants) for every run started through the bundle |
+| `needs` | `{"capability", "limits"}` entries, whose limits may hold [blanks](#blanks) | requests these [capability grants](#capabilities-and-grants) for every run started through the bundle |
 | `pools` | the most each step may take of each [pool](#pools), such as `{"build": 2}` | checks each activity call |
 | `options` | settings, each with a default and bounds | [checks and fills them](#options) at a start |
 | `steps` | `{"id", "kind"}` entries with unique ids, and optionally `repeats`, `gate` and `bundle` | checks the form; what a kind means is the host's and the author's |
@@ -170,6 +170,25 @@ holds every one of them under `options`, with the defaults filled in; the
 script reads them from `workflow.input()`. A request key still compares the
 input as it was sent.
 
+#### Blanks
+
+In the `limits` of an entry of `needs`, `{"from_input": "<field>"}` stands for
+a value that each start takes from its input:
+
+```json
+{ "capability": "files.read", "limits": { "root": { "from_input": "work" }, "also": [{ "from_input": "cache" }] } }
+```
+
+A blank is an object with that one member, anywhere inside `limits`, also in
+an array, but not in place of `limits`. The field it names has to be in
+`input_contract.required` with the type `string`; anything else is refused when
+the bundle is installed. A start fills the blanks from the checked input, before
+the host's grant policy sees the grants, and the run holds the filled values: a
+capability never sees a blank. The stored manifest, and so
+[`bundle.get`](protocol.md#bundleget), keeps the blanks. The engine does not
+judge the value: whoever starts the run chooses it, so a host that bounds what
+may be granted does that in its grant policy.
+
 #### Children of a bundle
 
 A run of a bundle starts, with `workflow.child`, `workflow.children` or
@@ -178,7 +197,13 @@ A run of a bundle starts, with `workflow.child`, `workflow.children` or
 whatever is published. When it lists more than one, the script has to name the
 version, and a bare name is refused with `child_ambiguous`. A bundle that is
 not listed is refused with `child_not_listed`. A child's options
-are checked and filled as a start's are. A script run has no manifest and no
+are checked and filled as a start's are.
+
+A child holds its parent's grants, or the part of them the command names, and
+never its own `needs` in addition. A child whose `needs` name a capability that
+it would not hold is refused at its start with `child_needs`. Only the names are
+compared, not the limits, and a child's blanks are not filled: it holds its
+parent's values. A child whose `needs` are empty holds what it is given. A script run has no manifest and no
 such list.
 
 #### The earlier form
@@ -331,7 +356,8 @@ capability enforces, as `[{"capability": "kv.lookup", "limits": {"keys":
 `0-9`, `_` and `.`. Grants are fixed when the run starts:
 
 - a script run holds what `--grants` (or `run.start_script`'s `grants`)
-  gives it, and a bundle run what the manifest's `needs` declares;
+  gives it, and a bundle run what the manifest's `needs` declares, with its
+  [blanks](#blanks) filled from the input;
 - a child run and a run started with `workflow.start` hold what their parent
   holds. A child may drop grants but never add one or change its limits. On
   `lua-5.5-v11` the workflow names what it keeps: `grants = {...}`, a list of
@@ -343,9 +369,41 @@ capability enforces, as `[{"capability": "kv.lookup", "limits": {"keys":
   `capability_not_granted`. Without `grants`, and on older surfaces, a child
   holds everything its parent holds;
 - the host's `runtime_options::grant_policy_` sees the principal and the
-  requested grants of every root start, and may refuse them. The start then
-  fails with `grant_refused` and the policy's reason. The engine has no
-  policy of its own.
+  requested grants of every run a host starts, from a bundle or a script, and
+  may refuse them. The start then fails with `grant_refused` and the policy's
+  reason. The engine has no policy of its own.
+- after the policy, the host's `runtime_options::start_check_` sees each bundle
+  run a host starts (`run start`, `run.start_bundle`) and may
+  [hold it](#held-starts) until a person has answered.
+
+Neither is asked about a run that a run starts: a child, or a run started with
+`workflow.start`. It gets no more than its starter holds, so what was allowed
+for the starter bounds it, also when that has since changed. A script run is
+not asked about by the start check.
+
+#### Held starts
+
+A host that knows a start asks for more than it may give without a person
+answers the start check with a question, and optionally a time limit (at most
+365 days; without one, the run's deadline). The run then exists and waits, in
+`waiting_user`, with a pending approval under the command key `start.grants`,
+which no workflow can use. Nothing of the workflow runs while it waits, across
+restarts too.
+
+The host settles it with `runtime::settle_start`, for a principal that owns the
+run:
+
+| Decision | Result |
+|---|---|
+| admit | the run's bundle must not be retired (`still_held`), its grants must still pass the grant policy (`grant_refused`), and the check is asked again with them: only no question admits (`still_held`). Then the run becomes `pending`, and its deadline moves by the time it was held. A refused admission leaves it held. A host with no start check admits none |
+| refuse | the run fails with `grant_refused`, without having run |
+
+An ordinary answer to the question (`interaction.answer`) is refused with
+`held_start`. A start nobody settles within its limit fails with
+`grant_unanswered`: the run never runs and nothing is granted, and an answer
+given after the limit is refused. A held run can be cancelled, or paused; a
+pause does not stop the limit, and a paused start is resumed before it is
+settled. A start request repeated with its key returns the same held run.
 
 A call reaches the capability with its **context**: the
 run, activity, attempt and position, a cancellation token and deadline, and

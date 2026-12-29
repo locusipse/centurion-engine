@@ -410,3 +410,180 @@ TEST_CASE("a runtime serves one capability per name", "[runtime][capability]") {
   CHECK(twice.error().code() == rt::error_code::registration);
   CHECK(twice.error().message().find("registered twice") != std::string_view::npos);
 }
+
+namespace {
+
+// A bundle whose needs take two fields of its input.
+auto blanked(std::string_view name, std::string_view children = "[]") -> std::string {
+  return centurion::engine::testing::manifest_text(
+      {.name_       = name,
+       .required_   = R"({"work":"string","tool":"string"})",
+       .additional_ = false,
+       .needs_    = R"([{"capability":"kv.lookup","limits":{"root":{"from_input":"work"},"allow":["a",{"from_input":"tool"}]}},)"
+                    R"({"capability":"clock"}])",
+       .children_ = children});
+}
+
+auto held_by(rt::runtime& host, std::string const& run_id) -> std::vector<st::capability_grant> {
+  auto held = host.workflows().grants(run_id);
+  REQUIRE(held.has_value());
+  return *held;
+}
+
+} // namespace
+
+TEST_CASE("a start fills the blanks of its needs from the input", "[runtime][grant][blanks]") {
+  workspace space;
+  space.write("blank/bundle.json", blanked("blank"));
+  space.write("blank/main.lua", "workflow.complete('{}')");
+  auto seen             = std::make_shared<std::vector<std::string>>();
+  auto options          = rt::runtime_options{};
+  options.grant_policy_ = [seen](std::string_view,
+                                 std::span<const st::capability_grant> grants) -> std::expected<void, std::string> {
+    for (auto const& held : grants) {
+      seen->push_back(held.limits_json_);
+    }
+    return {};
+  };
+  auto host = open(std::move(options));
+  REQUIRE(install(host, space.path()).has_value());
+
+  auto const start = [&](std::string input, std::string key) {
+    auto run = rt::start_bundle_run(
+        host, rt::bundle_start{.name_ = "blank", .input_json_ = std::move(input), .principal_ = "local", .request_key_ = key});
+    INFO((run ? std::string_view{} : run.error().message()));
+    REQUIRE(run.has_value());
+    return run->id_;
+  };
+  auto const first  = start(R"({"work":"/a \"q\"","tool":"/bin/one"})", "first");
+  auto const second = start(R"({"work":"/b","tool":"/bin/two"})", "second");
+
+  CHECK(held_by(host, first) ==
+        std::vector{grant("clock"), grant("kv.lookup", R"({"root":"/a \"q\"","allow":["a","/bin/one"]})")});
+  CHECK(held_by(host, second) == std::vector{grant("clock"), grant("kv.lookup", R"({"root":"/b","allow":["a","/bin/two"]})")});
+  // The host's policy judges what the run will hold, not the blanks.
+  CHECK(std::ranges::contains(*seen, std::string{R"({"root":"/b","allow":["a","/bin/two"]})"}));
+  CHECK_FALSE(std::ranges::any_of(*seen, [](std::string const& limits) { return limits.contains("from_input"); }));
+  // The installed bundle keeps its blanks.
+  auto const bundle = host.bundles().find("blank", 1);
+  REQUIRE((bundle.has_value() && bundle->has_value()));
+  CHECK(std::ranges::any_of((**bundle).identity_.grants_,
+                            [](st::capability_grant const& need) { return need.limits_json_.contains("from_input"); }));
+
+  // A repeated request returns its run.
+  CHECK(start(R"({"work":"/a \"q\"","tool":"/bin/one"})", "first") == first);
+  CHECK(rows(host, "SELECT count(*) FROM workflow_runs") == std::vector<std::string>{"2"});
+}
+
+TEST_CASE("a child holds what its parent's blanks were filled with", "[runtime][grant][blanks][children]") {
+  workspace space;
+  space.write("leaf/bundle.json", manifest("leaf", "lua-5.5-v12", ""));
+  space.write("leaf/main.lua", "workflow.complete('{}')");
+  space.write("tree/bundle.json", blanked("tree", R"(["leaf@1"])"));
+  space.write("tree/main.lua", "workflow.child('one', 'leaf', '{}')\nworkflow.complete('{}')");
+  auto host = open();
+  REQUIRE(install(host, space.path()).has_value());
+  auto run = rt::start_bundle_run(
+      host, rt::bundle_start{
+                .name_ = "tree", .input_json_ = R"({"work":"/w","tool":"/t"})", .principal_ = "local", .request_key_ = "tree"});
+  REQUIRE(run.has_value());
+  REQUIRE(host.run_until_settled(run->id_, std::chrono::seconds{20}).has_value());
+  CHECK(rows(host, std::format("SELECT g.limits_json FROM workflow_runs AS r JOIN run_capability_grants AS g ON g.run_id = r.id "
+                               "WHERE r.parent_run_id = '{}' AND g.capability = 'kv.lookup'",
+                               run->id_)) == std::vector<std::string>{R"({"root":"/w","allow":["a","/t"]})"});
+}
+
+TEST_CASE("a child that needs what it is not given is refused at its start", "[runtime][grant][children]") {
+  workspace space;
+  // `asks` needs two capabilities; `plain` states none and lives on what it is given.
+  space.write("asks/bundle.json", manifest("asks", "lua-5.5-v12", R"([{"capability":"clock"},{"capability":"kv.lookup"}])"));
+  space.write("asks/main.lua", "workflow.complete('{}')");
+  space.write("leaf/bundle.json", manifest("leaf", "lua-5.5-v12", ""));
+  space.write("leaf/main.lua", "workflow.complete('{}')");
+  auto const parent = [&](std::string name, std::string_view needs, std::string_view source) {
+    space.write(name + "/bundle.json", centurion::engine::testing::manifest_text(
+                                           {.name_ = name, .needs_ = needs, .children_ = R"(["asks@1","leaf@1"])"}));
+    space.write(name + "/main.lua", source);
+  };
+  // The parent holds only the clock: an attached and a detached child are both refused.
+  parent("short", R"([{"capability":"clock"}])", R"lua(
+local group = workflow.children("group", { workflow = "asks", on_failure = "collect_all",
+  items = { { key = "a", input = "{}" }, { key = "plain", input = "{}", workflow = "leaf" } } })
+local detached, why = workflow.start("later", "asks", "{}")
+workflow.complete(json.encode({ succeeded = group.succeeded, error = json.decode(group.failures[1].error),
+  detached = tostring(detached == nil), why = json.decode(why) }))
+)lua");
+  // The parent holds both, and an item leaves one out.
+  parent("narrowed", R"([{"capability":"clock"},{"capability":"kv.lookup"}])", R"lua(
+local group = workflow.children("group", { workflow = "asks", on_failure = "collect_all",
+  items = { { key = "all", input = "{}" }, { key = "part", input = "{}", grants = { "clock" } },
+            { key = "unheld", input = "{}", grants = { "process.exec" } } } })
+local detached, why = workflow.start("later", "asks", "{}", { grants = { "kv.lookup" } })
+workflow.complete(json.encode({ succeeded = group.succeeded, part = json.decode(group.failures[1].error).code,
+  unheld = json.decode(group.failures[2].error).code, why = json.decode(why).message }))
+)lua");
+  auto host = open();
+  REQUIRE(install(host, space.path()).has_value());
+  auto const settle = [&](std::string name) {
+    auto run = rt::start_bundle_run(host, rt::bundle_start{.name_ = name, .principal_ = "local", .request_key_ = name});
+    REQUIRE(run.has_value());
+    auto settled = host.run_until_settled(run->id_, std::chrono::seconds{20});
+    REQUIRE((settled.has_value() && settled->run_.has_value()));
+    INFO(settled->run_->error_json_.value_or(""));
+    REQUIRE(settled->run_->status_ == st::run_status::completed);
+    return settled->run_->result_json_.value_or("");
+  };
+
+  auto const message = std::string{"asks@1 needs kv.lookup, which its parent does not give it"};
+  auto const short_  = settle("short");
+  INFO(short_);
+  CHECK(short_.contains(R"("code":"child_needs")"));
+  CHECK(short_.contains(message));
+  CHECK(short_.contains(R"("detached":"true")"));
+  CHECK(short_.contains(R"("succeeded":1)"));
+
+  auto const narrowed = settle("narrowed");
+  INFO(narrowed);
+  CHECK(
+      narrowed ==
+      R"({"part":"child_needs","succeeded":1,"unheld":"capability_not_granted","why":"asks@1 needs clock, which its parent does not give it"})");
+  // A refused child has no run: two parents, one plain child and one child that is given what it needs.
+  CHECK(rows(host, "SELECT count(*) FROM workflow_runs") == std::vector<std::string>{"4"});
+}
+
+TEST_CASE("a run started by a run never holds more than its starter, blanks and wider needs included",
+          "[runtime][grant][blanks][children]") {
+  workspace  space;
+  auto const bundle = [&](std::string name, std::string_view needs, std::string_view source, std::string_view required = "{}",
+                          std::string_view children = "[]") {
+    space.write(name + "/bundle.json", centurion::engine::testing::manifest_text(
+                                           {.name_ = name, .required_ = required, .needs_ = needs, .children_ = children}));
+    space.write(name + "/main.lua", source);
+  };
+  auto const done = std::string_view{"workflow.complete('{}')"};
+  // Started detached, each asks for more than its starter holds: by a blank, by a fixed limit and by another capability.
+  bundle("blank", R"([{"capability":"kv.lookup","limits":{"root":{"from_input":"work"}}}])", done, R"({"work":"string"})");
+  bundle("wider", R"([{"capability":"kv.lookup","limits":{"root":"/"}}])", done);
+  bundle("more", R"([{"capability":"kv.lookup"},{"capability":"process.exec"}])", done);
+  bundle("starter", R"([{"capability":"kv.lookup","limits":{"root":{"from_input":"work"}}}])", R"lua(
+workflow.start("blank", "blank", [[{"work":"/"}]])
+workflow.start("wider", "wider", "{}")
+local more, why = workflow.start("more", "more", "{}")
+local named, unheld = workflow.start("named", "wider", "{}", { grants = { "process.exec" } })
+workflow.complete(json.encode({ more = json.decode(why).code, named = json.decode(unheld).code }))
+)lua",
+         R"({"work":"string"})", R"(["blank@1","wider@1","more@1"])");
+  auto host = open();
+  REQUIRE(install(host, space.path()).has_value());
+  auto run = rt::start_bundle_run(
+      host, rt::bundle_start{.name_ = "starter", .input_json_ = R"({"work":"/w"})", .principal_ = "local", .request_key_ = "s"});
+  INFO((run ? std::string_view{} : run.error().message()));
+  REQUIRE(run.has_value());
+  auto settled = host.run_until_settled(run->id_, std::chrono::seconds{20});
+  REQUIRE((settled.has_value() && settled->run_.has_value()));
+  CHECK(settled->run_->result_json_ == R"({"more":"child_needs","named":"capability_not_granted"})");
+  REQUIRE(host.drain().has_value());
+  CHECK(rows(host, "SELECT count(*) FROM workflow_runs") == std::vector<std::string>{"3"});
+  CHECK(rows(host, "SELECT DISTINCT capability || ' ' || limits_json FROM run_capability_grants") ==
+        std::vector<std::string>{R"(kv.lookup {"root":"/w"})"});
+}
