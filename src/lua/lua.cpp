@@ -647,11 +647,16 @@ auto engine_limit(std::string_view error_json) -> bool {
   return parsed && parsed->root().at_key("ceiling").has_value();
 }
 
-// A refusal of the host's that no `try_` call returns as a value. No script can write it: a failure raised in Lua keeps
-// its code, message and `retryable` alone.
+// Whether a bundle's own step failed by the host refusing to run it, which no `try_` call returns as a value. Ask it of
+// such a step only: another activity's error is its own and may carry `fatal` for anything. The step's code can't write
+// it, since a failure raised in Lua keeps its code, message and `retryable` alone.
 auto host_refusal(std::string_view error_json) -> bool {
   auto parsed = centurion::engine::json::document::parse(error_json);
-  return parsed && parsed->root().at_key("fatal").has_value();
+  if (!parsed) {
+    return false;
+  }
+  auto const fatal = parsed->root().at_key("fatal");
+  return fatal && fatal->get<bool>().value_or(false);
 }
 
 // Which of the three calls schedules an activity.
@@ -810,7 +815,7 @@ auto schedule_activity(lua_State* state, scheduling kind) -> int {
   // `try_activity` and `try_slot` return a failed step as `nil, error`, unless the failure is one of the engine's
   // limits or, for a slot, not a failure of its code.
   if (as_value && recorded.status_ == store::activity_status::failed && recorded.error_json_ &&
-      !engine_limit(*recorded.error_json_) && !host_refusal(*recorded.error_json_)) {
+      !engine_limit(*recorded.error_json_) && !(is_own && host_refusal(*recorded.error_json_))) {
     if (auto value = is_slot ? slot_failure_value(*recorded.error_json_) : recorded.error_json_) {
       lua_pushnil(state);
       lua_pushlstring(state, value->data(), value->size());
