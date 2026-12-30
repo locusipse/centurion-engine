@@ -359,12 +359,20 @@ auto described(json::value const& declared) -> std::string {
   return std::format("a {}", type);
 }
 
+// The most strings a blank's list holds, and the most bytes of each.
+constexpr auto blank_list_size    = std::size_t{64};
+constexpr auto blank_string_bytes = std::size_t{4096};
+
+// Where a value of a grant's limits stands: it is the limits, an item of an array, or a member of an object.
+enum class place : std::uint8_t { limits, item, member };
+
 // The refusal of a blank at or below @p element of a grant's limits. A blank names a field that `required` declares
-// as a string, so every start that passes the input contract has a value for it.
-auto check_blanks(json::value const& element, json::value const& required, std::string const& path, bool is_limits) -> refusal {
+// as a string or an array, so every start that passes the input contract has a value for it. A list is put where the
+// blank is, so as an item of an array it would be an array in an array.
+auto check_blanks(json::value const& element, json::value const& required, std::string const& path, place where) -> refusal {
   if (auto const members = element.get_object()) {
     if (auto const named = element.at_key(blank_key)) {
-      if (is_limits) {
+      if (where == place::limits) {
         return std::format("{}: {} stands for a value in the limits, not for the limits", path, blank_key);
       }
       auto const field = named->get<std::string_view>();
@@ -380,20 +388,25 @@ auto check_blanks(json::value const& element, json::value const& required, std::
       if (!declared) {
         return std::format("{}: {} names {}, which input_contract.required does not have", path, blank_key, *field);
       }
-      if (declared->get<std::string_view>() != "string") {
-        return std::format("{}: {} names {}, {}; a blank takes a string", path, blank_key, *field, described(*declared));
+      auto const type = declared->get<std::string_view>();
+      if (type == "array" && where == place::item) {
+        return std::format("{}: {} names {}, a list, which can't be an item of an array", path, blank_key, *field);
+      }
+      if (type != "string" && type != "array") {
+        return std::format("{}: {} names {}, {}; a blank takes a string or a list of strings", path, blank_key, *field,
+                           described(*declared));
       }
       return std::nullopt;
     }
     for (auto const [key, value] : *members) {
-      if (auto broken = check_blanks(value, required, std::format("{}.{}", path, key), false)) {
+      if (auto broken = check_blanks(value, required, std::format("{}.{}", path, key), place::member)) {
         return broken;
       }
     }
   } else if (auto const list = element.get_array()) {
     std::size_t index = 0;
     for (auto const item : *list) {
-      if (auto broken = check_blanks(item, required, std::format("{}[{}]", path, index++), false)) {
+      if (auto broken = check_blanks(item, required, std::format("{}[{}]", path, index++), place::item)) {
         return broken;
       }
     }
@@ -412,7 +425,7 @@ auto check_needs_blanks(json::value const& root) -> refusal {
   for (auto const entry : *needs) {
     auto const path = std::format("needs[{}].limits", index++);
     if (auto const limits = entry.at_key("limits")) {
-      if (auto broken = check_blanks(*limits, *required, path, true)) {
+      if (auto broken = check_blanks(*limits, *required, path, place::limits)) {
         return broken;
       }
     }
@@ -420,23 +433,49 @@ auto check_needs_blanks(json::value const& root) -> refusal {
   return std::nullopt;
 }
 
-// Writes @p element with every blank replaced by the input's string.
-auto write_filled(json::writer& out, json::value const& element, json::value const& input) -> bool {
+// Writes the list a blank takes, within its bounds.
+auto write_list(json::writer& out, json::value const& given) -> bool {
+  auto const list = given.get_array();
+  if (!list) {
+    return false;
+  }
+  std::size_t count = 0;
+  out.begin_array();
+  for (auto const item : *list) {
+    auto const text = item.get<std::string_view>();
+    if (++count > blank_list_size || !text || text->empty() || text->size() > blank_string_bytes) {
+      return false;
+    }
+    out.value(*text);
+  }
+  out.end_array();
+  return count != 0;
+}
+
+// Writes @p element with every blank replaced by the input's string or list. A false answer leaves the fault in
+// @p fault.
+auto write_filled(json::writer& out, json::value const& element, json::value const& input, std::string& fault) -> bool {
   if (auto const members = element.get_object()) {
     if (auto const named = element.at_key(blank_key)) {
-      auto const field = named->get<std::string_view>();
-      auto const given = input.at_key(field.value_or(""));
-      auto const text  = field && given ? std::optional{given->get<std::string_view>()} : std::nullopt;
-      if (!text || !*text) {
+      auto const field = named->get<std::string_view>().value_or("");
+      auto const given = input.at_key(field);
+      if (!given) {
         return false;
       }
-      out.value(**text);
-      return true;
+      if (auto const text = given->get<std::string_view>()) {
+        out.value(*text);
+        return true;
+      }
+      if (write_list(out, *given)) {
+        return true;
+      }
+      fault = std::format("{} has to hold 1 to {} strings, each of 1 to {} bytes", field, blank_list_size, blank_string_bytes);
+      return false;
     }
     out.begin_object();
     for (auto const [key, value] : *members) {
       out.key(key);
-      if (!write_filled(out, value, input)) {
+      if (!write_filled(out, value, input, fault)) {
         return false;
       }
     }
@@ -446,7 +485,7 @@ auto write_filled(json::writer& out, json::value const& element, json::value con
   if (auto const list = element.get_array()) {
     out.begin_array();
     for (auto const item : *list) {
-      if (!write_filled(out, item, input)) {
+      if (!write_filled(out, item, input, fault)) {
         return false;
       }
     }
@@ -773,10 +812,12 @@ auto fill_blanks(std::span<const store::capability_grant> needs, std::string_vie
       return std::unexpected("the bundle's needs or the input is not JSON");
     }
     json::writer out;
-    auto const   written = write_filled(out, limits->root(), input->root());
+    auto         fault   = std::string{};
+    auto const   written = write_filled(out, limits->root(), input->root(), fault);
     auto         text    = written ? out.finish() : decltype(out.finish()){};
     if (!written || !text) {
-      return std::unexpected(std::format("the input does not fill the blanks of the grant of {}", grant.capability_));
+      return std::unexpected(std::format("the input does not fill the blanks of the grant of {}{}{}", grant.capability_,
+                                         fault.empty() ? "" : ": ", fault));
     }
     grant.limits_json_ = std::move(*text);
   }

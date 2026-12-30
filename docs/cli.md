@@ -203,7 +203,7 @@ input as it was sent.
 #### Blanks
 
 In the `limits` of an entry of `needs`, `{"from_input": "<field>"}` stands for
-a value that each start takes from its input:
+a value that each start takes from its input, a string or a list of strings:
 
 ```json
 { "capability": "files.read", "limits": { "root": { "from_input": "work" }, "also": [{ "from_input": "cache" }] } }
@@ -211,8 +211,11 @@ a value that each start takes from its input:
 
 A blank is an object with that one member, anywhere inside `limits`, also in
 an array, but not in place of `limits`. The field it names has to be in
-`input_contract.required` with the type `string`; anything else is refused when
-the bundle is installed. A start fills the blanks from the checked input, before
+`input_contract.required` with the type `string` or `array`; anything else is
+refused when the bundle is installed. A list is put where the blank is, so a
+blank that names an `array` can't be an item of an array. At a start the list
+has to hold 1 to 64 strings, each of 1 to 4096 bytes, or the start is
+`invalid_argument`. A start fills the blanks from the checked input, before
 the host's grant policy sees the grants, and the run holds the filled values: a
 capability never sees a blank. The stored manifest, and so
 [`bundle.get`](protocol.md#bundleget), keeps the blanks. The engine does not

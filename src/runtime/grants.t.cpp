@@ -587,3 +587,57 @@ workflow.complete(json.encode({ more = json.decode(why).code, named = json.decod
   CHECK(rows(host, "SELECT DISTINCT capability || ' ' || limits_json FROM run_capability_grants") ==
         std::vector<std::string>{R"(kv.lookup {"root":"/w"})"});
 }
+
+TEST_CASE("a blank takes a list of strings from the input, within its bounds", "[runtime][grant][blanks]") {
+  auto const space = workspace{};
+  space.write("listed/bundle.json",
+              centurion::engine::testing::manifest_text(
+                  {.name_     = "listed",
+                   .required_ = R"({"programs":"array"})",
+                   .needs_    = R"([{"capability":"kv.lookup","limits":{"programs":{"from_input":"programs"}}}])"}));
+  space.write("listed/main.lua", "workflow.complete('{}')");
+  auto seen             = std::make_shared<std::vector<std::string>>();
+  auto options          = rt::runtime_options{};
+  options.grant_policy_ = [seen](std::string_view,
+                                 std::span<st::capability_grant const> requested) -> std::expected<void, std::string> {
+    for (auto const& one : requested) {
+      seen->push_back(one.limits_json_);
+    }
+    return {};
+  };
+  auto host = open(std::move(options));
+  REQUIRE(install(host, space.path()).has_value());
+
+  auto next  = 0;
+  auto start = [&](std::string input) {
+    return rt::start_bundle_run(host, rt::bundle_start{.name_        = "listed",
+                                                       .input_json_  = std::move(input),
+                                                       .principal_   = "local",
+                                                       .request_key_ = std::format("k{}", next++)});
+  };
+  auto const listed = [](std::size_t count, std::size_t length = 1) {
+    auto text = std::string{R"({"programs":[)"};
+    for (std::size_t index = 0; index < count; ++index) {
+      text += std::format(R"({}"{}")", index == 0 ? "" : ",", std::string(length, 'p'));
+    }
+    return text + "]}";
+  };
+
+  auto const run = start(R"({"programs":["/bin/sh","a \"b\""]})");
+  INFO((run ? std::string_view{} : run.error().message()));
+  REQUIRE(run.has_value());
+  auto const expected = std::string{R"({"programs":["/bin/sh","a \"b\""]})"};
+  CHECK(host.workflows().grants(run->id_).value() == std::vector{grant("kv.lookup", expected)});
+  CHECK(*seen == std::vector{expected});
+
+  CHECK(start(listed(64)).has_value());
+  CHECK(start(listed(1, 4096)).has_value());
+  for (auto const& input : {listed(0), listed(65), listed(1, 4097), std::string{R"({"programs":[""]})"},
+                            std::string{R"({"programs":["a",1]})"}, std::string{R"({"programs":[["a"]]})"}}) {
+    auto const refused = start(input);
+    INFO(input.substr(0, 80));
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().message().find("programs has to hold 1 to 64 strings, each of 1 to 4096 bytes") !=
+          std::string_view::npos);
+  }
+}

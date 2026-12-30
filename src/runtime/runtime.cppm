@@ -617,7 +617,8 @@ auto earlier_form_fields(bool states_pools) -> std::vector<std::string_view>;
 /// refused.
 auto fill_options(std::string_view manifest_json, std::string_view input_json) -> std::expected<std::string, std::string>;
 
-/// Fills the blanks of a bundle's `needs`: each `{"from_input": field}` in a grant's limits becomes the input's string.
+/// Fills the blanks of a bundle's `needs`: each `{"from_input": field}` in a grant's limits becomes the input's string,
+/// or its list of 1 to 64 strings of 1 to 4096 bytes.
 /// @param needs The bundle's grants, as installed.
 /// @param input_json The start's input, already checked against the input contract.
 /// @return The grants the run holds, or why one cannot be filled.
