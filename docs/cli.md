@@ -338,7 +338,8 @@ refuse it as an unknown option, and a call without it is recorded as before.
 `workflow.has_slot(name)`, `workflow.slot(key, name, input [, options])` and
 `workflow.try_slot` with the same arguments.
 
-`lua-5.5-v15` is v13 plus `hash`, and is always served: `hash.sha256(text)`
+`lua-5.5-v15` is v13 plus `hash`, and is always served. It keeps that set of
+functions: a surface with a lower number defined later is not part of it. `hash.sha256(text)`
 returns the SHA-256 (FIPS 180-4) of the string's bytes as 64 lowercase
 hexadecimal characters. It takes a string and nothing else, gives the same
 answer on every evaluation, and is charged to the instruction budget by the
@@ -742,7 +743,10 @@ that its workflow needs no step from the host. The manifest names them:
   `steps/rank.lua`; neither the entry nor a host's module;
 - `surface` is the version of the activity functions it was written for.
 
-A bundle has at most 16, and needs `lua-5.5-v10` or later. The workflow calls
+A bundle has at most 16, and its `engine_version` has to be `lua-5.5-v15` or
+later: an engine that does not know `activities` does not serve that surface,
+so on a shared database it leaves such a run waiting instead of ending it. Each
+file has to parse, or the bundle is not installed. The workflow calls
 one as it calls any activity, with the same options:
 `workflow.activity("go", "rank", input_json)`, or `workflow.try_activity`. It
 is recorded as an activity of type `bundle_step@1`, so a replay reads its
@@ -757,16 +761,24 @@ call. It is part of the bundle, so of its [content digest](#content-digest),
 and a change needs a new version. At most 4 attempts of bundles' activities run
 at once in a process.
 
+A failure's message begins with `step <name>:`. An error of the code then gives
+the module and line (`step rank: steps.rank:2: …`), and a limit is named with
+its number (`step rank: the activity's instruction limit of 100000000 was
+reached`). The input of a call is wrapped once, so it may nest 255 deep.
+
 **A host has to allow it** with `runtime_options::runs_bundle_activities_`,
 which is off by default, since the code may call any capability its run holds,
 with any input the grant admits. Where it is off, a start of such a bundle is
 refused with `bundle_activities_refused`, and a child's call of one fails with
-that code. `centurion-workflow` allows it, and registers no capability.
+that code. That ends the run also through `workflow.try_activity`, as
+`step_unavailable` does: neither is a failure of the step for the workflow to
+handle, and the error carries `fatal: true`. `centurion-workflow` allows it, and registers no capability.
 
 **A stand-in.** A host that tries a workflow, over a database of its own, may
 set `runtime_options::bundle_activity_stand_in_`. The runtime asks it before
 each attempt, with the claim, the activity's name and what the workflow gave
-it; it returns the attempt's outcome, or nothing to let the file's code run.
+it; it returns the attempt's outcome, or nothing to let the file's code run. One
+that throws fails the attempt with `stand_in_failed` and what it said.
 The bundle, its digest and the recorded call are the same either way. No
 manifest, start, command or daemon operation can set one.
 

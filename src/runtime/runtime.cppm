@@ -169,7 +169,8 @@ export struct bundle_activity_attempt {
 };
 
 /// A host's stand-in for bundles' own Lua activities: the attempt's outcome, or nothing to let the bundle's code run.
-/// It is asked from the threads the attempts start on, more than one at a time, and must not block for long.
+/// It is asked from the threads the attempts start on, more than one at a time, and must not block for long. One that
+/// throws fails the attempt with `stand_in_failed` and the exception's message.
 export using bundle_activity_stand_in = std::function<std::optional<activity::execution_result>(bundle_activity_attempt const&)>;
 
 /// What a host is asked about before a root bundle run may start.
@@ -578,10 +579,16 @@ export [[nodiscard]] auto loads_modules(std::string_view engine_version) -> bool
 /// @return `true` from `lua-5.5-v13`.
 auto calls_slots(std::string_view engine_version) -> bool;
 
-/// The modules a stored manifest names as the bundle's own activities.
+/// The activities a stored manifest names among the bundle's own files.
 /// @param manifest_json A checked manifest.
-/// @return One for each entry of `activities`.
-auto activity_modules(std::string_view manifest_json) -> std::vector<std::string>;
+/// @return Each entry of `activities`: its name and its module.
+auto declared_activities(std::string_view manifest_json) -> std::vector<std::pair<std::string, std::string>>;
+
+/// Whether a manifest may name activities of the bundle's own on an engine version: `lua-5.5-v15` and later. An engine
+/// that does not know them does not serve those, so it leaves such a run waiting.
+/// @param engine_version A host surface.
+/// @return `true` from `lua-5.5-v15`.
+auto takes_bundle_activities(std::string_view engine_version) -> bool;
 
 /// Whether @p name is a valid module name: 1 to 128 characters of `a-z`, `0-9`, `_` and `.`.
 /// @param name The name.

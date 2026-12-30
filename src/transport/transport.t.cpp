@@ -723,7 +723,7 @@ TEST_CASE("a daemon whose host runs no bundle code says so when such a bundle is
       {.name_           = "stepped",
        .engine_version_ = "lua-5.5-v15",
        .principals_     = R"(["owner"])",
-       .activities_ = R"([{"name":"add","module":"add","surface":"lua-5.5-activity-v1"}])"});
+       .activities_     = R"([{"name":"add","module":"add","surface":"lua-5.5-activity-v1"}])"});
   std::ofstream(dir / "main.lua") << "return workflow.complete(workflow.activity('one', 'add', '{}'))";
   std::ofstream(dir / "add.lua") << "return {}";
   auto& host = *served.caller_;

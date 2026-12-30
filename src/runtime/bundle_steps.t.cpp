@@ -461,8 +461,7 @@ TEST_CASE("a step's file that does not parse is refused at install", "[runtime][
 
 TEST_CASE("try_activity does not return a host's refusal as a value", "[runtime][bundle_step][failure]") {
   auto const space = workspace{};
-  write_bundle(space, {.name_ = "leaf",
-                       .main_ = R"lua(local ok = workflow.try_activity("go", "rank", workflow.input())
+  write_bundle(space, {.name_ = "leaf", .main_ = R"lua(local ok = workflow.try_activity("go", "rank", workflow.input())
 workflow.complete(json.encode({ went_on = true }))
 )lua"});
   write_bundle(space, {.name_       = "parent",

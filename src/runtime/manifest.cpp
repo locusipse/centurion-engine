@@ -759,10 +759,10 @@ auto parse_bundle_manifest(std::string_view text, std::string_view convert_comma
       return invalid(std::move(*broken));
     }
   }
-  // Their files are modules, which a surface before `lua-5.5-v10` does not freeze.
+  // Held to a surface that an engine without them does not serve: it leaves such a run waiting rather than ending it.
   if (auto const own = top.at_key("activities").and_then([](json::value v) { return v.get_array(); });
-      own && own->begin() != own->end() && !loads_modules(manifest.engine_version_)) {
-    return invalid("activities need engine_version lua-5.5-v10 or later");
+      own && own->begin() != own->end() && !takes_bundle_activities(manifest.engine_version_)) {
+    return invalid("activities need engine_version lua-5.5-v15 or later");
   }
   auto compact = json::minify(top);
   if (!compact) {
@@ -772,19 +772,21 @@ auto parse_bundle_manifest(std::string_view text, std::string_view convert_comma
   return manifest;
 }
 
-auto activity_modules(std::string_view manifest_json) -> std::vector<std::string> {
-  auto       modules  = std::vector<std::string>{};
+auto declared_activities(std::string_view manifest_json) -> std::vector<std::pair<std::string, std::string>> {
+  auto       found    = std::vector<std::pair<std::string, std::string>>{};
   auto const manifest = json::document::parse(manifest_json);
   if (!manifest) {
-    return modules;
+    return found;
   }
   if (auto const list = manifest->at_key("activities").and_then([](json::value v) { return v.get_array(); })) {
     for (auto const entry : *list) {
-      auto const module = entry.at_key("module").and_then([](json::value v) { return v.get<std::string_view>(); });
-      modules.emplace_back(module.value_or(""));
+      auto const text = [&entry](std::string_view key) {
+        return std::string{entry.at_key(key).and_then([](json::value v) { return v.get<std::string_view>(); }).value_or("")};
+      };
+      found.emplace_back(text("name"), text("module"));
     }
   }
-  return modules;
+  return found;
 }
 
 auto fill_options(std::string_view manifest_json, std::string_view input_json) -> std::expected<std::string, std::string> {

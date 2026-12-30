@@ -383,8 +383,8 @@ struct internals {
     // Runs one attempt's pinned code on a thread of @p threads, its capability calls running on @p home.
     static auto run_pinned(activity::activity_context const& context, store::lua_activity_code pinned,
                            lua::activity_limits limits, capability::attempt_calls calls,
-                           std::optional<store::effect_settings> settings, async::executor& home, async::executor& threads)
-        -> async::task<activity::execution_result> {
+                           std::optional<store::effect_settings> settings, async::executor& home, async::executor& threads,
+                           std::string chunk = "activity") -> async::task<activity::execution_result> {
       auto bridge = lua::activity_bridge{
           .call_ = [&](std::string const& name, json::value input,
                        capability::call_options const& options) { return block_on(home, calls.call(name, input, options)); },
@@ -393,7 +393,8 @@ struct internals {
       };
       // The Lua runs on its own thread and blocks there on each call; the calls run here, on the home executor.
       co_await async::resume_on(threads);
-      auto outcome = lua::run_activity(pinned, context.claim_.activity_.input_json_, bridge, limits, context.cancellation_);
+      auto outcome =
+          lua::run_activity(pinned, context.claim_.activity_.input_json_, bridge, limits, context.cancellation_, chunk);
       co_await async::reschedule();
 
       switch (outcome.ending_) {
@@ -501,14 +502,27 @@ struct internals {
       }
       auto const own = std::ranges::find(*declared, name, &store::bundle_activity::name_);
       if (own == declared->end() || !input) {
-        co_return failed("step_unavailable", std::format("the run's bundle has no activity {}", name.substr(0, 64)), false);
+        co_return refused_by_host("step_unavailable", std::format("the run's bundle has no activity {}", name.substr(0, 64)));
       }
       if (!s.options_.runs_bundle_activities_) {
-        co_return failed("bundle_activities_refused", "this host runs no code of a bundle's own as an activity", false);
+        co_return refused_by_host("bundle_activities_refused",
+                                  std::format("step {}: this host runs no code of a bundle's own as an activity", name));
       }
       if (s.options_.bundle_activity_stand_in_) {
-        auto answer = s.options_.bundle_activity_stand_in_(
-            bundle_activity_attempt{.context_ = context, .name_ = name, .input_json_ = *input});
+        auto answer = std::optional<activity::execution_result>{};
+        auto thrown = std::optional<std::string>{};
+        try {
+          answer = s.options_.bundle_activity_stand_in_(
+              bundle_activity_attempt{.context_ = context, .name_ = name, .input_json_ = *input});
+        } catch (std::exception const& failure) {
+          thrown = failure.what();
+        } catch (...) {
+          thrown = "no reason given";
+        }
+        if (thrown) {
+          co_return failed("stand_in_failed",
+                           lua::cut_error_text(std::format("step {}: the host's stand-in failed: {}", name, *thrown)), false);
+        }
         if (answer) {
           co_return std::move(*answer);
         }
@@ -520,7 +534,7 @@ struct internals {
       }
       auto const file = std::ranges::find(definition->modules_, own->module_, &store::definition_module::name_);
       if (file == definition->modules_.end()) {
-        co_return failed("step_unavailable", std::format("activity {}: the bundle has no module {}", name, own->module_), false);
+        co_return refused_by_host("step_unavailable", std::format("step {}: the bundle has no module {}", name, own->module_));
       }
       auto calls = co_await on_store(store, [&] { return calls_for(s, context.claim_, context.cancellation_, store); });
       if (!calls) {
@@ -546,11 +560,40 @@ struct internals {
       });
       auto attempt                         = context;
       attempt.claim_.activity_.input_json_ = *input;
-      co_return co_await lua_handler::run_pinned(attempt, std::move(*pinned), lua::activity_limits{}, std::move(*calls),
-                                                 std::move(settings), *s.bundle_home_, *s.bundle_threads_);
+      auto result = co_await lua_handler::run_pinned(attempt, std::move(*pinned), lua::activity_limits{}, std::move(*calls),
+                                                     std::move(settings), *s.bundle_home_, *s.bundle_threads_, own->module_);
+      if (result.status_ == activity::execution_status::failed && !result.park_) {
+        name_the_step(result, name);
+      }
+      co_return result;
     }
 
   private:
+    // A failure of the host's own that a workflow can't go on from: `try_activity` does not return it.
+    static auto refused_by_host(std::string_view code, std::string message) -> activity::execution_result {
+      auto         result = failed(code, std::move(message), false);
+      json::writer out;
+      out.begin_object();
+      out.key("code").value(code);
+      out.key("message").value(std::string_view{result.error_message_});
+      out.key("retryable").value(false);
+      out.key("fatal").value(true);
+      out.end_object();
+      if (auto written = out.finish()) {
+        result.error_json_ = std::move(*written);
+      }
+      return result;
+    }
+
+    // Says which of the bundle's steps failed, ahead of what the code or the engine said.
+    static auto name_the_step(activity::execution_result& result, std::string_view name) -> void {
+      auto text = lua::cut_error_text(std::format("step {}: {}", name, result.error_message_));
+      auto failure =
+          capability::capability_failure{.code_ = result.error_class_, .message_ = text, .retryable_ = retryable(result)};
+      result.error_json_    = capability::failure_json(failure);
+      result.error_message_ = std::move(text);
+    }
+
     static auto definition_of(runtime::state& s, std::string const& run_id) -> std::optional<store::workflow_definition> {
       auto run = s.workflows_->run(run_id);
       if (!run || !*run) {

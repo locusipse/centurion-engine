@@ -88,3 +88,25 @@ TEST_CASE("an earlier surface has no hash", "[lua][hash]") {
   auto const step = activity("assert(hash == nil) return {}", "lua-5.5-activity-v1");
   CHECK(step.ending_ == lua::activity_ending::succeeded);
 }
+
+// `lua-5.5-v15` is `lua-5.5-v13` plus `hash`, and stays that: a surface defined later adds nothing to it.
+TEST_CASE("the globals and the workflow members of lua-5.5-v15 are these", "[lua][hash][surface]") {
+  auto const run = evaluate(R"lua(local function names(of)
+  local found = json.array({})
+  for name in pairs(of) do found[#found + 1] = name end
+  table.sort(found)
+  return found
+end
+workflow.complete(json.encode({ globals = names(_ENV), workflow = names(workflow), hash = names(hash) })))lua");
+  INFO(run.error_json_.value_or(""));
+  REQUIRE(run.status_ == workflow::evaluation_status::completed);
+  auto const globals = std::string_view{
+      R"("_VERSION","assert","error","getmetatable","hash","ipairs","json","math","next","pairs","pcall","rawequal",)"
+      R"("rawget","rawlen","rawset","regex","require","select","setmetatable","string","table","tonumber",)"
+      R"("tostring","type","utf8","workflow","xpcall")"};
+  auto const members =
+      std::string_view{R"("activity","child","child_result","children","complete","fail","has_slot","hold","input","interact",)"
+                       R"("receive","release","sleep","sleep_until","slot","start","try_activity","try_slot")"};
+  CHECK(run.result_json_.value_or("") ==
+        std::format(R"({{"globals":[{}],"hash":["sha256"],"workflow":[{}]}})", globals, members));
+}

@@ -35,9 +35,14 @@ static_assert(LUA_VERSION_NUM == 505, "centurion.engine.lua must be built agains
 using sandbox::hook_granularity;
 constexpr auto workflow_hash_seed = 0x43454E54U;
 
-// Whether @p api is @p first or a later host surface. The surfaces are declared in release order, and each is a
-// superset of the one before it.
+// Whether @p api has what @p first added. The surfaces are declared in the order of their numbers, and each is a
+// superset of the one before it, with one exception: `durable_v15` was released on top of `durable_v13` and keeps the
+// functions it had then, so whatever is declared between the two (`durable_v14`) is not part of it. A surface after
+// `durable_v15` states here what it stands on.
 constexpr auto since(host_api api, host_api first) noexcept -> bool {
+  if (api == host_api::durable_v15 && first != host_api::durable_v15) {
+    return std::to_underlying(first) <= std::to_underlying(host_api::durable_v13);
+  }
   return std::to_underlying(api) >= std::to_underlying(first);
 }
 
@@ -642,6 +647,13 @@ auto engine_limit(std::string_view error_json) -> bool {
   return parsed && parsed->root().at_key("ceiling").has_value();
 }
 
+// A refusal of the host's that no `try_` call returns as a value. No script can write it: a failure raised in Lua keeps
+// its code, message and `retryable` alone.
+auto host_refusal(std::string_view error_json) -> bool {
+  auto parsed = centurion::engine::json::document::parse(error_json);
+  return parsed && parsed->root().at_key("fatal").has_value();
+}
+
 // Which of the three calls schedules an activity.
 enum class scheduling : std::uint8_t { activity, try_activity, slot, try_slot };
 
@@ -752,6 +764,17 @@ auto schedule_activity(lua_State* state, scheduling kind) -> int {
     // A genuinely new scheduling decision: resolve effect and contract from the live registry. Neither the
     // workflow source nor caller input ever supplies these fields, so a script cannot downgrade an unsafe
     // contract to `pure` or invent a contract row for an unauthorized extension.
+    // A step's input goes into the call's one level down, where one nested to the limit no longer reads.
+    if (is_own && !centurion::engine::json::document::parse(command.input_json_)) {
+      centurion::engine::json::writer err_out;
+      err_out.begin_object();
+      err_out.key("code").value("invalid_argument");
+      err_out.key("message").value(std::format("{}: the input is nested too deep for a step of the bundle's own", name));
+      err_out.key("retryable").value(false);
+      err_out.end_object();
+      evaluation.error_json_ = err_out.finish().value_or(std::string{});
+      return stop_evaluation(state, invalid_argument_sentinel);
+    }
     if (evaluation.contract_resolver_ && !is_code) {
       auto lookup = (*evaluation.contract_resolver_)(command.activity_type_);
       if (!lookup.registered_) {
@@ -787,7 +810,7 @@ auto schedule_activity(lua_State* state, scheduling kind) -> int {
   // `try_activity` and `try_slot` return a failed step as `nil, error`, unless the failure is one of the engine's
   // limits or, for a slot, not a failure of its code.
   if (as_value && recorded.status_ == store::activity_status::failed && recorded.error_json_ &&
-      !engine_limit(*recorded.error_json_)) {
+      !engine_limit(*recorded.error_json_) && !host_refusal(*recorded.error_json_)) {
     if (auto value = is_slot ? slot_failure_value(*recorded.error_json_) : recorded.error_json_) {
       lua_pushnil(state);
       lua_pushlstring(state, value->data(), value->size());
@@ -2300,15 +2323,20 @@ auto failed_outcome(std::string_view code, std::string_view message, bool retrya
   return outcome;
 }
 
+auto out_of_memory(activity_limits limits) -> activity_outcome {
+  return failed_outcome("resource_exhausted",
+                        std::format("the activity's memory limit of {} bytes was reached", limits.memory_bytes_), true);
+}
+
 // The activity's own error: a table with a string `code` of its own is a failure value; anything else is
 // `activity_error`.
-auto raised_outcome(lua_State* state) -> activity_outcome {
+auto raised_outcome(lua_State* state, activity_limits limits) -> activity_outcome {
   auto raised = raised_value{};
   lua_pushcfunction(state, read_raised);
   lua_pushvalue(state, -2);
   lua_pushlightuserdata(state, std::addressof(raised));
   if (lua_pcall(state, 2, 0, 0) != LUA_OK) {
-    return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
+    return out_of_memory(limits);
   }
   return failed_outcome(raised.code_, raised.message_, raised.retryable_);
 }
@@ -2347,8 +2375,24 @@ auto serves_activity_surface(std::string_view surface) noexcept -> bool {
   return surface == activity_surface_v1 || surface == activity_surface_v2;
 }
 
+auto check_activity_source(std::string_view source, std::string_view chunk) -> std::optional<std::string> {
+  allocator_state allocation{.limit_ = activity_limits{}.memory_bytes_};
+  auto*           state = lua_newstate(limited_allocate, std::addressof(allocation), workflow_hash_seed);
+  if (!state) {
+    return "there is no memory to read it";
+  }
+  const auto                                        close_state = [](lua_State* value) { lua_close(value); };
+  std::unique_ptr<lua_State, decltype(close_state)> owner(state, close_state);
+  auto const                                        name = std::format("={}", chunk);
+  if (luaL_loadbufferx(state, source.data(), source.size(), name.c_str(), "t") == LUA_OK) {
+    return std::nullopt;
+  }
+  auto const* text = lua_tostring(state, -1);
+  return cut_error_text(text != nullptr ? text : "it does not load");
+}
+
 auto run_activity(const store::lua_activity_code& code, std::string_view input_json, const activity_bridge& bridge,
-                  activity_limits limits, std::stop_token stop) -> activity_outcome {
+                  activity_limits limits, std::stop_token stop, std::string_view chunk) -> activity_outcome {
   if (!serves_activity_surface(code.surface_)) {
     return failed_outcome("unsupported_activity_surface",
                           std::format("this engine doesn't run activities written for {}", code.surface_), false);
@@ -2356,7 +2400,7 @@ auto run_activity(const store::lua_activity_code& code, std::string_view input_j
   allocator_state allocation{.limit_ = limits.memory_bytes_};
   auto*           state = lua_newstate(limited_allocate, std::addressof(allocation), workflow_hash_seed);
   if (!state) {
-    return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
+    return out_of_memory(limits);
   }
   const auto                                        close_state = [](lua_State* value) { lua_close(value); };
   std::unique_ptr<lua_State, decltype(close_state)> owner(state, close_state);
@@ -2367,7 +2411,7 @@ auto run_activity(const store::lua_activity_code& code, std::string_view input_j
 
   lua_pushcfunction(state, sandbox::open_v5);
   if (lua_pcall(state, 0, 0, 0) != LUA_OK) {
-    return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
+    return out_of_memory(limits);
   }
   activity_state activity{.bridge_ = std::addressof(bridge), .result_json_ = std::nullopt, .unclear_ = std::nullopt};
   auto const     setup = activity_setup{.activity_   = std::addressof(activity),
@@ -2377,14 +2421,16 @@ auto run_activity(const store::lua_activity_code& code, std::string_view input_j
   lua_pushcfunction(state, prepare_activity);
   lua_pushlightuserdata(state, const_cast<activity_setup*>(std::addressof(setup)));
   if (auto const prepared = lua_pcall(state, 1, 0, 0); prepared != LUA_OK) {
-    return prepared == LUA_ERRMEM ? failed_outcome("resource_exhausted", "the activity's memory limit was reached", true)
+    return prepared == LUA_ERRMEM ? out_of_memory(limits)
                                   : failed_outcome("invalid_input", "the activity's input isn't JSON", false);
   }
 
   lua_pushcfunction(state, activity_main);
-  if (auto const loaded = luaL_loadbufferx(state, code.source_.data(), code.source_.size(), "=activity", "t"); loaded != LUA_OK) {
+  auto const chunk_name = std::format("={}", chunk);
+  if (auto const loaded = luaL_loadbufferx(state, code.source_.data(), code.source_.size(), chunk_name.c_str(), "t");
+      loaded != LUA_OK) {
     if (loaded == LUA_ERRMEM) {
-      return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
+      return out_of_memory(limits);
     }
     return failed_outcome("invalid_activity_source", lua_tostring(state, -1) != nullptr ? lua_tostring(state, -1) : "", false);
   }
@@ -2408,18 +2454,19 @@ auto run_activity(const store::lua_activity_code& code, std::string_view input_j
     }
     return failed_outcome("activity_error", "the activity stopped at an unknown boundary", false);
   case sandbox::unwind::budget:
-    return failed_outcome("resource_exhausted", "the activity's instruction limit was reached", true);
+    return failed_outcome("resource_exhausted",
+                          std::format("the activity's instruction limit of {} was reached", limits.instructions_), true);
   case sandbox::unwind::memory:
-    return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
+    return out_of_memory(limits);
   case sandbox::unwind::stopped:
     return failed_outcome("cancelled", "the attempt was stopped", true);
   case sandbox::unwind::none:
     break;
   }
   if (status == LUA_ERRMEM) {
-    return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
+    return out_of_memory(limits);
   }
-  return raised_outcome(state);
+  return raised_outcome(state, limits);
 }
 
 } // namespace centurion::engine::lua

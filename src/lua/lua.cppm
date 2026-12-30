@@ -124,7 +124,8 @@ export enum class host_api {
    * @brief V13 plus a hash function, for `lua-5.5-v15`.
    *
    * Adds `hash.sha256(text)`: the SHA-256 (FIPS 180-4) of a string's bytes as 64 lowercase hexadecimal characters,
-   * charged by the bytes it reads. The number 14 is kept for another surface.
+   * charged by the bytes it reads. The number 14 is kept for another surface, which v15 will not include: v15 keeps the
+   * functions of v13 and `hash`, whatever is defined before it in number.
    */
   durable_v15,
 };
@@ -273,8 +274,15 @@ export struct activity_outcome {
 /// @param bridge Its capabilities.
 /// @param limits Its ceilings.
 /// @param stop Ends the code at its next instruction check when it fires.
+/// @param chunk What an error's position calls the code, as in `chunk:3:`.
 /// @return How the attempt ended.
 export auto run_activity(const store::lua_activity_code& code, std::string_view input_json, const activity_bridge& bridge,
-                         activity_limits limits, std::stop_token stop) -> activity_outcome;
+                         activity_limits limits, std::stop_token stop, std::string_view chunk = "activity") -> activity_outcome;
+
+/// Whether an activity's source parses, without running any of it.
+/// @param source The code.
+/// @param chunk What the answer's position calls it.
+/// @return Nothing when it parses, or why it does not, with the line.
+export auto check_activity_source(std::string_view source, std::string_view chunk) -> std::optional<std::string>;
 
 } // namespace centurion::engine::lua
