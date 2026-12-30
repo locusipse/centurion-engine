@@ -720,8 +720,9 @@ TEST_CASE("a daemon whose host runs no bundle code says so when such a bundle is
   auto dir    = served.space_.path_ / "bundle";
   std::filesystem::create_directory(dir);
   std::ofstream(dir / "bundle.json") << centurion::engine::testing::manifest_text(
-      {.name_       = "stepped",
-       .principals_ = R"(["owner"])",
+      {.name_           = "stepped",
+       .engine_version_ = "lua-5.5-v15",
+       .principals_     = R"(["owner"])",
        .activities_ = R"([{"name":"add","module":"add","surface":"lua-5.5-activity-v1"}])"});
   std::ofstream(dir / "main.lua") << "return workflow.complete(workflow.activity('one', 'add', '{}'))";
   std::ofstream(dir / "add.lua") << "return {}";

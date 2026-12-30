@@ -116,17 +116,18 @@ struct bundle_spec {
   std::string_view activities_{rank_step};
   std::string_view needs_{R"([{"capability":"count"}])"};
   std::string_view children_{"[]"};
+  std::string_view source_{rank_source};
 };
 
 auto write_bundle(workspace const& space, bundle_spec const& spec) -> void {
   auto const folder = std::filesystem::path{spec.name_};
   space.write(folder / "bundle.json", centurion::engine::testing::manifest_text({.name_           = spec.name_,
-                                                                                 .engine_version_ = "lua-5.5-v12",
+                                                                                 .engine_version_ = "lua-5.5-v15",
                                                                                  .needs_          = spec.needs_,
                                                                                  .children_       = spec.children_,
                                                                                  .activities_     = spec.activities_}));
   space.write(folder / "main.lua", spec.main_);
-  space.write(folder / "steps" / "rank.lua", rank_source);
+  space.write(folder / "steps" / "rank.lua", spec.source_);
   space.write(folder / "util.lua", "return { twice = function(x) return x * 2 end }");
 }
 
@@ -321,13 +322,14 @@ TEST_CASE("a host that runs no bundle code refuses the start, and a child's step
 }
 
 TEST_CASE("the manifest names its activities among the bundle's own files", "[runtime][manifest][bundle_step]") {
-  auto const parse = [](std::string_view activities, std::string_view engine = "lua-5.5-v10") {
+  auto const parse = [](std::string_view activities, std::string_view engine = "lua-5.5-v15") {
     return rt::parse_bundle_manifest(
         centurion::engine::testing::manifest_text({.name_ = "b", .engine_version_ = engine, .activities_ = activities}));
   };
   CHECK(parse(rank_step).has_value());
   CHECK(parse("[]").has_value());
   CHECK(parse("[]", "lua-5.5-v9").has_value());
+  CHECK(parse("[]", "lua-5.5-v13").has_value());
   auto const entry = [](std::string_view name, std::string_view module, std::string_view surface) {
     return std::format(R"([{{"name":"{}","module":"{}","surface":"{}"}}])", name, module, surface);
   };
@@ -357,9 +359,13 @@ TEST_CASE("the manifest names its activities among the bundle's own files", "[ru
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().message().find(expected) != std::string_view::npos);
   }
-  auto const old = parse(rank_step, "lua-5.5-v9");
-  REQUIRE_FALSE(old.has_value());
-  CHECK(old.error().message().find("lua-5.5-v10") != std::string_view::npos);
+  // An engine that does not know the field does not serve this surface either, so it leaves such a run waiting.
+  for (auto const* engine : {"lua-5.5-v10", "lua-5.5-v13", "lua-5.5-v14"}) {
+    auto const old = parse(rank_step, engine);
+    INFO(engine);
+    REQUIRE_FALSE(old.has_value());
+    CHECK(old.error().message().find("lua-5.5-v15") != std::string_view::npos);
+  }
 }
 
 TEST_CASE("an activity whose file the bundle does not have is refused at install", "[runtime][bundle_step]") {
@@ -414,4 +420,97 @@ TEST_CASE("a host may put a stand-in in place of a bundle's step", "[runtime][bu
   CHECK(settle(host, ran->id_).result_json_ == std::optional<std::string>{ranked});
   CHECK(record->calls_ == 2);
   CHECK(rt::read_installed_content(host, "ranked", 1, "local").value().content_sha256_ == digest);
+}
+
+TEST_CASE("a step's failure names the step, the file and line, and the limit met", "[runtime][bundle_step][failure]") {
+  auto const failed = [](std::string_view source) {
+    auto const space = workspace{};
+    write_bundle(space, {.source_ = source});
+    auto host = open(std::make_shared<seen>());
+    REQUIRE(install(host, space).has_value());
+    auto const run = start(host, "ranked");
+    REQUIRE(run.has_value());
+    auto const done = settle(host, run->id_);
+    CHECK(done.status_ == st::run_status::failed);
+    return done.error_json_.value_or("");
+  };
+  auto const raised = failed("local x = 1\nerror('boom')");
+  INFO(raised);
+  CHECK(raised.contains("step rank: steps.rank:2: boom"));
+  auto const coded = failed("error({ code = 'no_units', message = 'nothing to rank' })");
+  INFO(coded);
+  CHECK(coded.contains(R"("code":"no_units")"));
+  CHECK(coded.contains("step rank: nothing to rank"));
+  auto const endless = failed("while true do end");
+  INFO(endless);
+  CHECK(endless.contains("step rank: the activity's instruction limit of 100000000 was reached"));
+  auto const huge = failed("local t = {} for i = 1, 100 do t[i] = string.rep('a', 1000000) .. i end");
+  INFO(huge);
+  CHECK(huge.contains("step rank: the activity's memory limit of 67108864 bytes was reached"));
+}
+
+TEST_CASE("a step's file that does not parse is refused at install", "[runtime][bundle_step][failure]") {
+  auto const space = workspace{};
+  write_bundle(space, {.source_ = "local x = 1\nreturn {"});
+  auto host    = open(std::make_shared<seen>());
+  auto refused = install(host, space);
+  REQUIRE_FALSE(refused.has_value());
+  INFO(refused.error().message());
+  CHECK(refused.error().message().find("activity rank: steps.rank:2:") != std::string_view::npos);
+}
+
+TEST_CASE("try_activity does not return a host's refusal as a value", "[runtime][bundle_step][failure]") {
+  auto const space = workspace{};
+  write_bundle(space, {.name_ = "leaf",
+                       .main_ = R"lua(local ok = workflow.try_activity("go", "rank", workflow.input())
+workflow.complete(json.encode({ went_on = true }))
+)lua"});
+  write_bundle(space, {.name_       = "parent",
+                       .main_       = R"lua(workflow.complete(workflow.child("one", "leaf", workflow.input())))lua",
+                       .activities_ = "[]",
+                       .children_   = R"(["leaf@1"])"});
+  auto host = open(std::make_shared<seen>(), false);
+  REQUIRE(install(host, space).has_value());
+  auto const run = start(host, "parent");
+  REQUIRE(run.has_value());
+  auto const done = settle(host, run->id_);
+  CHECK(done.status_ == st::run_status::failed);
+  CHECK(done.error_json_.value_or("").contains("bundle_activities_refused"));
+}
+
+TEST_CASE("a step's input nested to the limit is refused where it is called", "[runtime][bundle_step][failure]") {
+  auto const space = workspace{};
+  write_bundle(space, {.main_ = R"lua(local deep = string.rep("[", 256) .. string.rep("]", 256)
+workflow.complete(workflow.activity("go", "rank", deep))
+)lua"});
+  auto host = open(std::make_shared<seen>());
+  REQUIRE(install(host, space).has_value());
+  auto const run = start(host, "ranked");
+  REQUIRE(run.has_value());
+  auto const done = settle(host, run->id_);
+  CHECK(done.status_ == st::run_status::failed);
+  INFO(done.error_json_.value_or(""));
+  CHECK(done.error_json_.value_or("").contains("invalid_argument"));
+  CHECK(done.error_json_.value_or("").contains("nested too deep"));
+  CHECK(rows(host, "SELECT count(*) FROM activities") == std::vector<std::string>{"0"});
+}
+
+TEST_CASE("a stand-in that throws fails the step with what it said", "[runtime][bundle_step][stand_in]") {
+  auto const space = workspace{};
+  write_bundle(space, {});
+  auto options = rt::runtime_options{.database_ = {.path_ = ":memory:"}, .runs_bundle_activities_ = true};
+  options.bundle_activity_stand_in_ =
+      [](rt::bundle_activity_attempt const&) -> std::optional<centurion::engine::activity::execution_result> {
+    throw std::runtime_error("no answer scripted");
+  };
+  options.capabilities_ = {std::make_shared<counter>(std::make_shared<seen>())};
+  auto opened           = rt::runtime::open(std::move(options));
+  REQUIRE(opened.has_value());
+  REQUIRE(install(*opened, space).has_value());
+  auto const run = start(*opened, "ranked");
+  REQUIRE(run.has_value());
+  auto const done = settle(*opened, run->id_);
+  CHECK(done.status_ == st::run_status::failed);
+  INFO(done.error_json_.value_or(""));
+  CHECK(done.error_json_.value_or("").contains("step rank: the host's stand-in failed: no answer scripted"));
 }
