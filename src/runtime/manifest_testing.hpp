@@ -19,6 +19,7 @@ struct manifest_spec {
   std::string_view children_{"[]"};                ///< Children, as `name@version`.
   std::string_view principals_{R"(["local"])"};    ///< Who may start it.
   std::string_view slots_{"[]"};                   ///< Slots for a project's own code.
+  std::string_view activities_{};                  ///< The bundle's own Lua activities; left out when empty.
 };
 
 /// The manifest's text.
@@ -27,9 +28,10 @@ inline auto manifest_text(manifest_spec const& spec) -> std::string {
                      R"("engine_version":"{}","input_contract":{{"schema_version":1,"additional_properties":{},"required":{}}},)"
                      R"("authorized_principals":{},"purpose":"A test workflow.","requires":[],"output_contract":{},)"
                      R"("needs":{},"pools":{},"options":{},"steps":[],"gates":[],"children":{},)"
-                     R"("effects":{{"writes":[],"never":[]}},"slots":{}}})",
+                     R"("effects":{{"writes":[],"never":[]}},"slots":{}{}{}}})",
                      spec.name_, spec.version_, spec.engine_version_, spec.additional_, spec.required_, spec.principals_,
-                     spec.output_, spec.needs_, spec.pools_, spec.options_, spec.children_, spec.slots_);
+                     spec.output_, spec.needs_, spec.pools_, spec.options_, spec.children_, spec.slots_,
+                     spec.activities_.empty() ? "" : R"(,"activities":)", spec.activities_);
 }
 
 } // namespace centurion::engine::testing

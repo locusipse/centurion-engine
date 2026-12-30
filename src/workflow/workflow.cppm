@@ -335,6 +335,8 @@ export struct evaluation_context {
   std::vector<recorded_signal>         signals_{};          /**< Receives recorded in history, in order. */
   /** The slots the run can call: it holds code for each, and its manifest names them. Fixed at its start. */
   std::vector<std::string> slots_{};
+  /** The Lua activities the run's own bundle names. A call of one of these names runs the bundle's code. */
+  std::vector<std::string> bundle_activities_{};
 };
 
 /** @brief Coroutine handler for one compatible workflow engine version. */

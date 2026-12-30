@@ -715,6 +715,27 @@ TEST_CASE("a script start over the socket is idempotent on its request key", "[t
   CHECK(unknown.outcome_.error().code_ == wire::status::not_found);
 }
 
+TEST_CASE("a daemon whose host runs no bundle code says so when such a bundle is started", "[transport][socket]") {
+  auto served = served_daemon{{}, {}, {}, false};
+  auto dir    = served.space_.path_ / "bundle";
+  std::filesystem::create_directory(dir);
+  std::ofstream(dir / "bundle.json") << centurion::engine::testing::manifest_text(
+      {.name_           = "stepped",
+       .engine_version_ = "lua-5.5-v15",
+       .principals_     = R"(["owner"])",
+       .activities_     = R"([{"name":"add","module":"add","surface":"lua-5.5-activity-v1"}])"});
+  std::ofstream(dir / "main.lua") << "return workflow.complete(workflow.activity('one', 'add', '{}'))";
+  std::ofstream(dir / "add.lua") << "return {}";
+  auto& host = *served.caller_;
+  REQUIRE(rt::install_bundles(host.bundles(), dir, [&host] { return host.new_identifier(); }, rt::utc_now()).has_value());
+  auto owner = client{served.server_->socket()};
+  owner.hello("owner");
+  auto started = owner.call(1, "run.start_bundle", R"({"bundle":"stepped","request_key":"k"})");
+  REQUIRE_FALSE(started.outcome_.has_value());
+  CHECK(started.outcome_.error().code_ == wire::status::invalid);
+  CHECK(field(started.outcome_.error().details_json_, "/reason") == R"("bundle_activities_refused")");
+}
+
 TEST_CASE("a start over the socket gives a slot's code only to a daemon that takes it", "[transport][socket]") {
   for (auto const takes : {false, true}) {
     auto served = served_daemon{{}, {}, {}, takes};

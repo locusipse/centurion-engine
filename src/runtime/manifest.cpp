@@ -5,6 +5,7 @@ module centurion.engine.runtime;
 import std;
 import centurion.engine.crypto;
 import centurion.engine.json;
+import centurion.engine.lua;
 
 namespace centurion::engine::runtime {
 
@@ -320,6 +321,46 @@ auto check_slots(json::value const& element) -> refusal {
   });
 }
 
+// The most Lua activities one bundle has of its own.
+constexpr auto max_bundle_activities = std::size_t{16};
+
+// Whether a workflow may call an activity of the bundle's own by @p name: nothing with a namespace or a version, so no
+// contract of a host's is called so.
+auto activity_name(std::string_view name) -> bool {
+  return !name.empty() && name.size() <= 64 &&
+         std::ranges::all_of(name, [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; });
+}
+
+auto check_activities(json::value const& element) -> refusal {
+  constexpr auto required = std::array<std::string_view, 3>{"name", "module", "surface"};
+  if (auto const list = element.get_array()) {
+    auto count = std::size_t{0};
+    for (auto const entry : *list) {
+      static_cast<void>(entry);
+      ++count;
+    }
+    if (count > max_bundle_activities) {
+      return std::format("activities holds at most {} entries", max_bundle_activities);
+    }
+  }
+  return check_entries(element, "activities", "name", required, {},
+                       [](json::value const& entry, std::string const& what) -> refusal {
+                         if (!activity_name(entry.at_key("name")->get<std::string_view>().value_or(""))) {
+                           return std::format("{}.name must be 1 to 64 characters of a-z, 0-9 and '_'", what);
+                         }
+                         auto const module = entry.at_key("module")->get<std::string_view>();
+                         if (!module || !valid_module_name(*module)) {
+                           return std::format("{}.module must name one of the bundle's files as a module", what);
+                         }
+                         auto const surface = entry.at_key("surface")->get<std::string_view>();
+                         if (!surface || !lua::serves_activity_surface(*surface)) {
+                           return std::format("{}.surface {} is not a version of the Lua activity functions this engine serves",
+                                              what, surface.value_or("(not a string)"));
+                         }
+                         return std::nullopt;
+                       });
+}
+
 // What a call of each slot is given and returns, as contracts. Asked of a bundle that can call one: an earlier
 // surface has no call of a slot, and its bundles install as before.
 auto check_slot_contracts(json::value const& slots) -> refusal {
@@ -359,12 +400,20 @@ auto described(json::value const& declared) -> std::string {
   return std::format("a {}", type);
 }
 
+// The most strings a blank's list holds, and the most bytes of each.
+constexpr auto blank_list_size    = std::size_t{64};
+constexpr auto blank_string_bytes = std::size_t{4096};
+
+// Where a value of a grant's limits stands: it is the limits, an item of an array, or a member of an object.
+enum class place : std::uint8_t { limits, item, member };
+
 // The refusal of a blank at or below @p element of a grant's limits. A blank names a field that `required` declares
-// as a string, so every start that passes the input contract has a value for it.
-auto check_blanks(json::value const& element, json::value const& required, std::string const& path, bool is_limits) -> refusal {
+// as a string or an array, so every start that passes the input contract has a value for it. A list is put where the
+// blank is, so as an item of an array it would be an array in an array.
+auto check_blanks(json::value const& element, json::value const& required, std::string const& path, place where) -> refusal {
   if (auto const members = element.get_object()) {
     if (auto const named = element.at_key(blank_key)) {
-      if (is_limits) {
+      if (where == place::limits) {
         return std::format("{}: {} stands for a value in the limits, not for the limits", path, blank_key);
       }
       auto const field = named->get<std::string_view>();
@@ -380,20 +429,25 @@ auto check_blanks(json::value const& element, json::value const& required, std::
       if (!declared) {
         return std::format("{}: {} names {}, which input_contract.required does not have", path, blank_key, *field);
       }
-      if (declared->get<std::string_view>() != "string") {
-        return std::format("{}: {} names {}, {}; a blank takes a string", path, blank_key, *field, described(*declared));
+      auto const type = declared->get<std::string_view>();
+      if (type == "array" && where == place::item) {
+        return std::format("{}: {} names {}, a list, which can't be an item of an array", path, blank_key, *field);
+      }
+      if (type != "string" && type != "array") {
+        return std::format("{}: {} names {}, {}; a blank takes a string or a list of strings", path, blank_key, *field,
+                           described(*declared));
       }
       return std::nullopt;
     }
     for (auto const [key, value] : *members) {
-      if (auto broken = check_blanks(value, required, std::format("{}.{}", path, key), false)) {
+      if (auto broken = check_blanks(value, required, std::format("{}.{}", path, key), place::member)) {
         return broken;
       }
     }
   } else if (auto const list = element.get_array()) {
     std::size_t index = 0;
     for (auto const item : *list) {
-      if (auto broken = check_blanks(item, required, std::format("{}[{}]", path, index++), false)) {
+      if (auto broken = check_blanks(item, required, std::format("{}[{}]", path, index++), place::item)) {
         return broken;
       }
     }
@@ -412,7 +466,7 @@ auto check_needs_blanks(json::value const& root) -> refusal {
   for (auto const entry : *needs) {
     auto const path = std::format("needs[{}].limits", index++);
     if (auto const limits = entry.at_key("limits")) {
-      if (auto broken = check_blanks(*limits, *required, path, true)) {
+      if (auto broken = check_blanks(*limits, *required, path, place::limits)) {
         return broken;
       }
     }
@@ -420,23 +474,49 @@ auto check_needs_blanks(json::value const& root) -> refusal {
   return std::nullopt;
 }
 
-// Writes @p element with every blank replaced by the input's string.
-auto write_filled(json::writer& out, json::value const& element, json::value const& input) -> bool {
+// Writes the list a blank takes, within its bounds.
+auto write_list(json::writer& out, json::value const& given) -> bool {
+  auto const list = given.get_array();
+  if (!list) {
+    return false;
+  }
+  std::size_t count = 0;
+  out.begin_array();
+  for (auto const item : *list) {
+    auto const text = item.get<std::string_view>();
+    if (++count > blank_list_size || !text || text->empty() || text->size() > blank_string_bytes) {
+      return false;
+    }
+    out.value(*text);
+  }
+  out.end_array();
+  return count != 0;
+}
+
+// Writes @p element with every blank replaced by the input's string or list. A false answer leaves the fault in
+// @p fault.
+auto write_filled(json::writer& out, json::value const& element, json::value const& input, std::string& fault) -> bool {
   if (auto const members = element.get_object()) {
     if (auto const named = element.at_key(blank_key)) {
-      auto const field = named->get<std::string_view>();
-      auto const given = input.at_key(field.value_or(""));
-      auto const text  = field && given ? std::optional{given->get<std::string_view>()} : std::nullopt;
-      if (!text || !*text) {
+      auto const field = named->get<std::string_view>().value_or("");
+      auto const given = input.at_key(field);
+      if (!given) {
         return false;
       }
-      out.value(**text);
-      return true;
+      if (auto const text = given->get<std::string_view>()) {
+        out.value(*text);
+        return true;
+      }
+      if (write_list(out, *given)) {
+        return true;
+      }
+      fault = std::format("{} has to hold 1 to {} strings, each of 1 to {} bytes", field, blank_list_size, blank_string_bytes);
+      return false;
     }
     out.begin_object();
     for (auto const [key, value] : *members) {
       out.key(key);
-      if (!write_filled(out, value, input)) {
+      if (!write_filled(out, value, input, fault)) {
         return false;
       }
     }
@@ -446,7 +526,7 @@ auto write_filled(json::writer& out, json::value const& element, json::value con
   if (auto const list = element.get_array()) {
     out.begin_array();
     for (auto const item : *list) {
-      if (!write_filled(out, item, input)) {
+      if (!write_filled(out, item, input, fault)) {
         return false;
       }
     }
@@ -645,6 +725,8 @@ auto parse_bundle_manifest(std::string_view text, std::string_view convert_comma
       broken = check_gates(element);
     } else if (key == "slots") {
       broken = check_slots(element);
+    } else if (key == "activities") {
+      broken = check_activities(element);
     } else {
       return invalid(std::format("unknown manifest key '{}'", key));
     }
@@ -677,12 +759,34 @@ auto parse_bundle_manifest(std::string_view text, std::string_view convert_comma
       return invalid(std::move(*broken));
     }
   }
+  // Held to a surface that an engine without them does not serve: it leaves such a run waiting rather than ending it.
+  if (auto const own = top.at_key("activities").and_then([](json::value v) { return v.get_array(); });
+      own && own->begin() != own->end() && !takes_bundle_activities(manifest.engine_version_)) {
+    return invalid("activities need engine_version lua-5.5-v15 or later");
+  }
   auto compact = json::minify(top);
   if (!compact) {
     return invalid(std::format("manifest cannot be canonicalized: {}", compact.error().message()));
   }
   manifest.manifest_json_ = std::move(*compact);
   return manifest;
+}
+
+auto declared_activities(std::string_view manifest_json) -> std::vector<std::pair<std::string, std::string>> {
+  auto       found    = std::vector<std::pair<std::string, std::string>>{};
+  auto const manifest = json::document::parse(manifest_json);
+  if (!manifest) {
+    return found;
+  }
+  if (auto const list = manifest->at_key("activities").and_then([](json::value v) { return v.get_array(); })) {
+    for (auto const entry : *list) {
+      auto const text = [&entry](std::string_view key) {
+        return std::string{entry.at_key(key).and_then([](json::value v) { return v.get<std::string_view>(); }).value_or("")};
+      };
+      found.emplace_back(text("name"), text("module"));
+    }
+  }
+  return found;
 }
 
 auto fill_options(std::string_view manifest_json, std::string_view input_json) -> std::expected<std::string, std::string> {
@@ -773,10 +877,12 @@ auto fill_blanks(std::span<const store::capability_grant> needs, std::string_vie
       return std::unexpected("the bundle's needs or the input is not JSON");
     }
     json::writer out;
-    auto const   written = write_filled(out, limits->root(), input->root());
+    auto         fault   = std::string{};
+    auto const   written = write_filled(out, limits->root(), input->root(), fault);
     auto         text    = written ? out.finish() : decltype(out.finish()){};
     if (!written || !text) {
-      return std::unexpected(std::format("the input does not fill the blanks of the grant of {}", grant.capability_));
+      return std::unexpected(std::format("the input does not fill the blanks of the grant of {}{}{}", grant.capability_,
+                                         fault.empty() ? "" : ": ", fault));
     }
     grant.limits_json_ = std::move(*text);
   }

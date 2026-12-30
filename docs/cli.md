@@ -97,7 +97,8 @@ ignored:
 }
 ```
 
-Every field but `authorized_principals` is required, and may be empty (`[]`
+Every field but `authorized_principals` and
+[`activities`](#activities-of-a-bundles-own) is required, and may be empty (`[]`
 or `{}`). A missing one is named.
 
 | Field | Holds | What the engine does with it |
@@ -117,6 +118,7 @@ or `{}`). A missing one is named.
 | `children` | `name@version` references: the bundles its runs start | [refuses a child](#children-of-a-bundle) that is not listed |
 | `effects` | `{"writes": [text], "never": [text]}` | keeps them |
 | `slots` | `{"name", "input", "output"}` entries with unique names: places a project's own code can fill | from `lua-5.5-v13`, checks that `input` and `output` are [contracts](#contracts), and holds [a call of the slot](#slots) to them |
+| `activities` (optional) | `{"name", "module", "surface"}` entries: files of the bundle that are [Lua activities](#activities-of-a-bundles-own) | runs the file when the bundle's workflow calls the name, in a host that allows it |
 
 The entry has to stay inside the bundle directory. Installing is idempotent
 over the whole frozen tuple: the source and the manifest. A
@@ -203,7 +205,7 @@ input as it was sent.
 #### Blanks
 
 In the `limits` of an entry of `needs`, `{"from_input": "<field>"}` stands for
-a value that each start takes from its input:
+a value that each start takes from its input, a string or a list of strings:
 
 ```json
 { "capability": "files.read", "limits": { "root": { "from_input": "work" }, "also": [{ "from_input": "cache" }] } }
@@ -211,8 +213,11 @@ a value that each start takes from its input:
 
 A blank is an object with that one member, anywhere inside `limits`, also in
 an array, but not in place of `limits`. The field it names has to be in
-`input_contract.required` with the type `string`; anything else is refused when
-the bundle is installed. A start fills the blanks from the checked input, before
+`input_contract.required` with the type `string` or `array`; anything else is
+refused when the bundle is installed. A list is put where the blank is, so a
+blank that names an `array` can't be an item of an array. At a start the list
+has to hold 1 to 64 strings, each of 1 to 4096 bytes, or the start is
+`invalid_argument`. A start fills the blanks from the checked input, before
 the host's grant policy sees the grants, and the run holds the filled values: a
 capability never sees a blank. The stored manifest, and so
 [`bundle.get`](protocol.md#bundleget), keeps the blanks. The engine does not
@@ -332,6 +337,13 @@ refuse it as an unknown option, and a call without it is recorded as before.
 `lua-5.5-v13` is v12 plus [slots](#slots), and is always served:
 `workflow.has_slot(name)`, `workflow.slot(key, name, input [, options])` and
 `workflow.try_slot` with the same arguments.
+
+`lua-5.5-v15` is v13 plus `hash`, and is always served. It keeps that set of
+functions: a surface with a lower number defined later is not part of it. `hash.sha256(text)`
+returns the SHA-256 (FIPS 180-4) of the string's bytes as 64 lowercase
+hexadecimal characters. It takes a string and nothing else, gives the same
+answer on every evaluation, and is charged to the instruction budget by the
+bytes it reads, as the other library functions are.
 
 The engine's own binary registers no activities, so its runs can complete,
 interact, hold and release. A run that schedules an activity waits in
@@ -666,6 +678,9 @@ nothing changes on the workflow side. The `lua-activity`
 - the standard library of `lua-5.5-v5`, `json` and `regex`; no `io`, `os`,
   clock or randomness except through capabilities.
 
+`lua-5.5-activity-v2` is v1 plus `hash.sha256`, as
+[`lua-5.5-v15`](#host-surfaces) has it.
+
 The code's return value is the activity's result. An error it raises with a
 string `code` is its failure, retryable only if it says `retryable = true`;
 any other error is `activity_error`, not retryable. The `code`,
@@ -712,6 +727,60 @@ daemon): under `drain`, the effect log is written from the draining thread,
 so a call made after a drain returns waits for the next one. `drain` also renews
 no lease while a call's code runs: an attempt that outlives its lease under
 `drain` is claimed a second time, and the pass fails.
+
+#### Activities of a bundle's own
+
+A bundle may bring [Lua activities](#lua-activities) as files of its own, so
+that its workflow needs no step from the host. The manifest names them:
+
+```json
+"activities": [{ "name": "rank", "module": "steps.rank", "surface": "lua-5.5-activity-v2" }]
+```
+
+- `name` is what the workflow calls: 1 to 64 characters of `a-z`, `0-9` and
+  `_`, so no contract of a host's has it;
+- `module` is one of the bundle's own [modules](#lua-modules), here
+  `steps/rank.lua`; neither the entry nor a host's module;
+- `surface` is the version of the activity functions it was written for.
+
+A bundle has at most 16, and its `engine_version` has to be `lua-5.5-v15` or
+later: an engine that does not know `activities` does not serve that surface,
+so on a shared database it leaves such a run waiting instead of ending it. Each
+file has to parse, or the bundle is not installed. The workflow calls
+one as it calls any activity, with the same options:
+`workflow.activity("go", "rank", input_json)`, or `workflow.try_activity`. It
+is recorded as an activity of type `bundle_step@1`, so a replay reads its
+result and runs no code, and a capability sees that type in its context and can
+tell the bundle's code from the host's activities. The name means something in
+the runs of that bundle only: a child calls its own.
+
+The code is what a Lua activity is: a fresh sandbox for each attempt,
+`capability.call` over the grants of the run and nothing else, `require` of the
+definition's modules, 64 MiB and 100 million instructions, and retries call by
+call. It is part of the bundle, so of its [content digest](#content-digest),
+and a change needs a new version. At most 4 attempts of bundles' activities run
+at once in a process.
+
+A failure's message begins with `step <name>:`. An error of the code then gives
+the module and line (`step rank: steps.rank:2: …`), and a limit is named with
+its number (`step rank: the activity's instruction limit of 100000000 was
+reached`). The input of a call is wrapped once, so it may nest 255 deep.
+
+**A host has to allow it** with `runtime_options::runs_bundle_activities_`,
+which is off by default, since the code may call any capability its run holds,
+with any input the grant admits. Where it is off, a start of such a bundle is
+refused with `bundle_activities_refused`, and a child's call of one fails with
+that code. That ends the run also through `workflow.try_activity`, as
+`step_unavailable` does: neither is a failure of the step for the workflow to
+handle, and the error carries `fatal: true`. `centurion-workflow` allows it, and registers no capability.
+
+**A stand-in.** A host that tries a workflow, over a database of its own, may
+set `runtime_options::bundle_activity_stand_in_`. The runtime asks it before
+each attempt, with the claim, the activity's name and what the workflow gave
+it; it returns the attempt's outcome, or nothing to let the file's code run. One
+that throws fails the attempt with `stand_in_failed` and what it said.
+The bundle, its digest and the recorded call are the same either way. No
+manifest, start, command or daemon operation can set one.
 
 ### Slots
 

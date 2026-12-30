@@ -510,6 +510,21 @@ public:
   }
 };
 
+// Fails with an error of its own that carries a member named `fatal`.
+class full_disk_handler final : public centurion::engine::extension::activity_handler {
+public:
+  auto execute(centurion::engine::async::task_scope& /*owned_work*/, centurion::engine::activity::activity_context /*context*/)
+      -> centurion::engine::async::task<centurion::engine::activity::execution_result> override {
+    co_return centurion::engine::activity::execution_result{
+        .status_        = centurion::engine::activity::execution_status::failed,
+        .result_json_   = std::nullopt,
+        .error_class_   = "disk_full",
+        .error_message_ = "full",
+        .error_json_    = R"({"code":"disk_full","message":"full","retryable":false,"fatal":true})",
+        .retry_after_   = std::nullopt};
+  }
+};
+
 } // namespace
 
 TEST_CASE("stopping the scheduler releases the leases of the attempts it interrupts", "[runtime][scheduling][lease]") {
@@ -1140,4 +1155,45 @@ TEST_CASE("a child run is held to its own bundle's pools", "[runtime][pool][bund
   auto const without = finished({});
   CHECK(without.status_ == st::run_status::failed);
   CHECK(without.error_json_.value_or("").find("pool_unavailable") != std::string::npos);
+}
+
+TEST_CASE("try_activity returns a host activity's error that carries fatal, live and on replay", "[runtime][try_activity]") {
+  namespace ext = centurion::engine::extension;
+  workspace  space;
+  auto       executor   = centurion::engine::async::thread_executor{};
+  auto       registry   = std::make_shared<ext::registry>();
+  auto const digest     = std::string(64, 'a');
+  auto const descriptor = ext::activity_descriptor{.namespace_               = "test",
+                                                   .name_                    = "write",
+                                                   .contract_version_        = 1,
+                                                   .input_schema_digest_     = digest,
+                                                   .result_schema_digest_    = digest,
+                                                   .result_nullable_         = false,
+                                                   .effect_                  = st::activity_effect::pure,
+                                                   .required_capabilities_   = {},
+                                                   .max_concurrent_attempts_ = 4};
+  REQUIRE(registry->register_extension(descriptor, [] { return std::make_unique<full_disk_handler>(); }, executor).has_value());
+  REQUIRE(registry->authorize(descriptor.qualified_name(), {}).has_value());
+  auto options        = space.options();
+  options.extensions_ = registry;
+  auto opened         = rt::runtime::open(std::move(options));
+  REQUIRE(opened.has_value());
+  auto& host = *opened;
+
+  auto const run = rt::start_script_run(
+      host, rt::script_start{.source_         = R"lua(local value, failure = workflow.try_activity("write", "test.write@1", "{}")
+workflow.complete(json.encode({ code = json.decode(failure).code })))lua",
+                             .name_           = "write",
+                             .engine_version_ = "lua-5.5-v13",
+                             .input_json_     = "{}",
+                             .principal_      = "local"});
+  REQUIRE(run.has_value());
+  auto const done = host.run_until_settled(run->id_, std::chrono::seconds{10});
+  REQUIRE(done.has_value());
+  REQUIRE(done->run_.has_value());
+  CHECK(done->run_->status_ == st::run_status::completed);
+  CHECK(done->run_->result_json_ == std::optional<std::string>{R"({"code":"disk_full"})"});
+  auto const replayed = host.replay(run->id_);
+  REQUIRE(replayed.has_value());
+  CHECK(replayed->verdict_ == centurion::engine::workflow::replay_verdict::consistent);
 }

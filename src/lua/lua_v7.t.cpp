@@ -203,3 +203,16 @@ return workflow.complete(json.encode({{ refused = not ok }})))lua",
     CHECK(completed_with(refused) == R"({"refused":true})");
   }
 }
+
+// An activity's error is the host's own JSON and may carry any member. Only a bundle's own step reads one as `fatal`.
+TEST_CASE("a recorded activity error with a fatal member is still a value of try_activity", "[lua][v7][try_activity]") {
+  for (auto const api : {lua::host_api::durable_v7, lua::host_api::durable_v13, lua::host_api::durable_v15}) {
+    for (auto const* fatal : {"true", "false"}) {
+      auto const error = std::format(R"({{"code":"disk_full","message":"full","retryable":false,"fatal":{}}})", fatal);
+      auto const run   = evaluate(R"lua(local value, failure = workflow.try_activity("fetch", "media.fetch@1", "{}")
+workflow.complete(json.encode({ code = json.decode(failure).code, value = value == nil })))lua",
+                                  {recorded(store::activity_status::failed, std::nullopt, error)}, api);
+      CHECK(completed_with(run) == R"({"code":"disk_full","value":true})");
+    }
+  }
+}

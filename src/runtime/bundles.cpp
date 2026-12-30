@@ -5,6 +5,7 @@ module centurion.engine.runtime;
 import std;
 import centurion.engine.crypto;
 import centurion.engine.json;
+import centurion.engine.lua;
 import centurion.engine.async;
 
 namespace centurion::engine::runtime {
@@ -554,6 +555,10 @@ auto calls_slots(std::string_view engine_version) -> bool {
   return surface_number(engine_version) >= 13U;
 }
 
+auto takes_bundle_activities(std::string_view engine_version) -> bool {
+  return surface_number(engine_version) >= 15U;
+}
+
 auto valid_module_name(std::string_view name) -> bool {
   return !name.empty() && name.size() <= 128U && std::ranges::all_of(name, [](char c) {
     return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.';
@@ -684,6 +689,16 @@ auto install_bundle(store::bundle_repository& bundles, bundle_manifest manifest,
       return std::unexpected(std::move(modules.error()));
     }
     manifest.modules_ = std::move(*modules);
+  }
+  // An activity of the bundle's own is one of its own files: not the entry, and not a module of the host's.
+  for (auto const& [name, module] : declared_activities(manifest.manifest_json_)) {
+    auto const own = std::ranges::find(manifest.modules_, module, &store::definition_module::name_);
+    if (own == manifest.modules_.end() || std::ranges::contains(host_modules, module, &lua_module::name_)) {
+      return invalid(std::format("activities names module '{}', which is not one of the bundle's own files", module));
+    }
+    if (auto broken = lua::check_activity_source(own->source_, module)) {
+      return invalid(std::format("activity {}: {}", name, *broken));
+    }
   }
   auto installed = bundles.install(store::install_workflow_bundle_request{
       .id_           = identifiers(),
@@ -1026,6 +1041,13 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
   }
   if (auto admitted_grants = host.admit_grants(request.principal_, *needs); !admitted_grants) {
     return std::unexpected(std::move(admitted_grants.error()));
+  }
+
+  // Not recorded under the request: it is the host's to set right.
+  if (!host.runs_bundle_activities() && !declared_activities(bundle.identity_.manifest_json_).empty()) {
+    return std::unexpected(error(error_code::refused,
+                                 "bundle_activities_refused\nthe bundle has Lua activities of its own, which this host "
+                                 "does not run"));
   }
 
   // The host's check is asked last, of a start that is otherwise admitted: a question holds it.

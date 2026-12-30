@@ -20,6 +20,7 @@ module;
 module centurion.engine.lua;
 
 import :sandbox;
+import centurion.engine.crypto;
 import centurion.engine.json;
 import std;
 
@@ -804,6 +805,30 @@ auto encode_json_value(lua_State* state, int index) -> std::string {
   auto        encoded = std::string(text, length);
   lua_pop(state, 1);
   return encoded;
+}
+
+namespace {
+
+// `hash.sha256(text)`: the SHA-256 of the string's bytes, as lowercase hexadecimal. A number is no string here.
+auto hash_sha256(lua_State* state) -> int {
+  luaL_checktype(state, 1, LUA_TSTRING);
+  std::size_t length{};
+  auto const* bytes = lua_tolstring(state, 1, &length);
+  // The C++ string is gone before Lua allocates, so a memory error jumps over nothing.
+  char digest[64];
+  std::ranges::copy(crypto::sha256_hex(std::string_view{bytes, length}), digest);
+  lua_pushlstring(state, digest, sizeof digest);
+  return 1;
+}
+
+} // namespace
+
+auto open_hash(lua_State* state) -> int {
+  lua_createtable(state, 0, 1);
+  push_metered(state, hash_sha256);
+  lua_setfield(state, -2, "sha256");
+  lua_setglobal(state, "hash");
+  return 0;
 }
 
 auto open_v5(lua_State* state) -> int {

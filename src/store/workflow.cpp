@@ -1121,6 +1121,41 @@ ORDER BY s.name
   }
 }
 
+auto workflow_repository::bundle_activities(std::string_view run_id) const -> std::expected<std::vector<bundle_activity>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a bundle's activities from a closed database"));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT json_extract(e.value, '$.name'), json_extract(e.value, '$.module'), json_extract(e.value, '$.surface')
+FROM workflow_runs r
+INNER JOIN workflow_bundles b ON b.definition_id = r.definition_id
+INNER JOIN workflow_bundle_manifests m ON m.bundle_id = b.id
+INNER JOIN json_each(m.manifest_json, '$.activities') e
+WHERE r.id = ?1
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, run_id, "bind run id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  auto found = std::vector<bundle_activity>{};
+  while (true) {
+    auto const step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      return found;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read the activities of a run's bundle"));
+    }
+    found.push_back(bundle_activity{.name_    = optional_text(query.get(), 0).value_or(std::string{}),
+                                    .module_  = optional_text(query.get(), 1).value_or(std::string{}),
+                                    .surface_ = optional_text(query.get(), 2).value_or(std::string{})});
+  }
+}
+
 auto workflow_repository::usable_slots(std::string_view run_id) const -> std::expected<std::vector<usable_slot>, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot read slots from a closed database"));

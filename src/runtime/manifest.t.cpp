@@ -563,8 +563,9 @@ TEST_CASE("a blank names a required string field of the input", "[runtime][manif
          .required_ = R"({"work":"string","units":"array","count":"number","more":{"type":"object","fields":{"required":{}}}})",
          .needs_    = needs});
   };
-  for (auto const limits : {R"({"root":{"from_input":"work"}})", R"({"allow":["a",{"from_input":"work"}]})",
-                            R"({"root":{"path":{"from_input":"work"},"root_run":true}})"}) {
+  for (auto const limits :
+       {R"({"root":{"from_input":"work"}})", R"({"allow":["a",{"from_input":"work"}]})", R"({"programs":{"from_input":"units"}})",
+        R"({"root":{"path":{"from_input":"work"},"root_run":true}})"}) {
     auto const parsed = rt::parse_bundle_manifest(with(limits));
     INFO((parsed ? std::string_view{} : parsed.error().message()));
     CHECK(parsed.has_value());
@@ -573,10 +574,11 @@ TEST_CASE("a blank names a required string field of the input", "[runtime][manif
       std::pair{R"({"worktree":{"from_input":"project"}})",
                 "needs[1].limits.worktree: from_input names project, which input_contract.required does not have"},
       std::pair{R"({"programs":[{"from_input":"units"}]})",
-                "needs[1].limits.programs[0]: from_input names units, an array; a blank takes a string"},
+                "needs[1].limits.programs[0]: from_input names units, a list, which can't be an item of an array"},
       std::pair{R"({"a":{"b":{"from_input":"count"}}})",
-                "needs[1].limits.a.b: from_input names count, a number; a blank takes a string"},
-      std::pair{R"({"a":{"from_input":"more"}})", "needs[1].limits.a: from_input names more, an object; a blank takes a string"},
+                "needs[1].limits.a.b: from_input names count, a number; a blank takes a string or a list of strings"},
+      std::pair{R"({"a":{"from_input":"more"}})",
+                "needs[1].limits.a: from_input names more, an object; a blank takes a string or a list of strings"},
       std::pair{R"({"worktree":{"from_input":"work","or":"x"}})",
                 "needs[1].limits.worktree: from_input takes one field name and no other member"},
       std::pair{R"({"worktree":{"from_input":["work"]}})",
