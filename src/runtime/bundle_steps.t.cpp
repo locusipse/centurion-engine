@@ -8,6 +8,7 @@ import centurion.engine.activity;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.json;
+import centurion.engine.lua;
 import centurion.engine.runtime;
 import centurion.engine.scheduler;
 import centurion.engine.store;
@@ -174,6 +175,11 @@ auto rows(rt::runtime& host, std::string_view sql) -> std::vector<std::string> {
 
 constexpr auto ranked = std::string_view{
     R"({"first":1,"id":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","second":2,"twice":42})"};
+
+auto evaluate_into(workflow::evaluator evaluator, workflow::evaluation_context context,
+                   std::optional<workflow::evaluation_result>& result) -> centurion::engine::async::task<void> {
+  result = co_await evaluator(std::move(context));
+}
 
 } // namespace
 
@@ -477,21 +483,30 @@ workflow.complete(json.encode({ went_on = true }))
   CHECK(done.error_json_.value_or("").contains("bundle_activities_refused"));
 }
 
+// Evaluated on this thread: the parser's recursion at its deepest does not fit a runtime thread's stack under a sanitizer.
 TEST_CASE("a step's input nested to the limit is refused where it is called", "[runtime][bundle_step][failure]") {
-  auto const space = workspace{};
-  write_bundle(space, {.main_ = R"lua(local deep = string.rep("[", 256) .. string.rep("]", 256)
+  auto evaluator = centurion::engine::lua::make_evaluator(
+      centurion::engine::lua::host_api::durable_v15,
+      centurion::engine::lua::contract_resolver{[](std::string_view) { return centurion::engine::lua::contract_lookup{}; }},
+      centurion::engine::lua::sandbox_limits{});
+  REQUIRE(evaluator.has_value());
+  auto context                = workflow::evaluation_context{};
+  context.definition_.source_ = R"lua(local deep = string.rep("[", 256) .. string.rep("]", 256)
 workflow.complete(workflow.activity("go", "rank", deep))
-)lua"});
-  auto host = open(std::make_shared<seen>());
-  REQUIRE(install(host, space).has_value());
-  auto const run = start(host, "ranked");
-  REQUIRE(run.has_value());
-  auto const done = settle(host, run->id_);
-  CHECK(done.status_ == st::run_status::failed);
-  INFO(done.error_json_.value_or(""));
-  CHECK(done.error_json_.value_or("").contains("invalid_argument"));
-  CHECK(done.error_json_.value_or("").contains("nested too deep"));
-  CHECK(rows(host, "SELECT count(*) FROM activities") == std::vector<std::string>{"0"});
+)lua";
+  context.run_.input_json_    = "{}";
+  context.bundle_activities_  = {"rank"};
+  auto executor               = centurion::engine::async::manual_executor{};
+  auto scope                  = centurion::engine::async::task_scope{executor};
+  auto result                 = std::optional<workflow::evaluation_result>{};
+  REQUIRE(scope.spawn(evaluate_into(*evaluator, std::move(context), result)));
+  CHECK(scope.join().failures_.empty());
+  REQUIRE(result.has_value());
+  CHECK(result->status_ == workflow::evaluation_status::failed);
+  auto const error = result->error_json_.value_or("");
+  INFO(error);
+  CHECK(error.contains("invalid_argument"));
+  CHECK(error.contains("nested too deep"));
 }
 
 TEST_CASE("a stand-in that throws fails the step with what it said", "[runtime][bundle_step][stand_in]") {
