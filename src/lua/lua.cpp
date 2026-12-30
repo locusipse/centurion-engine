@@ -1612,6 +1612,13 @@ auto evaluate_with(workflow::evaluation_context& context, evaluation_state& exec
     }
   }
 
+  if (since(api, host_api::durable_v15)) {
+    lua_pushcfunction(state, sandbox::open_hash);
+    if (lua_pcall(state, 0, 0, 0) != LUA_OK) {
+      return failure_result("lua_memory_limit", {}, memory_failure(limits));
+    }
+  }
+
   lua_createtable(state, 0,
                   api == host_api::completion_v0                               ? 1
                   : api == host_api::durable_v1                                ? 3
@@ -1950,6 +1957,8 @@ auto engine_version(host_api api) noexcept -> std::string_view {
     return "lua-5.5-v12";
   case host_api::durable_v13:
     return "lua-5.5-v13";
+  case host_api::durable_v15:
+    return "lua-5.5-v15";
   }
   std::unreachable();
 }
@@ -2165,9 +2174,10 @@ struct activity_setup {
   activity_state*                              activity_{};
   const std::vector<store::definition_module>* modules_{};
   std::string_view                             input_json_{};
+  bool                                         hash_{}; // Whether the surface has `hash`.
 };
 
-// Sets `capability`, `require` and `input`, the activity's input decoded. Argument 1 is the `activity_setup`.
+// Sets `capability`, `require`, `hash` from the second surface, and `input`, the activity's input decoded. Argument 1 is the `activity_setup`.
 auto prepare_activity(lua_State* state) -> int {
   auto const& setup = *static_cast<const activity_setup*>(lua_touserdata(state, 1));
   lua_createtable(state, 0, 1);
@@ -2175,6 +2185,9 @@ auto prepare_activity(lua_State* state) -> int {
   lua_pushcclosure(state, call_capability, 1);
   lua_setfield(state, -2, "call");
   lua_setglobal(state, "capability");
+  if (setup.hash_) {
+    sandbox::open_hash(state);
+  }
   install_require(state, *setup.modules_);
   sandbox::push_json_text(state, setup.input_json_, "the activity's input");
   lua_setglobal(state, "input");
@@ -2308,7 +2321,7 @@ auto cut_error_text(std::string_view text) -> std::string {
 }
 
 auto serves_activity_surface(std::string_view surface) noexcept -> bool {
-  return surface == activity_surface_v1;
+  return surface == activity_surface_v1 || surface == activity_surface_v2;
 }
 
 auto run_activity(const store::lua_activity_code& code, std::string_view input_json, const activity_bridge& bridge,
@@ -2334,7 +2347,10 @@ auto run_activity(const store::lua_activity_code& code, std::string_view input_j
     return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
   }
   activity_state activity{.bridge_ = std::addressof(bridge), .result_json_ = std::nullopt, .unclear_ = std::nullopt};
-  auto const setup = activity_setup{.activity_ = std::addressof(activity), .modules_ = &code.modules_, .input_json_ = input_json};
+  auto const setup = activity_setup{.activity_   = std::addressof(activity),
+                                    .modules_    = &code.modules_,
+                                    .input_json_ = input_json,
+                                    .hash_       = code.surface_ == activity_surface_v2};
   lua_pushcfunction(state, prepare_activity);
   lua_pushlightuserdata(state, const_cast<activity_setup*>(std::addressof(setup)));
   if (auto const prepared = lua_pcall(state, 1, 0, 0); prepared != LUA_OK) {

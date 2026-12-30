@@ -120,6 +120,13 @@ export enum class host_api {
    * a slot the run can't call, or whose copy is missing or changed, fails the run through either.
    */
   durable_v13,
+  /**
+   * @brief V13 plus a hash function, for `lua-5.5-v15`.
+   *
+   * Adds `hash.sha256(text)`: the SHA-256 (FIPS 180-4) of a string's bytes as 64 lowercase hexadecimal characters,
+   * charged by the bytes it reads. The number 14 is kept for another surface.
+   */
+  durable_v15,
 };
 
 /**
@@ -207,9 +214,12 @@ export auto make_contract_resolver(const extension::registry& source, std::unord
 /// and `require` of the activity's modules. Versioned apart from the workflow surfaces.
 export inline constexpr std::string_view activity_surface_v1{"lua-5.5-activity-v1"};
 
+/// The second Lua activity surface: the first plus `hash.sha256`, as `lua-5.5-v15` has it.
+export inline constexpr std::string_view activity_surface_v2{"lua-5.5-activity-v2"};
+
 /// Whether this build runs activities written for @p surface.
 /// @param surface An activity surface name.
-/// @return `true` for `lua-5.5-activity-v1`.
+/// @return `true` for `lua-5.5-activity-v1` and `lua-5.5-activity-v2`.
 export [[nodiscard]] auto serves_activity_surface(std::string_view surface) noexcept -> bool;
 
 /// A Lua activity's ceilings, per attempt. Larger than a workflow evaluation's: an activity does work, a workflow

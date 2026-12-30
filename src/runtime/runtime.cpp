@@ -986,6 +986,8 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   auto v12_resolver = v5_resolver;
   // `lua-5.5-v13` is v12 plus slots, with the same resolver.
   auto v13_resolver = v5_resolver;
+  // `lua-5.5-v15` is v13 plus `hash`, with the same resolver.
+  auto v15_resolver = v5_resolver;
   if (auto registered =
           register_lua(lua::host_api::durable_v5, lua::make_evaluator(lua::host_api::durable_v5, std::move(v5_resolver)), false);
       !registered) {
@@ -1029,6 +1031,12 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   }
   if (auto registered = register_lua(lua::host_api::durable_v13,
                                      lua::make_evaluator(lua::host_api::durable_v13, std::move(v13_resolver)), false);
+      !registered) {
+    return std::unexpected(std::move(registered.error()));
+  }
+
+  if (auto registered = register_lua(lua::host_api::durable_v15,
+                                     lua::make_evaluator(lua::host_api::durable_v15, std::move(v15_resolver)), false);
       !registered) {
     return std::unexpected(std::move(registered.error()));
   }

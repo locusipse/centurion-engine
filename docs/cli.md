@@ -333,6 +333,12 @@ refuse it as an unknown option, and a call without it is recorded as before.
 `workflow.has_slot(name)`, `workflow.slot(key, name, input [, options])` and
 `workflow.try_slot` with the same arguments.
 
+`lua-5.5-v15` is v13 plus `hash`, and is always served: `hash.sha256(text)`
+returns the SHA-256 (FIPS 180-4) of the string's bytes as 64 lowercase
+hexadecimal characters. It takes a string and nothing else, gives the same
+answer on every evaluation, and is charged to the instruction budget by the
+bytes it reads, as the other library functions are.
+
 The engine's own binary registers no activities, so its runs can complete,
 interact, hold and release. A run that schedules an activity waits in
 `waiting_activity` until a process that serves that activity's type and
@@ -665,6 +671,9 @@ nothing changes on the workflow side. The `lua-activity`
 - `require(name)` over its modules and the host's;
 - the standard library of `lua-5.5-v5`, `json` and `regex`; no `io`, `os`,
   clock or randomness except through capabilities.
+
+`lua-5.5-activity-v2` is v1 plus `hash.sha256`, as
+[`lua-5.5-v15`](#host-surfaces) has it.
 
 The code's return value is the activity's result. An error it raises with a
 string `code` is its failure, retryable only if it says `retryable = true`;

@@ -87,5 +87,9 @@ auto push_regex_table(lua_State* state) -> void;
 /// under `lua_pcall` so running out of memory while opening is an ordinary evaluation failure.
 auto open_v5(lua_State* state) -> int;
 
+/// Sets the global `hash`, of `lua-5.5-v15` and `lua-5.5-activity-v2`. A `lua_CFunction`, run under `lua_pcall` as
+/// `open_v5` is.
+auto open_hash(lua_State* state) -> int;
+
 } // namespace centurion::engine::lua::sandbox
 /// @endcond
