@@ -227,6 +227,13 @@ export struct usable_slot {
   bool fault_{};
 };
 
+/** @brief A Lua activity a bundle's manifest names among its own files. */
+export struct bundle_activity {
+  std::string name_;    /**< What a workflow calls it. */
+  std::string module_;  /**< The bundle's file, as a module. */
+  std::string surface_; /**< The version of the Lua activity functions it was written for. */
+};
+
 /** @brief Input for atomically creating a run and its first history event. */
 export struct new_workflow_run {
   std::string                id_;                    /**< New run identifier. */
@@ -741,6 +748,12 @@ public:
    * @return The copies with their contracts, sorted by slot, or a store error.
    */
   [[nodiscard]] auto usable_slots(std::string_view run_id) const -> std::expected<std::vector<usable_slot>, error>;
+  /**
+   * @brief Read the Lua activities the manifest of a run's own bundle names.
+   * @param run_id Run identifier.
+   * @return Them, empty when the run is of no bundle or its manifest names none, or a store error.
+   */
+  [[nodiscard]] auto bundle_activities(std::string_view run_id) const -> std::expected<std::vector<bundle_activity>, error>;
   /**
    * @brief Read the capability grants a run holds.
    * @param run_id Run identifier.

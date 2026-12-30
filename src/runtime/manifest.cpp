@@ -5,6 +5,7 @@ module centurion.engine.runtime;
 import std;
 import centurion.engine.crypto;
 import centurion.engine.json;
+import centurion.engine.lua;
 
 namespace centurion::engine::runtime {
 
@@ -318,6 +319,46 @@ auto check_slots(json::value const& element) -> refusal {
     }
     return std::nullopt;
   });
+}
+
+// The most Lua activities one bundle has of its own.
+constexpr auto max_bundle_activities = std::size_t{16};
+
+// Whether a workflow may call an activity of the bundle's own by @p name: nothing with a namespace or a version, so no
+// contract of a host's is called so.
+auto activity_name(std::string_view name) -> bool {
+  return !name.empty() && name.size() <= 64 &&
+         std::ranges::all_of(name, [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; });
+}
+
+auto check_activities(json::value const& element) -> refusal {
+  constexpr auto required = std::array<std::string_view, 3>{"name", "module", "surface"};
+  if (auto const list = element.get_array()) {
+    auto count = std::size_t{0};
+    for (auto const entry : *list) {
+      static_cast<void>(entry);
+      ++count;
+    }
+    if (count > max_bundle_activities) {
+      return std::format("activities holds at most {} entries", max_bundle_activities);
+    }
+  }
+  return check_entries(element, "activities", "name", required, {},
+                       [](json::value const& entry, std::string const& what) -> refusal {
+                         if (!activity_name(entry.at_key("name")->get<std::string_view>().value_or(""))) {
+                           return std::format("{}.name must be 1 to 64 characters of a-z, 0-9 and '_'", what);
+                         }
+                         auto const module = entry.at_key("module")->get<std::string_view>();
+                         if (!module || !valid_module_name(*module)) {
+                           return std::format("{}.module must name one of the bundle's files as a module", what);
+                         }
+                         auto const surface = entry.at_key("surface")->get<std::string_view>();
+                         if (!surface || !lua::serves_activity_surface(*surface)) {
+                           return std::format("{}.surface {} is not a version of the Lua activity functions this engine serves",
+                                              what, surface.value_or("(not a string)"));
+                         }
+                         return std::nullopt;
+                       });
 }
 
 // What a call of each slot is given and returns, as contracts. Asked of a bundle that can call one: an earlier
@@ -684,6 +725,8 @@ auto parse_bundle_manifest(std::string_view text, std::string_view convert_comma
       broken = check_gates(element);
     } else if (key == "slots") {
       broken = check_slots(element);
+    } else if (key == "activities") {
+      broken = check_activities(element);
     } else {
       return invalid(std::format("unknown manifest key '{}'", key));
     }
@@ -716,12 +759,32 @@ auto parse_bundle_manifest(std::string_view text, std::string_view convert_comma
       return invalid(std::move(*broken));
     }
   }
+  // Their files are modules, which a surface before `lua-5.5-v10` does not freeze.
+  if (auto const own = top.at_key("activities").and_then([](json::value v) { return v.get_array(); });
+      own && own->begin() != own->end() && !loads_modules(manifest.engine_version_)) {
+    return invalid("activities need engine_version lua-5.5-v10 or later");
+  }
   auto compact = json::minify(top);
   if (!compact) {
     return invalid(std::format("manifest cannot be canonicalized: {}", compact.error().message()));
   }
   manifest.manifest_json_ = std::move(*compact);
   return manifest;
+}
+
+auto activity_modules(std::string_view manifest_json) -> std::vector<std::string> {
+  auto       modules  = std::vector<std::string>{};
+  auto const manifest = json::document::parse(manifest_json);
+  if (!manifest) {
+    return modules;
+  }
+  if (auto const list = manifest->at_key("activities").and_then([](json::value v) { return v.get_array(); })) {
+    for (auto const entry : *list) {
+      auto const module = entry.at_key("module").and_then([](json::value v) { return v.get<std::string_view>(); });
+      modules.emplace_back(module.value_or(""));
+    }
+  }
+  return modules;
 }
 
 auto fill_options(std::string_view manifest_json, std::string_view input_json) -> std::expected<std::string, std::string> {

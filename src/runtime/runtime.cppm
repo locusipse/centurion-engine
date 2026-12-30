@@ -161,6 +161,17 @@ export struct child_content {
   bool kept_host_modules_{};
 };
 
+/// One attempt of a bundle's own Lua activity, as a host's stand-in is asked about it.
+export struct bundle_activity_attempt {
+  activity::activity_context const& context_;    ///< The claim: the run, the activity with its command key, the attempt.
+  std::string_view                  name_;       ///< The name the bundle's manifest gives it.
+  std::string_view                  input_json_; ///< What the workflow gave the call.
+};
+
+/// A host's stand-in for bundles' own Lua activities: the attempt's outcome, or nothing to let the bundle's code run.
+/// It is asked from the threads the attempts start on, more than one at a time, and must not block for long.
+export using bundle_activity_stand_in = std::function<std::optional<activity::execution_result>(bundle_activity_attempt const&)>;
+
 /// What a host is asked about before a root bundle run may start.
 export struct start_subject {
   std::string_view                         run_id_;         ///< The run, before it exists.
@@ -223,6 +234,15 @@ export struct runtime_options {
   /// Whether a start may give code for slots. Off by default: a host that turns it on approves the code before it
   /// passes it on, as its `start_check_` also sees it. Runs that already hold code run it either way.
   bool accepts_slot_code_{};
+  /// Whether the code a bundle names in its manifest's `activities` may run. Off by default: that code calls the run's
+  /// capabilities as it likes, within their grants. Off, a start of such a bundle is refused with
+  /// `bundle_activities_refused`, and so is each such call of a child.
+  bool runs_bundle_activities_{};
+  /// Asked before each attempt of a bundle's own activity, in place of which it may answer; empty, the code runs. For
+  /// a host that runs a workflow to try it, over a database of its own. Nothing a bundle, a start or a caller of the
+  /// daemon gives can set it, and the bundle, its digest and the recorded call are the same with it. It needs
+  /// `runs_bundle_activities_`.
+  bundle_activity_stand_in bundle_activity_stand_in_{};
 };
 
 /// Whether a run has stopped needing the engine: it is terminal, or waits on something outside it
@@ -473,6 +493,8 @@ public:
   /// Whether the host has a `runtime_options::start_check_`.
   /// @return Whether it has one.
   [[nodiscard]] auto checks_starts() const -> bool;
+  /// @return Whether bundles' own activities may run (`runtime_options::runs_bundle_activities_`).
+  [[nodiscard]] auto runs_bundle_activities() const -> bool;
   /// @return Whether a start may give code for slots (`runtime_options::accepts_slot_code_`).
   [[nodiscard]] auto accepts_slot_code() const -> bool;
 
@@ -555,6 +577,11 @@ export [[nodiscard]] auto loads_modules(std::string_view engine_version) -> bool
 /// @param engine_version A host surface.
 /// @return `true` from `lua-5.5-v13`.
 auto calls_slots(std::string_view engine_version) -> bool;
+
+/// The modules a stored manifest names as the bundle's own activities.
+/// @param manifest_json A checked manifest.
+/// @return One for each entry of `activities`.
+auto activity_modules(std::string_view manifest_json) -> std::vector<std::string>;
 
 /// Whether @p name is a valid module name: 1 to 128 characters of `a-z`, `0-9`, `_` and `.`.
 /// @param name The name.

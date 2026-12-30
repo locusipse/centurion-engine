@@ -97,7 +97,8 @@ ignored:
 }
 ```
 
-Every field but `authorized_principals` is required, and may be empty (`[]`
+Every field but `authorized_principals` and
+[`activities`](#activities-of-a-bundles-own) is required, and may be empty (`[]`
 or `{}`). A missing one is named.
 
 | Field | Holds | What the engine does with it |
@@ -117,6 +118,7 @@ or `{}`). A missing one is named.
 | `children` | `name@version` references: the bundles its runs start | [refuses a child](#children-of-a-bundle) that is not listed |
 | `effects` | `{"writes": [text], "never": [text]}` | keeps them |
 | `slots` | `{"name", "input", "output"}` entries with unique names: places a project's own code can fill | from `lua-5.5-v13`, checks that `input` and `output` are [contracts](#contracts), and holds [a call of the slot](#slots) to them |
+| `activities` (optional) | `{"name", "module", "surface"}` entries: files of the bundle that are [Lua activities](#activities-of-a-bundles-own) | runs the file when the bundle's workflow calls the name, in a host that allows it |
 
 The entry has to stay inside the bundle directory. Installing is idempotent
 over the whole frozen tuple: the source and the manifest. A
@@ -724,6 +726,49 @@ daemon): under `drain`, the effect log is written from the draining thread,
 so a call made after a drain returns waits for the next one. `drain` also renews
 no lease while a call's code runs: an attempt that outlives its lease under
 `drain` is claimed a second time, and the pass fails.
+
+#### Activities of a bundle's own
+
+A bundle may bring [Lua activities](#lua-activities) as files of its own, so
+that its workflow needs no step from the host. The manifest names them:
+
+```json
+"activities": [{ "name": "rank", "module": "steps.rank", "surface": "lua-5.5-activity-v2" }]
+```
+
+- `name` is what the workflow calls: 1 to 64 characters of `a-z`, `0-9` and
+  `_`, so no contract of a host's has it;
+- `module` is one of the bundle's own [modules](#lua-modules), here
+  `steps/rank.lua`; neither the entry nor a host's module;
+- `surface` is the version of the activity functions it was written for.
+
+A bundle has at most 16, and needs `lua-5.5-v10` or later. The workflow calls
+one as it calls any activity, with the same options:
+`workflow.activity("go", "rank", input_json)`, or `workflow.try_activity`. It
+is recorded as an activity of type `bundle_step@1`, so a replay reads its
+result and runs no code, and a capability sees that type in its context and can
+tell the bundle's code from the host's activities. The name means something in
+the runs of that bundle only: a child calls its own.
+
+The code is what a Lua activity is: a fresh sandbox for each attempt,
+`capability.call` over the grants of the run and nothing else, `require` of the
+definition's modules, 64 MiB and 100 million instructions, and retries call by
+call. It is part of the bundle, so of its [content digest](#content-digest),
+and a change needs a new version. At most 4 attempts of bundles' activities run
+at once in a process.
+
+**A host has to allow it** with `runtime_options::runs_bundle_activities_`,
+which is off by default, since the code may call any capability its run holds,
+with any input the grant admits. Where it is off, a start of such a bundle is
+refused with `bundle_activities_refused`, and a child's call of one fails with
+that code. `centurion-workflow` allows it, and registers no capability.
+
+**A stand-in.** A host that tries a workflow, over a database of its own, may
+set `runtime_options::bundle_activity_stand_in_`. The runtime asks it before
+each attempt, with the claim, the activity's name and what the workflow gave
+it; it returns the attempt's outcome, or nothing to let the file's code run.
+The bundle, its digest and the recorded call are the same either way. No
+manifest, start, command or daemon operation can set one.
 
 ### Slots
 

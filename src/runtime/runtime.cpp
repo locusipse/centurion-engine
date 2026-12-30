@@ -133,6 +133,10 @@ struct runtime::state {
   std::once_flag                            slot_started_;
   std::unique_ptr<async::thread_executor>   slot_home_;
   std::unique_ptr<async::blocking_executor> slot_threads_;
+  // And for the activities of bundles' own.
+  std::once_flag                            bundle_activities_started_;
+  std::unique_ptr<async::thread_executor>   bundle_home_;
+  std::unique_ptr<async::blocking_executor> bundle_threads_;
   // Values of finished capability calls whose record isn't the value, for retries in this process.
   capability::value_memory                       values_;
   runtime_options                                options_;
@@ -472,6 +476,101 @@ struct internals {
                                     *s.lua_threads_);
     }
   };
+
+  // One attempt of a call of a bundle's own Lua activity: the file its manifest names, from the frozen definition.
+  class bundle_activity_handler final {
+  public:
+    static auto execute(runtime::state& s, activity::activity_context context) -> async::task<activity::execution_result> {
+      auto*      store  = store_executor(s);
+      auto const run_id = context.claim_.activity_.run_id_;
+      auto       name   = std::string{};
+      auto       input  = std::optional<std::string>{};
+      if (auto const call = json::document::parse(context.claim_.activity_.input_json_)) {
+        if (auto const named = call->root().at_key("step")) {
+          name = std::string{named->get<std::string_view>().value_or("")};
+        }
+        if (auto const given = call->root().at_key("input")) {
+          if (auto compact = json::minify(*given)) {
+            input = std::move(*compact);
+          }
+        }
+      }
+      auto declared = co_await on_store(store, [&] { return s.workflows_->bundle_activities(run_id); });
+      if (!declared) {
+        co_return failed("effect_log_unavailable", "the bundle's activities can't be read", true);
+      }
+      auto const own = std::ranges::find(*declared, name, &store::bundle_activity::name_);
+      if (own == declared->end() || !input) {
+        co_return failed("step_unavailable", std::format("the run's bundle has no activity {}", name.substr(0, 64)), false);
+      }
+      if (!s.options_.runs_bundle_activities_) {
+        co_return failed("bundle_activities_refused", "this host runs no code of a bundle's own as an activity", false);
+      }
+      if (s.options_.bundle_activity_stand_in_) {
+        auto answer = s.options_.bundle_activity_stand_in_(
+            bundle_activity_attempt{.context_ = context, .name_ = name, .input_json_ = *input});
+        if (answer) {
+          co_return std::move(*answer);
+        }
+      }
+
+      auto definition = co_await on_store(store, [&] { return definition_of(s, run_id); });
+      if (!definition) {
+        co_return failed("effect_log_unavailable", "the run's definition can't be read", true);
+      }
+      auto const file = std::ranges::find(definition->modules_, own->module_, &store::definition_module::name_);
+      if (file == definition->modules_.end()) {
+        co_return failed("step_unavailable", std::format("activity {}: the bundle has no module {}", name, own->module_), false);
+      }
+      auto calls = co_await on_store(store, [&] { return calls_for(s, context.claim_, context.cancellation_, store); });
+      if (!calls) {
+        co_return failed("effect_log_unavailable", std::string(calls.error().message()), true);
+      }
+      auto const offered =
+          store::lua_activity_code{.surface_ = own->surface_, .source_ = file->source_, .modules_ = definition->modules_};
+      auto const& activity_id = context.claim_.activity_.id_;
+      auto        pinned = co_await on_store(store, [&] { return s.effects_->pin_lua_code(activity_id, offered, s.clock_()); });
+      if (!pinned) {
+        co_return failed("effect_log_unavailable",
+                         std::format("the activity's code can't be pinned: {}", pinned.error().message()), true);
+      }
+      auto settings = co_await calls->settings();
+      if (!settings) {
+        co_return failed("effect_log_unavailable", "the run's effect settings can't be read", true);
+      }
+
+      std::call_once(s.bundle_activities_started_, [&s] {
+        s.bundle_home_    = std::make_unique<async::thread_executor>();
+        s.bundle_threads_ = std::make_unique<async::blocking_executor>(async::blocking_executor_config{
+            .worker_count_ = bundle_activity_concurrency, .queue_capacity_ = bundle_activity_concurrency});
+      });
+      auto attempt                         = context;
+      attempt.claim_.activity_.input_json_ = *input;
+      co_return co_await lua_handler::run_pinned(attempt, std::move(*pinned), lua::activity_limits{}, std::move(*calls),
+                                                 std::move(settings), *s.bundle_home_, *s.bundle_threads_);
+    }
+
+  private:
+    static auto definition_of(runtime::state& s, std::string const& run_id) -> std::optional<store::workflow_definition> {
+      auto run = s.workflows_->run(run_id);
+      if (!run || !*run) {
+        return std::nullopt;
+      }
+      auto definition = s.workflows_->definition((**run).definition_id_);
+      if (!definition || !*definition) {
+        return std::nullopt;
+      }
+      return std::move(**definition);
+    }
+  };
+
+  static auto run_bundle_activity(runtime::state& s, activity::activity_context context)
+      -> async::task<activity::execution_result> {
+    return bundle_activity_handler::execute(s, std::move(context));
+  }
+
+  // All bundle activities of one process share this many attempts at once.
+  static constexpr std::size_t bundle_activity_concurrency = 4;
 
   // One attempt of a call of a slot: the run's copy of the code, held to the slot's contracts.
   class slot_handler final {
@@ -1054,6 +1153,19 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
     return std::unexpected(error(error_code::registration, std::string(registered.error().message())));
   }
 
+  // The activity every call of a bundle's own Lua activity is.
+  if (auto registered = s.activity_registry_.register_activity(activity::activity_registration{
+          .activity_type_ = "bundle_step@1",
+          .effect_        = store::activity_effect::idempotent,
+          .handler_ = [state = std::addressof(s)](activity::activity_context context) -> async::task<activity::execution_result> {
+            return internals::run_bundle_activity(*state, std::move(context));
+          },
+          .max_running_ = internals::bundle_activity_concurrency,
+      });
+      !registered) {
+    return std::unexpected(error(error_code::registration, std::string(registered.error().message())));
+  }
+
   auto workflow_worker = workflow::workflow_worker::create(
       *s.workflows_, *s.activities_, s.evaluators_, s.clock_, s.identifiers_, s.interactions_.get(),
       workflow::workflow_worker_options{.worker_id_        = s.options_.worker_id_,
@@ -1534,6 +1646,10 @@ auto runtime::admit_grants(std::string_view principal, std::span<const store::ca
 
 auto runtime::checks_starts() const -> bool {
   return static_cast<bool>(_state->options_.start_check_);
+}
+
+auto runtime::runs_bundle_activities() const -> bool {
+  return _state->options_.runs_bundle_activities_;
 }
 
 auto runtime::accepts_slot_code() const -> bool {

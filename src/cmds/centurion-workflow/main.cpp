@@ -20,9 +20,11 @@ auto main(int argc, char** argv) -> int {
   if (exporting) {
     logging::set_sink(telemetry::log_sink());
   }
-  auto const status =
-      centurion::engine::cmd::centurion_workflow::run(std::span<char const* const>(argv, static_cast<std::size_t>(argc)),
-                                                      centurion::engine::runtime::runtime_options{}, std::cout, std::cerr);
+  // This binary registers no capability, so a bundle's own activity can compute and nothing more.
+  auto options                    = centurion::engine::runtime::runtime_options{};
+  options.runs_bundle_activities_ = true;
+  auto const status               = centurion::engine::cmd::centurion_workflow::run(
+      std::span<char const* const>(argv, static_cast<std::size_t>(argc)), std::move(options), std::cout, std::cerr);
   if (exporting) {
     logging::set_sink({});
     telemetry::install({});

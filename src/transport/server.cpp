@@ -826,7 +826,7 @@ auto from_runtime(runtime::error const& failed) -> failure {
       return failure{.code_ = wire::status::resource_exhausted, .message_ = reason, .details_json_ = "{}"};
     }
     auto refusal = invalid(reason);
-    if (code == "manifest_form" || code == "slot_not_accepted") {
+    if (code == "manifest_form" || code == "slot_not_accepted" || code == "bundle_activities_refused") {
       refusal.details_json_ = std::format(R"({{"reason":"{}"}})", code);
     }
     return refusal;

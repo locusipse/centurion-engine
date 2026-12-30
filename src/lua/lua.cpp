@@ -150,6 +150,8 @@ struct evaluation_state {
   bool pool_uses_{}; // the options take `uses`
   // The slots the run can call, from `durable_v13`.
   std::span<const std::string> slots_{};
+  // The Lua activities the run's own bundle names.
+  std::span<const std::string> bundle_activities_{};
   // Recorded timers, consumed in order like activities.
   std::span<const workflow::recorded_timer> timers_{};
   std::vector<workflow::timer_command>      replayed_timers_{};
@@ -646,6 +648,9 @@ enum class scheduling : std::uint8_t { activity, try_activity, slot, try_slot };
 // The activity type of a call of a slot. The run's copy of the code is found by the slot's name in its input.
 constexpr std::string_view slot_activity_type = "slot@1";
 
+// The activity type of a call of a bundle's own Lua activity. No contract's name lacks a namespace.
+constexpr std::string_view bundle_activity_type = "bundle_step@1";
+
 auto schedule_activity(lua_State* state, scheduling kind) -> int {
   const auto  as_value = kind == scheduling::try_activity || kind == scheduling::try_slot;
   const auto  is_slot  = kind == scheduling::slot || kind == scheduling::try_slot;
@@ -693,6 +698,20 @@ auto schedule_activity(lua_State* state, scheduling kind) -> int {
     }
     input_json = std::move(*written);
   }
+  // A name the run's own bundle gives a file of its is that file, whatever a host registered.
+  const auto own    = std::string_view(activity_type, activity_type_length);
+  const auto is_own = !is_slot && std::ranges::contains(evaluation.bundle_activities_, own);
+  if (is_own) {
+    centurion::engine::json::writer call;
+    call.begin_object().key("step").value(own).key("input").value(parsed_input->root()).end_object();
+    auto written = call.finish();
+    if (!written) {
+      return luaL_error(state, "%s input cannot be written", name);
+    }
+    input_json = std::move(*written);
+  }
+  // Code of the run's own, a slot's or the bundle's, is no contract of the host's.
+  const auto  is_code = is_slot || is_own;
   std::string retry_policy_json{R"json({"max_attempts":1})json"};
   if (evaluation.call_options_ && !lua_isnoneornil(state, 4)) {
     std::string message;
@@ -709,9 +728,11 @@ auto schedule_activity(lua_State* state, scheduling kind) -> int {
   }
   workflow::activity_command command{
       .command_key_   = std::string(command_key, command_key_length),
-      .activity_type_ = is_slot ? std::string{slot_activity_type} : std::string(activity_type, activity_type_length),
-      // A slot's code is a Lua activity: its attempts repeat safely, each call following its own rule.
-      .effect_                     = is_slot ? store::activity_effect::idempotent : store::activity_effect::pure,
+      .activity_type_ = is_slot  ? std::string{slot_activity_type}
+                        : is_own ? std::string{bundle_activity_type}
+                                 : std::string(activity_type, activity_type_length),
+      // Such code is a Lua activity: its attempts repeat safely, each call following its own rule.
+      .effect_                     = is_code ? store::activity_effect::idempotent : store::activity_effect::pure,
       .idempotency_key_            = std::nullopt,
       .reconciliation_policy_json_ = "{}",
       .late_result_policy_json_    = "{}",
@@ -731,7 +752,7 @@ auto schedule_activity(lua_State* state, scheduling kind) -> int {
     // A genuinely new scheduling decision: resolve effect and contract from the live registry. Neither the
     // workflow source nor caller input ever supplies these fields, so a script cannot downgrade an unsafe
     // contract to `pure` or invent a contract row for an unauthorized extension.
-    if (evaluation.contract_resolver_ && !is_slot) {
+    if (evaluation.contract_resolver_ && !is_code) {
       auto lookup = (*evaluation.contract_resolver_)(command.activity_type_);
       if (!lookup.registered_) {
         evaluation.error_json_ =
@@ -751,7 +772,7 @@ auto schedule_activity(lua_State* state, scheduling kind) -> int {
   }
 
   const auto& recorded = evaluation.activities_[ordinal];
-  if (evaluation.contract_resolver_ && !is_slot) {
+  if (evaluation.contract_resolver_ && !is_code) {
     // Replay trusts the recorded row rather than re-resolving: an extension uninstalled or redefined since
     // this run was first scheduled must never change what that already-committed decision meant.
     command.effect_      = recorded.effect_;
@@ -1590,8 +1611,9 @@ auto memory_failure(const sandbox_limits& limits, std::string_view position = {}
 
 auto evaluate_with(workflow::evaluation_context& context, evaluation_state& execution, host_api api, sandbox_limits limits)
     -> workflow::evaluation_result {
-  execution.api_   = api;
-  execution.slots_ = context.slots_;
+  execution.api_               = api;
+  execution.slots_             = context.slots_;
+  execution.bundle_activities_ = context.bundle_activities_;
   allocator_state allocation{.limit_ = limits.memory_bytes_};
   auto*           state = lua_newstate(limited_allocate, std::addressof(allocation), workflow_hash_seed);
   if (!state) {
@@ -2177,7 +2199,8 @@ struct activity_setup {
   bool                                         hash_{}; // Whether the surface has `hash`.
 };
 
-// Sets `capability`, `require`, `hash` from the second surface, and `input`, the activity's input decoded. Argument 1 is the `activity_setup`.
+// Sets `capability`, `require`, `hash` from the second surface, and `input`, the activity's input decoded. Argument 1 is the
+// `activity_setup`.
 auto prepare_activity(lua_State* state) -> int {
   auto const& setup = *static_cast<const activity_setup*>(lua_touserdata(state, 1));
   lua_createtable(state, 0, 1);
@@ -2347,10 +2370,10 @@ auto run_activity(const store::lua_activity_code& code, std::string_view input_j
     return failed_outcome("resource_exhausted", "the activity's memory limit was reached", true);
   }
   activity_state activity{.bridge_ = std::addressof(bridge), .result_json_ = std::nullopt, .unclear_ = std::nullopt};
-  auto const setup = activity_setup{.activity_   = std::addressof(activity),
-                                    .modules_    = &code.modules_,
-                                    .input_json_ = input_json,
-                                    .hash_       = code.surface_ == activity_surface_v2};
+  auto const     setup = activity_setup{.activity_   = std::addressof(activity),
+                                        .modules_    = &code.modules_,
+                                        .input_json_ = input_json,
+                                        .hash_       = code.surface_ == activity_surface_v2};
   lua_pushcfunction(state, prepare_activity);
   lua_pushlightuserdata(state, const_cast<activity_setup*>(std::addressof(setup)));
   if (auto const prepared = lua_pcall(state, 1, 0, 0); prepared != LUA_OK) {

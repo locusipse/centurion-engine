@@ -584,6 +584,20 @@ auto return_interrupted_run(store::workflow_repository& repository, const store:
   return true;
 }
 
+// The names of the Lua activities the run's own bundle has.
+auto bundle_activity_names(store::workflow_repository& workflows, std::string_view run_id)
+    -> std::expected<std::vector<std::string>, store::error> {
+  auto declared = workflows.bundle_activities(run_id);
+  if (!declared) {
+    return std::unexpected(std::move(declared.error()));
+  }
+  std::vector<std::string> names;
+  for (auto& activity : *declared) {
+    names.push_back(std::move(activity.name_));
+  }
+  return names;
+}
+
 // The names of the slots a run can call.
 auto callable_slots(store::workflow_repository& workflows, std::string_view run_id)
     -> std::expected<std::vector<std::string>, store::error> {
@@ -610,6 +624,7 @@ struct workflow_worker::execution_state {
   std::vector<liveness_decision>      liveness_journal_;
   recorded_children                   children_;
   std::vector<std::string>            slots_;
+  std::vector<std::string>            bundle_activities_;
   evaluator_registration              registration_;
   std::shared_ptr<std::atomic_size_t> active_;
   std::stop_source                    control_stop_;
@@ -771,6 +786,10 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
     if (!slots) {
       return std::unexpected(error(error_code::store, std::string(slots.error().message())));
     }
+    auto own_activities = bundle_activity_names(*_repository, candidate.id_);
+    if (!own_activities) {
+      return std::unexpected(error(error_code::store, std::string(own_activities.error().message())));
+    }
     const auto claimed_at = _clock();
     auto       claimed    = _repository->transition_run(store::run_transition{
         .run_id_             = candidate.id_,
@@ -797,17 +816,18 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
       return std::unexpected(error(error_code::store, std::string(claimed.error().message())));
     }
     auto state               = std::make_shared<execution_state>(execution_state{
-        .definition_       = std::move(**definition),
-        .run_              = std::move(*claimed),
-        .history_          = std::move(*history),
-        .activities_       = std::move(*activities),
-        .interactions_     = std::move(interactions),
-        .liveness_journal_ = std::move(*journal),
-        .children_         = std::move(*children),
-        .slots_            = std::move(*slots),
-        .registration_     = std::move(*registration),
-        .active_           = _runtime->active_,
-        .control_stop_     = {},
+        .definition_        = std::move(**definition),
+        .run_               = std::move(*claimed),
+        .history_           = std::move(*history),
+        .activities_        = std::move(*activities),
+        .interactions_      = std::move(interactions),
+        .liveness_journal_  = std::move(*journal),
+        .children_          = std::move(*children),
+        .slots_             = std::move(*slots),
+        .bundle_activities_ = std::move(*own_activities),
+        .registration_      = std::move(*registration),
+        .active_            = _runtime->active_,
+        .control_stop_      = {},
     });
     state->lease_expires_at_ = claimed_at + _options.evaluation_lease_;
     {
@@ -890,18 +910,19 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
   evaluation_result    result;
   try {
     result = co_await state->registration_.handler_(evaluation_context{
-        .definition_       = state->definition_,
-        .run_              = state->run_,
-        .history_          = state->history_,
-        .activities_       = state->activities_,
-        .interactions_     = state->interactions_,
-        .cancellation_     = state->control_stop_.get_token(),
-        .liveness_journal_ = state->liveness_journal_,
-        .child_groups_     = state->children_.groups_,
-        .detached_starts_  = state->children_.starts_,
-        .timers_           = state->children_.timers_,
-        .signals_          = state->children_.signals_,
-        .slots_            = state->slots_,
+        .definition_        = state->definition_,
+        .run_               = state->run_,
+        .history_           = state->history_,
+        .activities_        = state->activities_,
+        .interactions_      = state->interactions_,
+        .cancellation_      = state->control_stop_.get_token(),
+        .liveness_journal_  = state->liveness_journal_,
+        .child_groups_      = state->children_.groups_,
+        .detached_starts_   = state->children_.starts_,
+        .timers_            = state->children_.timers_,
+        .signals_           = state->children_.signals_,
+        .slots_             = state->slots_,
+        .bundle_activities_ = state->bundle_activities_,
     });
     result = validate_result(std::move(result));
   } catch (const std::exception&) {
@@ -1423,6 +1444,10 @@ auto replay(store::workflow_repository& workflows, store::activity_repository& a
   if (!slots) {
     co_return std::unexpected(error(error_code::store, std::string(slots.error().message())));
   }
+  auto own_activities = bundle_activity_names(workflows, (**run).id_);
+  if (!own_activities) {
+    co_return std::unexpected(error(error_code::store, std::string(own_activities.error().message())));
+  }
   auto evaluated_definition = std::move(**definition);
   if (source) {
     evaluated_definition.source_ = std::move(*source);
@@ -1430,18 +1455,19 @@ auto replay(store::workflow_repository& workflows, store::activity_repository& a
   evaluation_result result;
   try {
     result = co_await registration->handler_(evaluation_context{
-        .definition_       = evaluated_definition,
-        .run_              = **run,
-        .history_          = *history,
-        .activities_       = *recorded_activities,
-        .interactions_     = recorded_interactions,
-        .cancellation_     = {},
-        .liveness_journal_ = *journal,
-        .child_groups_     = recorded_children->groups_,
-        .detached_starts_  = recorded_children->starts_,
-        .timers_           = recorded_children->timers_,
-        .signals_          = recorded_children->signals_,
-        .slots_            = std::move(*slots),
+        .definition_        = evaluated_definition,
+        .run_               = **run,
+        .history_           = *history,
+        .activities_        = *recorded_activities,
+        .interactions_      = recorded_interactions,
+        .cancellation_      = {},
+        .liveness_journal_  = *journal,
+        .child_groups_      = recorded_children->groups_,
+        .detached_starts_   = recorded_children->starts_,
+        .timers_            = recorded_children->timers_,
+        .signals_           = recorded_children->signals_,
+        .slots_             = std::move(*slots),
+        .bundle_activities_ = std::move(*own_activities),
     });
     result = validate_result(std::move(result));
   } catch (...) {

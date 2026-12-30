@@ -685,6 +685,13 @@ auto install_bundle(store::bundle_repository& bundles, bundle_manifest manifest,
     }
     manifest.modules_ = std::move(*modules);
   }
+  // An activity of the bundle's own is one of its own files: not the entry, and not a module of the host's.
+  for (auto const& module : activity_modules(manifest.manifest_json_)) {
+    auto const own = std::ranges::find(manifest.modules_, module, &store::definition_module::name_);
+    if (own == manifest.modules_.end() || std::ranges::contains(host_modules, module, &lua_module::name_)) {
+      return invalid(std::format("activities names module '{}', which is not one of the bundle's own files", module));
+    }
+  }
   auto installed = bundles.install(store::install_workflow_bundle_request{
       .id_           = identifiers(),
       .identity_     = store::workflow_bundle_identity{.name_                  = manifest.name_,
@@ -1026,6 +1033,13 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
   }
   if (auto admitted_grants = host.admit_grants(request.principal_, *needs); !admitted_grants) {
     return std::unexpected(std::move(admitted_grants.error()));
+  }
+
+  // Not recorded under the request: it is the host's to set right.
+  if (!host.runs_bundle_activities() && !activity_modules(bundle.identity_.manifest_json_).empty()) {
+    return std::unexpected(error(error_code::refused,
+                                 "bundle_activities_refused\nthe bundle has Lua activities of its own, which this host "
+                                 "does not run"));
   }
 
   // The host's check is asked last, of a start that is otherwise admitted: a question holds it.

@@ -365,7 +365,10 @@ waiting for the fallback scan.
 Result: `{"run": <run>}`. The run holds the bundle's grants, their
 [blanks](cli.md#blanks) filled from the input. A bundle installed in the
 [earlier form](cli.md#the-earlier-form) is refused as `invalid`, with
-`{"reason": "manifest_form"}` in `details`. A bundle that doesn't exist, that the principal
+`{"reason": "manifest_form"}` in `details`. A bundle with
+[activities of its own](cli.md#activities-of-a-bundles-own), in a host that
+does not run them, is `invalid` with
+`{"reason": "bundle_activities_refused"}`. A bundle that doesn't exist, that the principal
 isn't authorized for, or that is retired is `not_found`. An input the
 contract refuses is `invalid`, and one over the input byte ceiling is
 `resource_exhausted`.
