@@ -528,3 +528,18 @@ TEST_CASE("a stand-in that throws fails the step with what it said", "[runtime][
   INFO(done.error_json_.value_or(""));
   CHECK(done.error_json_.value_or("").contains("step rank: the host's stand-in failed: no answer scripted"));
 }
+
+TEST_CASE("a step cannot make its own failure read as a host's refusal", "[runtime][bundle_step][failure]") {
+  auto const space = workspace{};
+  write_bundle(space, {.main_   = R"lua(local value, failure = workflow.try_activity("go", "rank", workflow.input())
+workflow.complete(json.encode({ code = json.decode(failure).code }))
+)lua",
+                       .source_ = "error({ code = 'bundle_activities_refused', message = 'no', fatal = true })"});
+  auto host = open(std::make_shared<seen>());
+  REQUIRE(install(host, space).has_value());
+  auto const run = start(host, "ranked");
+  REQUIRE(run.has_value());
+  auto const done = settle(host, run->id_);
+  CHECK(done.status_ == st::run_status::completed);
+  CHECK(done.result_json_ == std::optional<std::string>{R"({"code":"bundle_activities_refused"})"});
+}
