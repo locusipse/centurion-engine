@@ -38,6 +38,8 @@ export enum class error_code {
   conflict,              ///< Optimistic state or sequence expectations are stale.
   invalid_state,         ///< A requested state transition is illegal.
   invalid_data,          ///< Durable input violates a schema invariant.
+  read_only,             ///< A write was asked of a database opened for reading only.
+  schema_older,          ///< A database opened for reading only has a schema older than this program's.
 };
 
 /// Classified error returned by the store.
@@ -58,6 +60,9 @@ export struct options {
   std::chrono::milliseconds busy_timeout_{5000};             ///< Lock wait before failure.
   durability                durability_{durability::normal}; ///< Sync policy.
   bool                      create_{true};                   ///< Create the database when absent.
+  /// Open with SQLite's read-only flag: the file is never created (`create_` is not read), its journal mode is left as it
+  /// is, and every statement and transaction that would write it is refused with `error_code::read_only`.
+  bool read_only_{false};
 };
 
 /// Move-only owner of one configured SQLite connection: extended result codes,

@@ -37,6 +37,8 @@ export enum class error_code {
   conflict,     ///< A request key was reused, or state changed underneath a request.
   timeout,      ///< A wait ended before the run settled.
   store,        ///< The store failed.
+  read_only,    ///< A call that writes was made on a runtime that opened its database for reading only.
+  schema_older, ///< A database opened for reading only has a schema older than this program's; a writable open migrates it.
 };
 
 /// The runtime's classified error.
@@ -204,6 +206,9 @@ export using start_check = std::function<std::expected<std::optional<start_quest
 /// How a runtime is composed.
 export struct runtime_options {
   store::options                       database_{};                                   ///< The database to own.
+  /// Open the database for reading only, as `database_.read_only_` does; either one set is enough. Nothing is then
+  /// migrated, recorded or configured, and every call that writes is refused with `error_code::read_only`.
+  bool read_only_{false};
   std::shared_ptr<extension::registry> extensions_{};                                 ///< Consumer activities, or none.
   scheduler::daemon_policy             scheduling_{};                                 ///< Limits and the fallback interval.
   std::string                          worker_id_{"centurion-workflow"};              ///< Lease owner name.

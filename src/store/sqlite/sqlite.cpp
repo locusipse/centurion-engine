@@ -42,6 +42,10 @@ auto code_name(error_code code) noexcept -> std::string_view {
     return "invalid_state";
   case error_code::invalid_data:
     return "invalid_data";
+  case error_code::read_only:
+    return "read_only";
+  case error_code::schema_older:
+    return "schema_older";
   }
   return "unknown";
 }

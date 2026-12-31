@@ -286,6 +286,28 @@ TEST_CASE("a database opens with WAL and foreign keys, and closes once", "[sqlit
   CHECK(connection.close().has_value());
 }
 
+TEST_CASE("a read-only connection neither creates nor writes", "[sqlite][database][read-only]") {
+  temporary_directory workspace("read-only");
+  auto const          path = workspace.path() / "engine.db";
+  CHECK_FALSE(sqlite::database::open(sqlite::options{.path_ = path, .read_only_ = true}).has_value());
+  CHECK_FALSE(std::filesystem::exists(path));
+  REQUIRE(sqlite::execute_sql(open_database(path).native_handle(), "create table t (v integer)", "create").has_value());
+
+  auto connection = sqlite::database::open(sqlite::options{.path_ = path, .read_only_ = true});
+  REQUIRE(connection.has_value());
+  auto* raw = connection->native_handle();
+  CHECK(query_text(raw, "select count(*) from t") == "0");
+
+  sqlite::statement written;
+  auto const        prepared = written.prepare(raw, "insert into t values (1)");
+  REQUIRE_FALSE(prepared.has_value());
+  CHECK(prepared.error().code() == sqlite::error_code::read_only);
+  sqlite::writer_transaction transaction(raw);
+  auto const                 begun = transaction.begin("begin a write");
+  REQUIRE_FALSE(begun.has_value());
+  CHECK(begun.error().code() == sqlite::error_code::read_only);
+}
+
 TEST_CASE("a named in-memory database is shared by its connections", "[sqlite][database][memory]") {
   // Both spellings SQLite offers for one in-memory database several connections share: the
   // memdb VFS (a name starting with '/') and a shared-cache memory URI. Neither can be in WAL
