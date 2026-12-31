@@ -117,6 +117,66 @@ public:
   }
 };
 
+auto answered() -> cap::call_outcome {
+  return cap::capability_result{.value_ = json::document::parse("{}").value(), .recorded_ = json::document::parse("{}").value()};
+}
+
+auto capability_named(std::string name, cap::call_default rule) -> cap::capability_descriptor {
+  return cap::capability_descriptor{.name_                 = std::move(name),
+                                    .version_              = 1,
+                                    .input_schema_digest_  = "in",
+                                    .output_schema_digest_ = "out",
+                                    .limits_schema_digest_ = "limits",
+                                    .default_              = rule,
+                                    .implementation_       = "fake"};
+}
+
+// What `gate.wait` and `send.now` saw, shared with the test.
+struct steps {
+  std::atomic_int  waits_{};
+  std::atomic_int  sends_{};
+  std::atomic_bool released_{};
+  bool             until_stopped_{}; // the first wait ends when its attempt is stopped, not when released
+};
+
+// `gate.wait`: the first call takes no notice of a stop until it is let go; every later one answers at once.
+class gate_wait final : public cap::capability {
+  cap::capability_descriptor _descriptor{capability_named("gate.wait", cap::call_default::run_again)};
+  std::shared_ptr<steps>     _steps;
+
+public:
+  explicit gate_wait(std::shared_ptr<steps> seen) : _steps(std::move(seen)) {
+  }
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+  auto call(cap::capability_context context, json::value, json::value) -> async::task<cap::call_outcome> override {
+    if (_steps->waits_.fetch_add(1) == 0) {
+      while (_steps->until_stopped_ ? !context.cancellation_.stop_requested() : !_steps->released_.load()) {
+        co_await async::sleep_for(5ms, std::stop_token{});
+      }
+    }
+    co_return answered();
+  }
+};
+
+// `send.now` (once): counts its calls.
+class send_now final : public cap::capability {
+  cap::capability_descriptor _descriptor{capability_named("send.now", cap::call_default::once)};
+  std::shared_ptr<steps>     _steps;
+
+public:
+  explicit send_now(std::shared_ptr<steps> seen) : _steps(std::move(seen)) {
+  }
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+  auto call(cap::capability_context, json::value, json::value) -> async::task<cap::call_outcome> override {
+    ++_steps->sends_;
+    co_return answered();
+  }
+};
+
 auto descriptor_of(std::string name, st::activity_effect effect) -> ext::activity_descriptor {
   return ext::activity_descriptor{.namespace_               = "test",
                                   .name_                    = std::move(name),
@@ -157,6 +217,27 @@ auto status_of(rt::runtime& host, std::string const& run) -> st::run_status {
 }
 
 constexpr auto end_leases = "UPDATE activities SET lease_expires_at = 1 WHERE status = 'running'";
+
+// A step that waits, then sends once.
+auto wait_then_send(rt::runtime_options options, std::shared_ptr<steps> const& seen) -> rt::runtime_options {
+  auto registry = std::make_shared<ext::registry>();
+  REQUIRE(registry
+              ->register_lua_activity(descriptor_of("send", st::activity_effect::idempotent),
+                                      ext::lua_activity_source{.surface_      = "lua-5.5-activity-v1",
+                                                               .source_       = "capability.call('gate.wait', {})\n"
+                                                                                "return capability.call('send.now', {})",
+                                                               .modules_      = {},
+                                                               .memory_bytes_ = 0,
+                                                               .instructions_ = 0})
+              .has_value());
+  REQUIRE(registry->authorize("test.send@1", {}).has_value());
+  options.extensions_   = registry;
+  options.capabilities_ = {std::make_shared<gate_wait>(seen), std::make_shared<send_now>(seen)};
+  return options;
+}
+
+auto const wait_and_send_grants = std::vector<st::capability_grant>{{.capability_ = "gate.wait", .limits_json_ = "{}"},
+                                                                    {.capability_ = "send.now", .limits_json_ = "{}"}};
 
 } // namespace
 
@@ -241,4 +322,57 @@ TEST_CASE("a scheduler that cannot go on is no longer running and says why", "[r
   auto const stopped = host.stop();
   REQUIRE_FALSE(stopped.has_value());
   CHECK(stopped.error().code() == rt::error_code::shutdown);
+}
+
+TEST_CASE("an attempt whose lease ran out unnoticed starts no further call", "[runtime][lease]") {
+  auto const space   = workspace{};
+  auto const seen    = std::make_shared<steps>();
+  auto       options = wait_then_send(space.options(), seen);
+  // No heartbeat comes, so the first attempt is never told that its lease is gone.
+  options.lease_duration_     = 1h;
+  options.heartbeat_interval_ = 10min;
+  auto       host             = open(std::move(options));
+  auto const run              = start(host, "test.send@1", wait_and_send_grants);
+  REQUIRE(host.start().has_value());
+  REQUIRE(until([&] { return seen->waits_.load() == 1; }));
+
+  space.execute(end_leases);
+  CHECK(status_of(host, run) == st::run_status::completed);
+  seen->released_.store(true);
+  std::this_thread::sleep_for(500ms);
+
+  CHECK(seen->sends_.load() == 1);
+  CHECK(host.stop().has_value());
+}
+
+TEST_CASE("an attempt that was told its lease is lost starts no further call", "[runtime][lease]") {
+  auto const space     = workspace{};
+  auto const seen      = std::make_shared<steps>();
+  seen->until_stopped_ = true;
+  auto       host      = open(wait_then_send(space.options(), seen));
+  auto const run       = start(host, "test.send@1", wait_and_send_grants);
+  REQUIRE(host.start().has_value());
+  REQUIRE(until([&] { return seen->waits_.load() == 1; }));
+
+  space.execute(end_leases);
+  CHECK(status_of(host, run) == st::run_status::completed);
+  std::this_thread::sleep_for(500ms);
+
+  CHECK(seen->sends_.load() == 1);
+  CHECK(host.stop().has_value());
+}
+
+TEST_CASE("an attempt that was told to stop starts no further call", "[runtime][lease]") {
+  auto const space     = workspace{};
+  auto const seen      = std::make_shared<steps>();
+  seen->until_stopped_ = true;
+  auto host            = open(wait_then_send(space.options(), seen));
+  static_cast<void>(start(host, "test.send@1", wait_and_send_grants));
+  REQUIRE(host.start().has_value());
+  REQUIRE(until([&] { return seen->waits_.load() == 1; }));
+
+  // The lease still holds: only the stop says that the attempt is over.
+  CHECK(host.stop().has_value());
+
+  CHECK(seen->sends_.load() == 0);
 }
