@@ -596,6 +596,43 @@ WHERE id = ?2 AND status = 'running' AND last_event_sequence = ?3
   return std::move(**scheduled);
 }
 
+namespace {
+
+// Selects the row of a frozen tuple, its members bound as `bind_contract` binds them from index 1.
+constexpr std::string_view contract_of_identity = R"sql({}
+WHERE qualified_name = ?1 AND input_schema_digest = ?2 AND result_schema_digest = ?3
+  AND result_nullable = ?4 AND effect_class = ?5 AND required_capabilities_json = ?6
+  AND max_concurrent_attempts = ?7
+)sql";
+
+auto bind_contract(sqlite3* connection, sqlite3_stmt* target, int first, const activity_contract_identity& identity)
+    -> std::expected<void, error> {
+  const std::array texts{
+      std::tuple{first, std::string_view(identity.qualified_name_), std::string_view("bind contract name")},
+      std::tuple{first + 1, std::string_view(identity.input_schema_digest_), std::string_view("bind contract input digest")},
+      std::tuple{first + 2, std::string_view(identity.result_schema_digest_), std::string_view("bind contract result digest")},
+      std::tuple{first + 4, effect_name(identity.effect_), std::string_view("bind contract effect class")},
+      std::tuple{first + 5, std::string_view(identity.required_capabilities_json_),
+                 std::string_view("bind contract capabilities")},
+  };
+  for (const auto& [index, text, context] : texts) {
+    if (auto bound = bind_text(connection, target, index, text, context); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+  }
+  auto ceiling = sqlite_integer(identity.max_concurrent_attempts_, "contract concurrency ceiling");
+  if (!ceiling) {
+    return std::unexpected(std::move(ceiling.error()));
+  }
+  if (sqlite3_bind_int64(target, first + 3, identity.result_nullable_ ? 1 : 0) != SQLITE_OK ||
+      sqlite3_bind_int64(target, first + 6, *ceiling) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind activity contract identity"));
+  }
+  return {};
+}
+
+} // namespace
+
 auto activity_repository::record_contract(const record_activity_contract_request& request)
     -> std::expected<activity_contract, error> {
   if (!_database->is_open()) {
@@ -609,45 +646,12 @@ auto activity_repository::record_contract(const record_activity_contract_request
     return std::unexpected(std::move(begun.error()));
   }
 
-  const auto bind_identity = [&](sqlite3_stmt* target, int first) -> std::expected<void, error> {
-    const std::array texts{
-        std::tuple{first, std::string_view(request.identity_.qualified_name_), std::string_view("bind contract name")},
-        std::tuple{first + 1, std::string_view(request.identity_.input_schema_digest_),
-                   std::string_view("bind contract input digest")},
-        std::tuple{first + 2, std::string_view(request.identity_.result_schema_digest_),
-                   std::string_view("bind contract result digest")},
-        std::tuple{first + 4, effect_name(request.identity_.effect_), std::string_view("bind contract effect class")},
-        std::tuple{first + 5, std::string_view(request.identity_.required_capabilities_json_),
-                   std::string_view("bind contract capabilities")},
-    };
-    for (const auto& [index, text, context] : texts) {
-      if (auto bound = bind_text(connection, target, index, text, context); !bound) {
-        return std::unexpected(std::move(bound.error()));
-      }
-    }
-    auto ceiling = sqlite_integer(request.identity_.max_concurrent_attempts_, "contract concurrency ceiling");
-    if (!ceiling) {
-      return std::unexpected(std::move(ceiling.error()));
-    }
-    if (sqlite3_bind_int64(target, first + 3, request.identity_.result_nullable_ ? 1 : 0) != SQLITE_OK ||
-        sqlite3_bind_int64(target, first + 6, *ceiling) != SQLITE_OK) {
-      return std::unexpected(sqlite_error(connection, "bind activity contract identity"));
-    }
-    return {};
-  };
-
   statement existing;
-  if (auto prepared = existing.prepare(connection, std::format(R"sql({}
-WHERE qualified_name = ?1 AND input_schema_digest = ?2 AND result_schema_digest = ?3
-  AND result_nullable = ?4 AND effect_class = ?5 AND required_capabilities_json = ?6
-  AND max_concurrent_attempts = ?7
-)sql",
-                                                               contract_columns));
-      !prepared) {
+  if (auto prepared = existing.prepare(connection, std::format(contract_of_identity, contract_columns)); !prepared) {
     rollback(connection);
     return std::unexpected(std::move(prepared.error()));
   }
-  if (auto bound = bind_identity(existing.get(), 1); !bound) {
+  if (auto bound = bind_contract(connection, existing.get(), 1, request.identity_); !bound) {
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
   }
@@ -682,7 +686,7 @@ INSERT INTO activity_contracts (
     rollback(connection);
     return std::unexpected(std::move(prepared.error()));
   }
-  if (auto bound = bind_identity(insert.get(), 1); !bound) {
+  if (auto bound = bind_contract(connection, insert.get(), 1, request.identity_); !bound) {
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
   }
@@ -735,6 +739,36 @@ auto activity_repository::find_contract(std::string_view id) const -> std::expec
     return std::unexpected(std::move(recorded.error()));
   }
   return std::optional{std::move(*recorded)};
+}
+
+auto activity_repository::find_contract_id(const activity_contract_identity& identity) const
+    -> std::expected<std::optional<std::string>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a closed database"));
+  }
+  if (auto valid = validate_contract(identity); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  auto*     connection = _database->native_handle();
+  statement query;
+  if (auto prepared = query.prepare(connection, std::format(contract_of_identity, contract_columns)); !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_contract(connection, query.get(), 1, identity); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto found = sqlite3_step(query.get());
+  if (found == SQLITE_DONE) {
+    return std::optional<std::string>{};
+  }
+  if (found != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "select existing activity contract"));
+  }
+  auto recorded = read_contract_row(query.get());
+  if (!recorded) {
+    return std::unexpected(std::move(recorded.error()));
+  }
+  return std::optional{std::move(recorded->id_)};
 }
 
 auto activity_repository::unavailable_contracts(const std::vector<std::string>& resolvable_contract_ids) const

@@ -984,6 +984,38 @@ The lock lies beside the path the daemon was given. A daemon started through a
 link to the database file is not seen by a program that opens the file by its
 own path: give a daemon and its clients the same path.
 
+### Opening for reading only
+
+A program that embeds the engine can open the database so that it cannot change
+it, with `runtime_options::read_only_` (or `store::options::read_only_`, which
+`runtime::open` honours the same way). No `centurion-workflow` command does so
+yet. The path stays a plain path.
+
+- The file is opened with SQLite's read-only flag and is never created.
+- Nothing is migrated, and no daemon lock is taken or made. An older schema,
+  or a file with none, fails with `schema_older`: open it for writing to
+  migrate it. A schema this program does not know fails as a writable open
+  does.
+- Nothing is recorded: no extension contracts and no pools (`pools_` is not
+  read). A contract never recorded is no error; `check_script` and `replay`
+  run with it.
+- A call that would write fails with `read_only`: `start`, `recover`, `drain`,
+  `run_until_settled`, `signal`, `settle_start` and the run starts on the
+  runtime, the writing operations of its repositories, and `store::migrate`.
+  `runtime::read_only()` says which kind of runtime a caller has. A repository
+  call with nothing to write may answer as usual, or with its own error:
+  `fire_due_sleeps`, `settle_signal_waits`, `settle_pools` and
+  `mark_pool_worker_full` answer success when nothing is due.
+- `transport::server::start` refuses such a runtime.
+- Queries work beside a live writer and read a write-ahead log that is not
+  yet folded into the database. The database and its log are not written.
+
+SQLite shares a database in WAL mode through `<database>-shm`, which a reader
+also writes. Where the database was closed cleanly, a reader makes an empty
+`<database>-wal` and the `-shm` file beside it and leaves them. Where the
+folder cannot be written and those files are not there, the open fails with
+`open`; beside a writer's files it reads.
+
 ## Telemetry
 
 `centurion-workflow`, including `serve`, exports OpenTelemetry when its

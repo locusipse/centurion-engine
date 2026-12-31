@@ -1821,6 +1821,14 @@ public:
   [[nodiscard]] auto find_contract(std::string_view id) const -> std::expected<std::optional<activity_contract>, error>;
 
   /**
+   * @brief Find the row that froze a contract tuple, recording nothing.
+   * @param identity The tuple, as `record_contract` takes it.
+   * @return The row's identifier, empty when the tuple was never recorded, or a classified error.
+   */
+  [[nodiscard]] auto find_contract_id(const activity_contract_identity& identity) const
+      -> std::expected<std::optional<std::string>, error>;
+
+  /**
    * @brief Report persisted contracts that block non-terminal work because nothing can resolve them.
    *
    * This is a pure read: it reports what a host cannot currently dispatch without claiming, leasing,

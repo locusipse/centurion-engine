@@ -118,12 +118,17 @@ auto unusable_slots(store::workflow_bundle const& bundle, std::span<const slot_c
   return std::nullopt;
 }
 
+auto write_refused() -> error {
+  return error(error_code::read_only, "the database is open for reading only");
+}
+
 auto from_store(store::error const& failure) -> error {
-  auto const code = failure.code() == store::error_code::invalid_state  ? error_code::refused
-                    : failure.code() == store::error_code::conflict     ? error_code::conflict
-                    : failure.code() == store::error_code::not_found    ? error_code::not_found
-                    : failure.code() == store::error_code::invalid_data ? error_code::invalid
-                                                                        : error_code::store;
+  auto const code = failure.code() == store::error_code::read_only       ? error_code::read_only
+                    : failure.code() == store::error_code::invalid_state ? error_code::refused
+                    : failure.code() == store::error_code::conflict      ? error_code::conflict
+                    : failure.code() == store::error_code::not_found     ? error_code::not_found
+                    : failure.code() == store::error_code::invalid_data  ? error_code::invalid
+                                                                         : error_code::store;
   return error(code, std::string(failure.message()));
 }
 
@@ -929,6 +934,9 @@ auto read_installed_content(runtime& host, std::string_view name, std::uint64_t 
 }
 
 auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expected<store::workflow_run, error> {
+  if (host.read_only()) {
+    return std::unexpected(write_refused());
+  }
   if (request.principal_.empty() || request.request_key_.empty() || request.name_.empty()) {
     return invalid("a bundle start needs a bundle name, a principal and a request key");
   }
@@ -1112,6 +1120,9 @@ auto start_bundle_run(runtime& host, bundle_start const& request) -> std::expect
 }
 
 auto start_script_run(runtime& host, script_start const& request) -> std::expected<store::workflow_run, error> {
+  if (host.read_only()) {
+    return std::unexpected(write_refused());
+  }
   if (request.source_.empty() || request.name_.empty() || request.principal_.empty()) {
     return invalid("a script run needs a source, a name and a principal");
   }
@@ -1372,6 +1383,9 @@ auto check_script(runtime& host, std::string_view source, std::string_view engin
 
 auto runtime::settle_start(std::string_view run_id, store::start_decision decision, std::string_view principal,
                            std::string_view request_key) -> std::expected<store::workflow_run, error> {
+  if (read_only()) {
+    return std::unexpected(write_refused());
+  }
   auto const stored = [](store::error const& failed) { return std::unexpected(from_store(failed)); };
   auto const absent = [] { return std::unexpected(error(error_code::not_found, "workflow run does not exist")); };
   auto       run    = workflows().run(run_id);

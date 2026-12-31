@@ -38,6 +38,8 @@ export enum class error_code {
   conflict,              ///< Optimistic state or sequence expectations are stale.
   invalid_state,         ///< A requested state transition is illegal.
   invalid_data,          ///< Durable input violates a schema invariant.
+  read_only,             ///< A write was asked of a database opened for reading only.
+  schema_older,          ///< A database opened for reading only has a schema older than this program's.
 };
 
 /// Classified error returned by the store.
@@ -58,6 +60,10 @@ export struct options {
   std::chrono::milliseconds busy_timeout_{5000};             ///< Lock wait before failure.
   durability                durability_{durability::normal}; ///< Sync policy.
   bool                      create_{true};                   ///< Create the database when absent.
+  /// Open with SQLite's read-only flag: the file is never created (`create_` is not read) and its journal mode is left as
+  /// it is. A writing transaction, and preparing a statement that writes, are refused with `error_code::read_only`; SQL
+  /// run directly that writes fails with `error_code::sqlite`. `:memory:` is refused.
+  bool read_only_{false};
 };
 
 /// Move-only owner of one configured SQLite connection: extended result codes,
@@ -93,6 +99,10 @@ public:
   /// Returns the configured path.
   /// @return The path.
   [[nodiscard]] auto path() const noexcept -> std::filesystem::path const&;
+
+  /// Whether the connection was opened with `options::read_only_`.
+  /// @return Whether it was.
+  [[nodiscard]] auto read_only() const noexcept -> bool;
 
   /// Returns the raw connection, for repositories built on this layer. The
   /// handle keeps ownership; do not close it.

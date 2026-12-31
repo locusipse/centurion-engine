@@ -179,10 +179,27 @@ auto schema_version() -> std::uint64_t {
 }
 
 auto migrate(database& target) -> std::expected<std::size_t, error> {
+  // Before the daemon lock, which holding daemons off makes and takes.
+  if (target.read_only()) {
+    return std::unexpected(error(error_code::read_only, "migrate: the database is open for reading only"));
+  }
   return engine_migrations().and_then([&target](migrator const& migrations) {
     auto const held = hold_off_daemons(target, migrations);
     return held ? migrations.run(target) : std::unexpected(held.error());
   });
+}
+
+auto check_schema(database& target) -> std::expected<void, error> {
+  return engine_migrations()
+      .and_then([&target](migrator const& migrations) { return migrations.status(target); })
+      .and_then([&target](std::vector<sqlite::migration_status> const& status) -> std::expected<void, error> {
+        if (std::ranges::all_of(status, &sqlite::migration_status::applied_)) {
+          return {};
+        }
+        return std::unexpected(error(error_code::schema_older,
+                                     std::format("{} has an older schema than this program's; open it for writing to migrate it",
+                                                 target.path().string())));
+      });
 }
 
 } // namespace centurion::engine::store

@@ -288,7 +288,8 @@ public:
   /// @param lock The daemon lock for @p host's database, held for the server's life.
   /// @param options Where and how to listen.
   /// @return The server, or `invalid` (a bad option, a consumer operation with a bad, reserved or repeated name or
-  ///         without its handler, a socket path too long or a database without a file) or `system`.
+  ///         without its handler, a socket path too long, a database without a file or one opened for reading only) or
+  ///         `system`.
   [[nodiscard]] static auto start(runtime::runtime& host, daemon_lock const& lock, serve_options options)
       -> std::expected<server, error>;
 
