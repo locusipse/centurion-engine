@@ -140,6 +140,7 @@ auto serve(context& invocation, serve_arguments const& arguments) -> exit_code {
   // accepting and refuse new requests as retiring; drain the scheduler, bounded; then exit, which releases the lock.
   invocation.err_ << (stop_requested.load()         ? "stopping\n"
                       : listening->stop_requested() ? "stopping: daemon.stop\n"
+                      : !host->running()            ? "stopping: the scheduler ended on an error\n"
                                                     : "retiring: idle\n");
   invocation.err_.flush();
   listening->retire();

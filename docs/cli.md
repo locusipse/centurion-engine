@@ -958,6 +958,19 @@ Read-only commands always read the file directly, as the same principal. A
 daemon started with `--socket` elsewhere isn't found: client mode uses the
 default socket.
 
+### A host that was suspended
+
+Leases are read on the wall clock, so a machine that sleeps, or a process that
+is stopped, for longer than a lease (30 seconds by default, renewed every 10)
+comes back with the leases of its running attempts over. Each such attempt is
+dropped: its handler is told to stop, it commits nothing, and recovery treats
+the activity as it treats any expired lease, by its effect class. A `once`
+call that was under way is not recorded as failed, so it is unclear, and is
+parked or failed as its run says. The daemon and its other work go on.
+
+A scheduler that ends on an error moves no run. The daemon then retires and
+exits with that error, so that the next one recovers.
+
 ### Updating under a running daemon
 
 A newer program may bring a migration that the daemon still running from the

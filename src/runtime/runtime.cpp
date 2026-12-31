@@ -164,8 +164,10 @@ struct runtime::state {
   std::unique_ptr<async::thread_executor>        executor_;
   std::unique_ptr<scheduler::scheduler>          scheduler_;
   std::unique_ptr<async::task_scope>             scope_;
-  std::mutex                                     outcome_mutex_;
-  std::optional<std::string>                     scheduler_failure_;
+  // Whether the scheduler's thread runs passes: cleared when it ends on an error. Atomic, as another thread may ask.
+  std::atomic_bool           scheduling_{false};
+  std::mutex                 outcome_mutex_;
+  std::optional<std::string> scheduler_failure_;
   // Work posted to run on the scheduler's thread between passes (`post`), while the loop accepts it.
   std::mutex                        jobs_mutex_;
   std::deque<std::function<void()>> jobs_;
@@ -816,8 +818,11 @@ struct internals {
       runtime_log.error(
           "scheduler stopped on an error: no run moves until it is started again",
           {{"error_code", scheduler::code_name(result.error().code())}, log::field::local("error", result.error().message())});
-      std::scoped_lock lock(s.outcome_mutex_);
-      s.scheduler_failure_ = std::format("scheduler: {}", result.error().message());
+      {
+        std::scoped_lock lock(s.outcome_mutex_);
+        s.scheduler_failure_ = std::format("scheduler: {}", result.error().message());
+      }
+      s.scheduling_.store(false);
     }
     // Work posted before the loop stopped accepting it still runs, here, once: the loop has ended, so the connection
     // is free. From now on `post` runs work on its caller's thread.
@@ -1289,7 +1294,12 @@ auto runtime::start() -> std::expected<void, error> {
   }
   auto& s = *_state;
   if (s.scope_) {
-    return {};
+    if (s.scheduling_.load()) {
+      return {};
+    }
+    std::scoped_lock lock(s.outcome_mutex_);
+    return std::unexpected(
+        error(error_code::execution, s.scheduler_failure_.value_or("the scheduler stopped on an error; stop it first")));
   }
   if (s.immediate_) {
     if (s.immediate_->in_flight() != 0U) {
@@ -1316,7 +1326,9 @@ auto runtime::start() -> std::expected<void, error> {
     s.idleness_      = idle_state{};
   }
   s.scope_ = std::make_unique<async::task_scope>(*s.executor_);
+  s.scheduling_.store(true);
   if (!s.scope_->spawn(internals::run_scheduler(s))) {
+    s.scheduling_.store(false);
     std::scoped_lock lock(s.jobs_mutex_);
     s.jobs_accepted_ = false;
     return std::unexpected(error(error_code::execution, "the runtime scope refused the scheduler"));
@@ -1332,6 +1344,7 @@ auto runtime::stop() -> std::expected<void, error> {
   if (!s.scope_) {
     return {};
   }
+  s.scheduling_.store(false);
   s.scope_->request_stop();
   auto joined = s.scope_->join();
   s.scope_.reset();
@@ -1372,7 +1385,7 @@ auto runtime::idle() const -> idle_state {
 }
 
 auto runtime::running() const noexcept -> bool {
-  return _state && _state->scope_ != nullptr;
+  return _state && _state->scheduling_.load();
 }
 
 auto runtime::run_until_settled(std::string_view run_id, std::chrono::milliseconds timeout)
@@ -1507,7 +1520,7 @@ auto runtime::drain(std::function<store::timestamp()> clock) -> std::expected<sc
     return std::unexpected(write_refused());
   }
   auto& s = *_state;
-  if (running()) {
+  if (s.scope_) {
     return std::unexpected(
         error(error_code::execution, "drain runs passes on the calling thread; stop the scheduler's thread first"));
   }

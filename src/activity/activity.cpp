@@ -241,6 +241,31 @@ auto expected_control_fence(store::activity_repository& repository, const store:
          (**current).cancellation_generation_ != claim.activity_.cancellation_generation_;
 }
 
+// Whether @p claim stopped being this worker's to settle, asked after the store refused it: its lease ran out, as after
+// the host was suspended, or the activity was taken back, claimed again or settled by another.
+auto lease_lost(store::activity_repository& repository, const store::activity_claim& claim, const store::error& failure,
+                store::timestamp now) -> bool {
+  if (failure.code() != store::error_code::conflict && failure.code() != store::error_code::invalid_state)
+    return false;
+  auto current = repository.find(claim.activity_.id_);
+  if (!current || !*current)
+    return false;
+  auto const& held = **current;
+  return held.status_ != store::activity_status::running || held.lease_owner_ != claim.attempt_.worker_id_ ||
+         held.lease_generation_ != claim.activity_.lease_generation_ || !held.lease_expires_at_ || *held.lease_expires_at_ <= now;
+}
+
+// Says that an attempt is dropped because its lease is lost. It commits nothing; recovery decides what follows by the
+// activity's effect class.
+auto note_lost_attempt(store::activity_repository& repository, const store::activity_claim& claim, std::string_view step)
+    -> void {
+  count_lease_lost(repository, claim);
+  activity_log.warn("attempt dropped: its lease was lost", {{"run_id", claim.activity_.run_id_},
+                                                            {"activity_id", claim.activity_.id_},
+                                                            {"attempt_id", claim.attempt_.id_},
+                                                            {"step", step}});
+}
+
 } // namespace
 
 // Returns an empty string when the claimed activity and the registration describe the same frozen
@@ -290,6 +315,8 @@ struct activity_worker::execution_state {
   bool                              deadline_ends_activity_{};
   std::stop_source                  attempt_stop_{};
   std::shared_ptr<std::atomic_bool> settled_{std::make_shared<std::atomic_bool>(false)};
+  // Set by the heartbeat when it found the lease lost and stopped the handler.
+  std::stop_source lost_{};
 };
 /// @endcond
 
@@ -545,6 +572,10 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
     if (!dispatched) {
       if (expected_control_fence(*_repository, state->claim_, dispatched.error()))
         co_return;
+      if (lease_lost(*_repository, state->claim_, dispatched.error(), _clock())) {
+        note_lost_attempt(*_repository, state->claim_, "dispatch");
+        co_return;
+      }
       throw store_failure("record activity dispatch", dispatched.error());
     }
     try {
@@ -560,6 +591,12 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
 
   // The attempt timed out while the handler ran, and the timeout recorded it. Keep what the handler knew.
   if (state->settled_->exchange(true)) {
+    if (state->registration_)
+      document_late_outcome(*_repository, state->claim_, result, _identifiers(), _clock());
+    co_return;
+  }
+  // The heartbeat found the lease lost and stopped the handler. Keep what it knew, and commit nothing.
+  if (state->lost_.stop_requested()) {
     if (state->registration_)
       document_late_outcome(*_repository, state->claim_, result, _identifiers(), _clock());
     co_return;
@@ -651,6 +688,12 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
     if (!completed) {
       if (expected_control_fence(*_repository, state->claim_, completed.error()))
         co_return;
+      if (lease_lost(*_repository, state->claim_, completed.error(), _clock())) {
+        note_lost_attempt(*_repository, state->claim_, "complete");
+        if (state->registration_)
+          document_late_outcome(*_repository, state->claim_, result, _identifiers(), _clock());
+        co_return;
+      }
       throw store_failure("complete activity", completed.error());
     }
     co_return;
@@ -701,6 +744,12 @@ auto activity_worker::record_failure(execution_state& execution, const execution
   if (!failed) {
     if (expected_control_fence(*_repository, state->claim_, failed.error()))
       return;
+    if (lease_lost(*_repository, state->claim_, failed.error(), _clock())) {
+      note_lost_attempt(*_repository, state->claim_, "fail");
+      if (state->registration_)
+        document_late_outcome(*_repository, state->claim_, result, _identifiers(), _clock());
+      return;
+    }
     throw store_failure("fail activity", failed.error());
   }
 }
@@ -812,8 +861,11 @@ auto activity_worker::heartbeat(std::shared_ptr<execution_state> state) -> async
     if (!renewed) {
       if (expected_control_fence(*_repository, state->claim_, renewed.error()))
         co_return;
-      if (renewed.error().code() == store::error_code::conflict) {
-        count_lease_lost(*_repository, state->claim_);
+      if (lease_lost(*_repository, state->claim_, renewed.error(), _clock())) {
+        note_lost_attempt(*_repository, state->claim_, "heartbeat");
+        state->lost_.request_stop();
+        state->attempt_stop_.request_stop();
+        co_return;
       }
       throw store_failure("heartbeat activity", renewed.error());
     }

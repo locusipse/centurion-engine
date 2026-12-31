@@ -355,8 +355,9 @@ public:
   /// @return The state; `active_work` while the scheduler is not running.
   [[nodiscard]] auto idle() const -> idle_state;
 
-  /// Returns whether the scheduler is running.
-  /// @return Whether started and not stopped.
+  /// Returns whether the scheduler is running. Safe to ask from any thread.
+  /// @return Whether it was started, is not stopped and has not ended on an error. After an error `start` fails and
+  ///         `stop` returns it.
   [[nodiscard]] auto running() const noexcept -> bool;
 
   /// The `command` policy: runs the scheduler until @p run_id settles, then stops it if

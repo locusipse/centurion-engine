@@ -495,10 +495,18 @@ auto effect_repository::fail(std::int64_t id, std::string_view failure_json, tim
   if (!*started || (**started).state_ != call_state::started) {
     return std::unexpected(error(error_code::invalid_state, std::format("capability call {} isn't started", id)));
   }
+  // A call whose attempt had lost its lease by then was cut off, not seen to fail: it stays started, so a retry finds
+  // its outcome unclear and does not repeat a once call.
   statement update;
-  if (auto prepared = update.prepare(
-          connection, "UPDATE capability_calls SET state = 'failed', finished_at = ?2, failure_json = ?3 WHERE id = ?1 AND "
-                      "state = 'started'");
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE capability_calls SET state = 'failed', finished_at = ?2, failure_json = ?3
+WHERE id = ?1 AND state = 'started'
+  AND NOT EXISTS (
+    SELECT 1 FROM activity_attempts AS attempt JOIN activities AS activity ON activity.id = attempt.activity_id
+    WHERE attempt.id = capability_calls.attempt_id
+      AND (attempt.error_class = 'lease_expired' OR (attempt.status = 'running' AND activity.lease_expires_at <= ?2))
+  )
+)sql");
       !prepared) {
     return std::unexpected(std::move(prepared.error()));
   }
@@ -514,7 +522,8 @@ auto effect_repository::fail(std::int64_t id, std::string_view failure_json, tim
     return std::unexpected(constraint_error(connection, "fail capability call"));
   }
   if (sqlite3_changes(connection) != 1) {
-    return std::unexpected(error(error_code::invalid_state, std::format("capability call {} isn't started", id)));
+    return std::unexpected(
+        error(error_code::invalid_state, std::format("capability call {} isn't started, or its attempt lost its lease", id)));
   }
   auto row = find(id);
   if (!row) {

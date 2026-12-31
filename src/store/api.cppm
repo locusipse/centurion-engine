@@ -2801,7 +2801,8 @@ public:
    * @param id The started row.
    * @param failure_json The failure value.
    * @param failed_at When it failed.
-   * @return The settled row, or a store error.
+   * @return The settled row, or a store error: `invalid_state` when the row isn't `started`, or its attempt had lost its
+   *         lease by @p failed_at, which leaves it `started`.
    */
   auto fail(std::int64_t id, std::string_view failure_json, timestamp failed_at) -> std::expected<capability_call, error>;
 
