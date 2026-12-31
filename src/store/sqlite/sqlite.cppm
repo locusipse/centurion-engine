@@ -60,8 +60,9 @@ export struct options {
   std::chrono::milliseconds busy_timeout_{5000};             ///< Lock wait before failure.
   durability                durability_{durability::normal}; ///< Sync policy.
   bool                      create_{true};                   ///< Create the database when absent.
-  /// Open with SQLite's read-only flag: the file is never created (`create_` is not read), its journal mode is left as it
-  /// is, and every statement and transaction that would write it is refused with `error_code::read_only`.
+  /// Open with SQLite's read-only flag: the file is never created (`create_` is not read) and its journal mode is left as
+  /// it is. A writing transaction, and preparing a statement that writes, are refused with `error_code::read_only`; SQL
+  /// run directly that writes fails with `error_code::sqlite`. `:memory:` is refused.
   bool read_only_{false};
 };
 
