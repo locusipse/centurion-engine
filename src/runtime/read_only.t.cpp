@@ -403,3 +403,39 @@ TEST_CASE("a read-only runtime replays a run", "[runtime][read-only]") {
   }
   CHECK(bytes(space) == was);
 }
+
+TEST_CASE("migrating a database opened for reading only is refused before any lock", "[runtime][read-only]") {
+  auto const space = workspace{};
+  SECTION("an empty file") {
+    execute(space.database(), "CREATE TABLE other (a)");
+  }
+  SECTION("an older schema") {
+    seeded(space);
+    auto connection = st::database::open(st::options{.path_ = space.database(), .create_ = false});
+    REQUIRE(connection.has_value());
+    auto migrations = st::engine_migrations();
+    REQUIRE(migrations.has_value());
+    REQUIRE(migrations->revert(*connection).has_value());
+  }
+  SECTION("this program's schema") {
+    seeded(space);
+  }
+  auto const lock = fs::path{space.database().string() + ".serve.lock"};
+  fs::remove(lock);
+  auto const was        = bytes(space);
+  auto       connection = st::database::open(st::options{.path_ = space.database(), .read_only_ = true});
+  REQUIRE(connection.has_value());
+  auto const migrated = st::migrate(*connection);
+  REQUIRE_FALSE(migrated.has_value());
+  CHECK(migrated.error().code() == st::error_code::read_only);
+  CHECK_FALSE(fs::exists(lock));
+  auto migrations = st::engine_migrations();
+  REQUIRE(migrations.has_value());
+  auto const run = migrations->run(*connection);
+  REQUIRE_FALSE(run.has_value());
+  CHECK(run.error().code() == st::error_code::read_only);
+  auto const reverted = migrations->revert(*connection);
+  REQUIRE_FALSE(reverted.has_value());
+  CHECK(reverted.error().code() == st::error_code::read_only);
+  CHECK(bytes(space) == was);
+}

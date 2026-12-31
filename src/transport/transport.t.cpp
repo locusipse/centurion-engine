@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <poll.h>
+#include <sqlite3.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -261,6 +262,35 @@ TEST_CASE("the socket is owner-only, replaces a stale one, and goes away on stop
   REQUIRE(restarted.has_value());
   auto connected = client{socket};
   CHECK(connected.hello().principal_ == principal("test"));
+}
+
+TEST_CASE("a server refuses a runtime that opened its database for reading only", "[transport][socket][read-only]") {
+  auto const space    = scratch{};
+  auto const database = space.database();
+  auto const options  = rt::runtime_options{.database_ = store::options{.path_ = database}};
+  REQUIRE(rt::runtime::open(options).has_value());
+  // In rollback-journal mode a connection that may write sets the journal mode, which changes the file.
+  sqlite3* connection = nullptr;
+  REQUIRE(sqlite3_open(database.c_str(), &connection) == SQLITE_OK);
+  CHECK(sqlite3_exec(connection, "PRAGMA journal_mode = DELETE", nullptr, nullptr, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+  auto const bytes = [&database] {
+    auto stream = std::ifstream(database, std::ios::binary);
+    return std::string{std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{}};
+  };
+  auto const was      = bytes();
+  auto       reading  = options;
+  reading.read_only_  = true;
+  auto       host     = rt::runtime::open(std::move(reading));
+  REQUIRE(host.has_value());
+  auto locked = transport::daemon_lock::acquire(database);
+  REQUIRE(locked.has_value());
+  {
+    auto started = transport::server::start(*host, *locked, {.read_only_ = true});
+    REQUIRE_FALSE(started.has_value());
+    CHECK(started.error().code() == transport::error_code::invalid);
+  }
+  CHECK(bytes() == was);
 }
 
 TEST_CASE("a read-only socket serves scoped queries and refuses writes", "[transport][socket]") {
