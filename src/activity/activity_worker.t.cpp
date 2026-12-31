@@ -591,3 +591,150 @@ TEST_CASE("an abandoned attempt is released unsettled, and recovery decides by i
   REQUIRE(after->has_value());
   CHECK((**after).status_ == outcome);
 }
+
+namespace {
+
+// A host that was suspended comes back with its leases over: the wall clock passed them while nothing renewed.
+auto end_lease(std::filesystem::path const& database) -> void {
+  execute_sql(database, "UPDATE activities SET lease_expires_at = 1 WHERE status = 'running'");
+}
+
+auto done_result() -> centurion::engine::activity::execution_result {
+  return {.status_        = centurion::engine::activity::execution_status::succeeded,
+          .result_json_   = "{}",
+          .error_class_   = {},
+          .error_message_ = {},
+          .error_json_    = std::nullopt,
+          .retry_after_   = std::nullopt};
+}
+
+auto failed_result() -> centurion::engine::activity::execution_result {
+  return {.status_        = centurion::engine::activity::execution_status::failed,
+          .result_json_   = std::nullopt,
+          .error_class_   = "unavailable",
+          .error_message_ = "gone",
+          .error_json_    = R"json({"code":"unavailable","retryable":true})json",
+          .retry_after_   = std::chrono::milliseconds(5)};
+}
+
+} // namespace
+
+TEST_CASE("a heartbeat that finds its lease lost stops the attempt and nothing else", "[activity][worker][lease]") {
+  auto const                                    taken_back = GENERATE(false, true);
+  worker_workspace                              workspace;
+  auto                                          connection = open_database(workspace.database_path());
+  centurion::engine::store::workflow_repository workflows(connection);
+  centurion::engine::store::activity_repository activities(connection);
+  auto                                          run = prepare_running_workflow(workflows, "019b0000-0000-7000-8000-000000000910");
+  auto scheduled = schedule_activity(activities, run, "019b0000-0000-7000-8000-000000000920", "fake.lost",
+                                     centurion::engine::store::activity_effect::pure);
+  centurion::engine::activity::activity_registry registry;
+  // Works until its own attempt is stopped.
+  REQUIRE(registry
+              .register_activity(centurion::engine::activity::activity_registration{
+                  .activity_type_ = "fake.lost",
+                  .effect_        = centurion::engine::store::activity_effect::pure,
+                  .handler_       = [](centurion::engine::activity::activity_context context)
+                      -> centurion::engine::async::task<centurion::engine::activity::execution_result> {
+                    co_await centurion::engine::async::sleep_for(std::chrono::hours(1), context.cancellation_);
+                    co_return done_result();
+                  },
+              })
+              .has_value());
+  centurion::engine::async::manual_executor executor;
+  deterministic_ids                         ids(900);
+  auto                                      worker = make_worker(activities, registry, executor, ids);
+  centurion::engine::async::task_scope      scope(executor);
+
+  REQUIRE(worker.dispatch_one(scope).value());
+  REQUIRE(executor.run_until_idle() > 0U);
+  end_lease(workspace.database_path());
+  if (taken_back) {
+    REQUIRE(activities.recover_expired(worker_time(100)).has_value());
+  }
+  executor.advance_by(std::chrono::milliseconds(3));
+  executor.run_until_idle();
+  CHECK(worker.active() == 0U);
+  CHECK(scope.snapshot().failures_.empty());
+  auto after = activities.find(scheduled.id_);
+  REQUIRE(after.has_value());
+  CHECK((**after).status_ ==
+        (taken_back ? centurion::engine::store::activity_status::pending : centurion::engine::store::activity_status::running));
+  CHECK_FALSE((**after).result_json_.has_value());
+  scope.request_stop();
+  executor.run_until_idle();
+  CHECK(scope.join().failures_.empty());
+}
+
+TEST_CASE("an attempt that ends after its lease was lost commits nothing and fails nothing", "[activity][worker][lease]") {
+  auto const                                    succeeds   = GENERATE(false, true);
+  auto const                                    taken_back = GENERATE(false, true);
+  worker_workspace                              workspace;
+  auto                                          connection = open_database(workspace.database_path());
+  centurion::engine::store::workflow_repository workflows(connection);
+  centurion::engine::store::activity_repository activities(connection);
+  auto                                          run = prepare_running_workflow(workflows, "019b0000-0000-7000-8000-000000000930");
+  auto scheduled = schedule_activity(activities, run, "019b0000-0000-7000-8000-000000000940", "fake.late",
+                                     centurion::engine::store::activity_effect::pure);
+  centurion::engine::activity::activity_registry registry;
+  register_fake(registry, "fake.late", centurion::engine::store::activity_effect::pure, std::chrono::milliseconds(1),
+                succeeds ? done_result() : failed_result());
+  centurion::engine::async::manual_executor executor;
+  deterministic_ids                         ids(950);
+  auto                                      worker = make_worker(activities, registry, executor, ids);
+  centurion::engine::async::task_scope      scope(executor);
+
+  REQUIRE(worker.dispatch_one(scope).value());
+  REQUIRE(executor.run_until_idle() > 0U);
+  end_lease(workspace.database_path());
+  if (taken_back) {
+    REQUIRE(activities.recover_expired(worker_time(100)).has_value());
+  }
+  executor.advance_by(std::chrono::milliseconds(1));
+  executor.run_until_idle();
+  CHECK(scope.snapshot().failures_.empty());
+  auto after = activities.find(scheduled.id_);
+  REQUIRE(after.has_value());
+  CHECK((**after).status_ ==
+        (taken_back ? centurion::engine::store::activity_status::pending : centurion::engine::store::activity_status::running));
+  CHECK_FALSE((**after).result_json_.has_value());
+  scope.request_stop();
+  executor.run_until_idle();
+  CHECK(scope.join().failures_.empty());
+}
+
+TEST_CASE("an attempt whose lease ran out before its handler started is not run", "[activity][worker][lease]") {
+  worker_workspace                              workspace;
+  auto                                          connection = open_database(workspace.database_path());
+  centurion::engine::store::workflow_repository workflows(connection);
+  centurion::engine::store::activity_repository activities(connection);
+  auto                                          run = prepare_running_workflow(workflows, "019b0000-0000-7000-8000-000000000960");
+  auto scheduled = schedule_activity(activities, run, "019b0000-0000-7000-8000-000000000970", "fake.unstarted",
+                                     centurion::engine::store::activity_effect::idempotent);
+  auto called    = std::make_shared<bool>(false);
+  centurion::engine::activity::activity_registry registry;
+  REQUIRE(registry
+              .register_activity(centurion::engine::activity::activity_registration{
+                  .activity_type_ = "fake.unstarted",
+                  .effect_        = centurion::engine::store::activity_effect::idempotent,
+                  .handler_       = [called](centurion::engine::activity::activity_context context)
+                      -> centurion::engine::async::task<centurion::engine::activity::execution_result> {
+                    *called = true;
+                    return fake_handler(std::move(context), std::chrono::milliseconds(1), done_result());
+                  },
+              })
+              .has_value());
+  centurion::engine::async::manual_executor executor;
+  deterministic_ids                         ids(980);
+  auto                                      worker = make_worker(activities, registry, executor, ids);
+  centurion::engine::async::task_scope      scope(executor);
+
+  REQUIRE(worker.dispatch_one(scope).value());
+  end_lease(workspace.database_path());
+  executor.run_until_idle();
+  CHECK_FALSE(*called);
+  CHECK(scope.snapshot().failures_.empty());
+  scope.request_stop();
+  executor.run_until_idle();
+  CHECK(scope.join().failures_.empty());
+}

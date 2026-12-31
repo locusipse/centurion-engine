@@ -293,6 +293,29 @@ TEST_CASE("a server refuses a runtime that opened its database for reading only"
   CHECK(bytes() == was);
 }
 
+TEST_CASE("a server whose scheduler cannot go on retires", "[transport][socket][scheduler]") {
+  auto const space                       = scratch{};
+  auto       options                     = rt::runtime_options{.database_ = store::options{.path_ = space.database()}};
+  options.scheduling_.fallback_interval_ = 20ms;
+  auto host                              = rt::runtime::open(std::move(options));
+  REQUIRE(host.has_value());
+  auto locked = transport::daemon_lock::acquire(space.database());
+  REQUIRE(locked.has_value());
+  REQUIRE(host->start().has_value());
+  auto started = transport::server::start(*host, *locked, {});
+  REQUIRE(started.has_value());
+  CHECK_FALSE(started->wait_retiring(300ms));
+
+  sqlite3* connection = nullptr;
+  REQUIRE(sqlite3_open(space.database().c_str(), &connection) == SQLITE_OK);
+  sqlite3_busy_timeout(connection, 5000);
+  CHECK(sqlite3_exec(connection, "ALTER TABLE durable_timers RENAME TO gone", nullptr, nullptr, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+
+  CHECK(started->wait_retiring(10s));
+  CHECK_FALSE(host->stop().has_value());
+}
+
 TEST_CASE("a read-only socket serves scoped queries and refuses writes", "[transport][socket]") {
   auto       served = served_daemon{transport::serve_options{.read_only_ = true}};
   auto const id     = served.start(waits_for_signal, "owner");
