@@ -205,10 +205,10 @@ export using start_check = std::function<std::expected<std::optional<start_quest
 
 /// How a runtime is composed.
 export struct runtime_options {
-  store::options                       database_{};                                   ///< The database to own.
+  store::options database_{}; ///< The database to own.
   /// Open the database for reading only, as `database_.read_only_` does; either one set is enough. Nothing is then
   /// migrated, recorded or configured, and every call that writes is refused with `error_code::read_only`.
-  bool read_only_{false};
+  bool                                 read_only_{false};
   std::shared_ptr<extension::registry> extensions_{};                                 ///< Consumer activities, or none.
   scheduler::daemon_policy             scheduling_{};                                 ///< Limits and the fallback interval.
   std::string                          worker_id_{"centurion-workflow"};              ///< Lease owner name.
@@ -488,6 +488,10 @@ public:
   /// The host's command that converts a bundle, from `runtime_options::convert_command_`.
   /// @return The command, or empty when the host names none.
   [[nodiscard]] auto convert_command() const -> std::string_view;
+
+  /// Whether the runtime opened its database for reading only, so that every call that writes is refused.
+  /// @return Whether it did.
+  [[nodiscard]] auto read_only() const noexcept -> bool;
 
   /// Applies `runtime_options::grant_policy_` to a root run's requested grants.
   /// @param principal Who starts the run.

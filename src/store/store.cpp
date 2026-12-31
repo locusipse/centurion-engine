@@ -185,4 +185,17 @@ auto migrate(database& target) -> std::expected<std::size_t, error> {
   });
 }
 
+auto check_schema(database& target) -> std::expected<void, error> {
+  return engine_migrations()
+      .and_then([&target](migrator const& migrations) { return migrations.status(target); })
+      .and_then([&target](std::vector<sqlite::migration_status> const& status) -> std::expected<void, error> {
+        if (std::ranges::all_of(status, &sqlite::migration_status::applied_)) {
+          return {};
+        }
+        return std::unexpected(error(error_code::schema_older,
+                                     std::format("{} has an older schema than this program's; open it for writing to migrate it",
+                                                 target.path().string())));
+      });
+}
+
 } // namespace centurion::engine::store

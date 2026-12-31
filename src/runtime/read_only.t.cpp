@@ -110,7 +110,7 @@ public:
   auto execute(centurion::engine::async::task_scope& /*owned_work*/, centurion::engine::activity::activity_context /*context*/)
       -> centurion::engine::async::task<centurion::engine::activity::execution_result> override {
     co_return centurion::engine::activity::execution_result{
-        .status_      = centurion::engine::activity::execution_status::succeeded,
+        .status_        = centurion::engine::activity::execution_status::succeeded,
         .result_json_   = R"({"ok":true})",
         .error_class_   = {},
         .error_message_ = {},
@@ -127,14 +127,14 @@ struct work_extension {
 
   work_extension() {
     auto const digest     = std::string(64, 'a');
-    auto const descriptor = centurion::engine::extension::activity_descriptor{.namespace_               = "test",
-                                                                              .name_                    = "work",
-                                                                              .contract_version_        = 1,
-                                                                              .input_schema_digest_     = digest,
-                                                                              .result_schema_digest_    = digest,
-                                                                              .result_nullable_         = false,
-                                                                              .effect_                  = st::activity_effect::pure,
-                                                                              .required_capabilities_   = {},
+    auto const descriptor = centurion::engine::extension::activity_descriptor{.namespace_             = "test",
+                                                                              .name_                  = "work",
+                                                                              .contract_version_      = 1,
+                                                                              .input_schema_digest_   = digest,
+                                                                              .result_schema_digest_  = digest,
+                                                                              .result_nullable_       = false,
+                                                                              .effect_                = st::activity_effect::pure,
+                                                                              .required_capabilities_ = {},
                                                                               .max_concurrent_attempts_ = 4};
     REQUIRE(registry_->register_extension(descriptor, [] { return std::make_unique<done_handler>(); }, executor_).has_value());
     REQUIRE(registry_->authorize(descriptor.qualified_name(), {}).has_value());
@@ -208,6 +208,8 @@ TEST_CASE("a read-only open refuses an older schema and migrates nothing", "[run
     REQUIRE(reverted.has_value());
     REQUIRE(reverted->has_value());
   }
+  // The writer that made the database left its daemon lock file; a reader takes none and makes none.
+  fs::remove(space.database().string() + ".serve.lock");
   auto const was    = bytes(space);
   auto const opened = rt::runtime::open(space.reader());
   REQUIRE_FALSE(opened.has_value());
@@ -270,10 +272,8 @@ TEST_CASE("a read-only runtime refuses every call that writes", "[runtime][read-
         .reason_                  = "stop",
         .requested_at_            = rt::utc_now(),
         .request_                 = {.scope_ = "local", .key_ = "cancel", .operation_digest_ = std::string(64, 'b')},
-        .event_factory_ = [](std::string_view, std::string_view, std::optional<std::string_view>, std::uint64_t,
-                             std::uint64_t) -> std::expected<st::run_control_event_values, st::error> {
-          return st::run_control_event_values{};
-        },
+        .event_factory_ = [](std::string_view, std::string_view, std::optional<std::string_view>, std::uint64_t, std::uint64_t)
+            -> std::expected<st::run_control_event_values, st::error> { return st::run_control_event_values{}; },
     });
     REQUIRE_FALSE(cancelled.has_value());
     CHECK(cancelled.error().code() == st::error_code::read_only);
@@ -282,7 +282,8 @@ TEST_CASE("a read-only runtime refuses every call that writes", "[runtime][read-
     REQUIRE_FALSE(pruned.has_value());
     CHECK(pruned.error().code() == st::error_code::read_only);
 
-    auto const configured = host.pools().configure(std::vector<st::pool_definition>{{.name_ = "a", .capacity_ = 1}}, rt::utc_now());
+    auto const configured =
+        host.pools().configure(std::vector<st::pool_definition>{{.name_ = "a", .capacity_ = 1}}, rt::utc_now());
     REQUIRE_FALSE(configured.has_value());
     CHECK(configured.error().code() == st::error_code::read_only);
 
@@ -333,7 +334,7 @@ TEST_CASE("a read-only open reads a write-ahead log no writer folded in and leav
 }
 
 TEST_CASE("a read-only open in a folder it may not write needs the files SQLite would make there", "[runtime][read-only]") {
-  auto const space = workspace{};
+  auto const space  = workspace{};
   auto const folder = space.database().parent_path();
 
   SECTION("closed cleanly, with no log and no shared memory, the open fails") {

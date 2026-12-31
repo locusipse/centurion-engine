@@ -557,6 +557,22 @@ auto forget_connection(sqlite3* connection) -> void {
 
 } // namespace
 
+namespace {
+
+// Marks a connection opened with `options::read_only_`. SQLite's own `sqlite3_db_readonly` also answers for a file the
+// process may not write, which is not this.
+constexpr auto const* reading_only_mark = "centurion-engine:read-only";
+
+auto reading_only(sqlite3* connection) noexcept -> bool {
+  return sqlite3_get_clientdata(connection, reading_only_mark) != nullptr;
+}
+
+auto write_refused(std::string_view context) -> error {
+  return error(error_code::read_only, std::format("{}: the database is open for reading only", context));
+}
+
+} // namespace
+
 auto after_commit(sqlite3* connection, std::function<void()> action) -> void {
   if (sqlite3_get_autocommit(connection) != 0) {
     action();
@@ -567,6 +583,10 @@ auto after_commit(sqlite3* connection, std::function<void()> action) -> void {
 }
 
 auto execute_sql(sqlite3* connection, std::string_view sql, std::string_view context) -> std::expected<void, error> {
+  // Every writing transaction of the store begins so: refused here, before any of it runs.
+  if (sql.starts_with("BEGIN IMMEDIATE") && reading_only(connection)) {
+    return std::unexpected(write_refused(context));
+  }
   std::string const terminated_sql(sql);
   auto const        watched = telemetry::installed() && sqlite3_get_autocommit(connection) != 0;
   auto const        started = watched ? commit_steady::now() : commit_steady::time_point{};
@@ -710,6 +730,12 @@ auto statement::prepare(sqlite3* connection, std::string_view sql) -> std::expec
   if (sqlite3_prepare_v2(connection, terminated_sql.c_str(), -1, &_value, nullptr) != SQLITE_OK) {
     return std::unexpected(sqlite_error(connection, "prepare SQL statement"));
   }
+  // A write outside a transaction.
+  if (reading_only(connection) && sqlite3_stmt_readonly(_value) == 0) {
+    sqlite3_finalize(_value);
+    _value = nullptr;
+    return std::unexpected(write_refused("prepare SQL statement"));
+  }
   return {};
 }
 
@@ -795,8 +821,12 @@ auto database::open(options configuration) -> std::expected<database, error> {
   auto implementation   = std::make_unique<impl>();
   implementation->path_ = std::move(configuration.path_);
   auto const path_text  = implementation->path_.string();
-  auto       flags      = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_URI;
-  if (configuration.create_) {
+  auto       flags =
+      (configuration.read_only_ ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_URI;
+  if (configuration.read_only_ && path_text == ":memory:") {
+    return std::unexpected(error(error_code::invalid_configuration, "a database in memory cannot be opened for reading only"));
+  }
+  if (configuration.create_ && !configuration.read_only_) {
     flags |= SQLITE_OPEN_CREATE;
   }
   if (sqlite3_open_v2(path_text.c_str(), &implementation->connection_, flags, nullptr) != SQLITE_OK) {
@@ -804,14 +834,21 @@ auto database::open(options configuration) -> std::expected<database, error> {
   }
 
   sqlite3_extended_result_codes(implementation->connection_, 1);
+  if (configuration.read_only_ &&
+      sqlite3_set_clientdata(implementation->connection_, reading_only_mark, implementation.get(), nullptr) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(implementation->connection_, "mark the connection as read-only"));
+  }
   if (sqlite3_busy_timeout(implementation->connection_, static_cast<int>(configuration.busy_timeout_.count())) != SQLITE_OK) {
     return std::unexpected(sqlite_error(implementation->connection_, "configure busy timeout"));
   }
   if (auto result = execute_sql(implementation->connection_, "PRAGMA foreign_keys = ON", "enable foreign keys"); !result) {
     return std::unexpected(std::move(result.error()));
   }
-  if (auto result = configure_journal(implementation->connection_, configuration.busy_timeout_); !result) {
-    return std::unexpected(std::move(result.error()));
+  // The journal mode is the file's: setting it writes.
+  if (!configuration.read_only_) {
+    if (auto result = configure_journal(implementation->connection_, configuration.busy_timeout_); !result) {
+      return std::unexpected(std::move(result.error()));
+    }
   }
   auto const* synchronous =
       configuration.durability_ == durability::full ? "PRAGMA synchronous = FULL" : "PRAGMA synchronous = NORMAL";
@@ -996,10 +1033,25 @@ auto migrator::status(database& target) const -> std::expected<std::vector<migra
     return std::unexpected(error(error_code::closed, "cannot inspect a closed database"));
   }
   auto* connection = target.native_handle();
-  if (auto result = ensure_version_table(connection, _impl->table_); !result) {
+  // A connection that may not write does not make the table: without one, nothing is applied.
+  auto present = true;
+  if (reading_only(connection)) {
+    statement table;
+    if (auto prepared = table.prepare(connection, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1"); !prepared) {
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, table.get(), 1, _impl->table_, "bind the version table name"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+    auto const found = sqlite3_step(table.get());
+    if (found != SQLITE_ROW && found != SQLITE_DONE) {
+      return std::unexpected(sqlite_error(connection, "look for the version table"));
+    }
+    present = found == SQLITE_ROW;
+  } else if (auto result = ensure_version_table(connection, _impl->table_); !result) {
     return std::unexpected(std::move(result.error()));
   }
-  auto applied = read_applied(connection, _impl->table_);
+  auto applied = present ? read_applied(connection, _impl->table_) : decltype(read_applied(connection, _impl->table_)){};
   if (!applied) {
     return std::unexpected(std::move(applied.error()));
   }

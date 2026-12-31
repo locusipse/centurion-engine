@@ -409,6 +409,22 @@ auto record_contract_ids(const registry& source, store::activity_repository& rep
   return ids;
 }
 
+auto find_contract_ids(const registry& source, const store::activity_repository& repository)
+    -> std::expected<std::unordered_map<std::string, std::string>, store::error> {
+  std::unordered_map<std::string, std::string> ids;
+  for (auto& identity : source.authorized_contracts()) {
+    auto const qualified_name = identity.qualified_name_;
+    auto       id             = repository.find_contract_id(identity);
+    if (!id) {
+      return std::unexpected(std::move(id.error()));
+    }
+    if (*id) {
+      ids.emplace(qualified_name, std::move(**id));
+    }
+  }
+  return ids;
+}
+
 auto missing_contracts(const registry& source, const store::activity_repository& repository,
                        const std::vector<std::string>& resolvable_contract_ids)
     -> std::expected<std::vector<contract_diagnostic>, store::error> {

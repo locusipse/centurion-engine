@@ -747,4 +747,14 @@ export auto record_contract_ids(const registry& source, store::activity_reposito
                                 const std::function<std::string()>& identifiers, store::timestamp recorded_at)
     -> std::expected<std::unordered_map<std::string, std::string>, store::error>;
 
+/**
+ * @brief The rows `record_contract_ids` has recorded for this registry, recording nothing.
+ *
+ * @param source Registry whose authorized descriptors are looked up.
+ * @param repository Durable activity repository owning contract rows.
+ * @return Qualified name to durable contract row id for each that was recorded, or a classified store error.
+ */
+export auto find_contract_ids(const registry& source, const store::activity_repository& repository)
+    -> std::expected<std::unordered_map<std::string, std::string>, store::error>;
+
 } // namespace centurion::engine::extension

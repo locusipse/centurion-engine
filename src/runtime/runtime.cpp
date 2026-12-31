@@ -200,6 +200,10 @@ struct runtime::state {
 
 namespace {
 
+auto write_refused() -> error {
+  return error(error_code::read_only, "the database is open for reading only");
+}
+
 constexpr log::logger runtime_log{"engine.runtime"};
 
 auto settle_recovered_activities(store::activity_repository& activities, const std::function<std::string()>& identifiers,
@@ -1001,6 +1005,7 @@ runtime::runtime(runtime&& other) noexcept                    = default;
 auto runtime::operator=(runtime&& other) noexcept -> runtime& = default;
 
 auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
+  static constexpr std::string_view unrecorded_contract = "00000000-0000-0000-0000-000000000000";
   // Host modules: valid names, each once, kept sorted so every definition records them in one order.
   std::ranges::sort(options.lua_modules_, {}, &lua_module::name_);
   for (auto const& module : options.lua_modules_) {
@@ -1013,11 +1018,20 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
       twice != options.lua_modules_.end()) {
     return std::unexpected(error(error_code::registration, std::format("host module '{}' is registered twice", twice->name_)));
   }
-  auto opened = store::database::open(options.database_);
+  options.read_only_           = options.read_only_ || options.database_.read_only_;
+  options.database_.read_only_ = options.read_only_;
+  auto opened                  = store::database::open(options.database_);
   if (!opened) {
     return std::unexpected(error(error_code::open, std::string(opened.error().message())));
   }
-  if (auto migrated = store::migrate(*opened); !migrated) {
+  if (options.read_only_) {
+    if (auto checked = store::check_schema(*opened); !checked) {
+      if (checked.error().code() == store::error_code::schema_older) {
+        return std::unexpected(error(error_code::schema_older, std::string(checked.error().message())));
+      }
+      return std::unexpected(error(error_code::open, std::format("migrate: {}", checked.error().message())));
+    }
+  } else if (auto migrated = store::migrate(*opened); !migrated) {
     // Another process's daemon serves the database: the message says how to go on, so it is passed as it is.
     if (migrated.error().code() == store::error_code::conflict) {
       return std::unexpected(error(error_code::conflict, std::string(migrated.error().message())));
@@ -1039,7 +1053,7 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   s.interactions_ = std::make_unique<store::interaction_repository>(s.database_, hook);
   s.bundles_      = std::make_unique<store::bundle_repository>(s.database_);
   s.pools_        = std::make_unique<store::pool_repository>(s.database_);
-  if (s.options_.pools_) {
+  if (s.options_.pools_ && !s.options_.read_only_) {
     if (auto set = s.pools_->configure(*s.options_.pools_, utc_now()); !set) {
       auto const code = set.error().code() == store::error_code::invalid_data ? error_code::invalid : error_code::store;
       return std::unexpected(error(code, std::format("pools: {}", set.error().message())));
@@ -1076,10 +1090,19 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
   if (s.options_.extensions_) {
     internals::bind_lua_activities(s, *s.options_.extensions_);
     auto const& extensions   = *s.options_.extensions_;
-    auto        contract_ids = extension::record_contract_ids(extensions, *s.activities_, s.identifiers_, utc_now());
+    auto        contract_ids = s.options_.read_only_
+                                   ? extension::find_contract_ids(extensions, *s.activities_)
+                                   : extension::record_contract_ids(extensions, *s.activities_, s.identifiers_, utc_now());
     if (!contract_ids) {
       return std::unexpected(
           error(error_code::registration, std::format("record extension contracts: {}", contract_ids.error().message())));
+    }
+    // Read only, a contract nobody recorded is still served to checks, under an identifier that names no row: nothing
+    // that could hold it is ever written.
+    if (s.options_.read_only_) {
+      for (auto const& identity : extensions.authorized_contracts()) {
+        contract_ids->try_emplace(identity.qualified_name_, unrecorded_contract);
+      }
     }
     resolvable_contracts.emplace();
     for (auto const& [qualified_name, contract_id] : *contract_ids) {
@@ -1092,8 +1115,10 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
         return std::unexpected(error(error_code::registration,
                                      std::format("register extension {}: {}", qualified_name, registered.error().message())));
       }
-      resolvable_contracts->push_back(contract_id);
-      s.resolvable_contracts_.push_back(contract_id);
+      if (contract_id != unrecorded_contract) {
+        resolvable_contracts->push_back(contract_id);
+        s.resolvable_contracts_.push_back(contract_id);
+      }
       s.contract_names_.push_back(qualified_name);
     }
     std::ranges::sort(s.contract_names_);
@@ -1239,6 +1264,9 @@ auto runtime::open(runtime_options options) -> std::expected<runtime, error> {
 }
 
 auto runtime::recover() -> std::expected<recovery_summary, error> {
+  if (read_only()) {
+    return std::unexpected(write_refused());
+  }
   auto& s         = *_state;
   auto  recovered = recover_workflows(*s.workflows_, s.identifiers_, s.clock_);
   if (!recovered) {
@@ -1256,6 +1284,9 @@ auto runtime::recover() -> std::expected<recovery_summary, error> {
 }
 
 auto runtime::start() -> std::expected<void, error> {
+  if (read_only()) {
+    return std::unexpected(write_refused());
+  }
   auto& s = *_state;
   if (s.scope_) {
     return {};
@@ -1346,6 +1377,9 @@ auto runtime::running() const noexcept -> bool {
 
 auto runtime::run_until_settled(std::string_view run_id, std::chrono::milliseconds timeout)
     -> std::expected<scheduler::wait_report, error> {
+  if (read_only()) {
+    return std::unexpected(write_refused());
+  }
   auto&      s      = *_state;
   auto const report = [](scheduler::wait_outcome outcome, std::optional<store::workflow_run> run, std::string reason = {},
                          std::optional<scheduler::pass_report> const& pass = std::nullopt) {
@@ -1469,6 +1503,9 @@ auto runtime::run_until_settled(std::string_view run_id, std::chrono::millisecon
 }
 
 auto runtime::drain(std::function<store::timestamp()> clock) -> std::expected<scheduler::wait_report, error> {
+  if (read_only()) {
+    return std::unexpected(write_refused());
+  }
   auto& s = *_state;
   if (running()) {
     return std::unexpected(
@@ -1628,6 +1665,9 @@ auto runtime::new_identifier() -> std::string {
 }
 
 auto runtime::signal(signal_send const& request) -> std::expected<store::signal_send_result, error> {
+  if (read_only()) {
+    return std::unexpected(write_refused());
+  }
   auto const key = request.request_key_.empty() ? new_identifier() : request.request_key_;
   // The digest covers what the send is, so a key reused for another signal is a conflict.
   auto const digest = crypto::sha256_hex(std::format("signal\n{}\n{}\n{}\n{}", request.run_id_, request.lineage_ref_.value_or(""),
@@ -1646,11 +1686,12 @@ auto runtime::signal(signal_send const& request) -> std::expected<store::signal_
   });
   if (!sent) {
     auto const& failure = sent.error();
-    auto const  code    = failure.code() == store::error_code::invalid_state  ? error_code::refused
-                          : failure.code() == store::error_code::conflict     ? error_code::conflict
-                          : failure.code() == store::error_code::not_found    ? error_code::not_found
-                          : failure.code() == store::error_code::invalid_data ? error_code::invalid
-                                                                              : error_code::store;
+    auto const  code    = failure.code() == store::error_code::read_only       ? error_code::read_only
+                          : failure.code() == store::error_code::invalid_state ? error_code::refused
+                          : failure.code() == store::error_code::conflict      ? error_code::conflict
+                          : failure.code() == store::error_code::not_found     ? error_code::not_found
+                          : failure.code() == store::error_code::invalid_data  ? error_code::invalid
+                                                                               : error_code::store;
     return std::unexpected(error(code, std::string(failure.message())));
   }
   return *sent;
@@ -1670,6 +1711,10 @@ auto runtime::lua_modules() const noexcept -> std::span<const lua_module> {
 
 auto runtime::capabilities() const noexcept -> capability::registry const& {
   return _state->capabilities_;
+}
+
+auto runtime::read_only() const noexcept -> bool {
+  return _state->options_.read_only_;
 }
 
 auto runtime::convert_command() const -> std::string_view {

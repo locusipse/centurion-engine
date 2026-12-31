@@ -69,4 +69,11 @@ export [[nodiscard]] auto schema_version() -> std::uint64_t;
 ///         another error.
 export auto migrate(database& target) -> std::expected<std::size_t, error>;
 
+/// Says whether @p target has the schema of this program, and changes nothing, so it suits a database opened for reading
+/// only.
+/// @param target The open database.
+/// @return Success; `schema_older` when a migration is not applied, also in a database that has none; the migrator's error
+///         for a schema this program does not know.
+export auto check_schema(database& target) -> std::expected<void, error>;
+
 } // namespace centurion::engine::store
