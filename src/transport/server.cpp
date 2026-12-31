@@ -1794,6 +1794,7 @@ struct server::state {
   }
 
   runtime::runtime*                                             host_;
+  bool                                                          watches_scheduler_{false}; // it was seen running
   std::filesystem::path                                         database_;
   std::filesystem::path                                         socket_;
   serve_options                                                 options_;
@@ -3392,7 +3393,11 @@ struct server::state {
       if ((polled[0].revents & POLLIN) != 0) {
         drain_inbox();
       }
-      if (retire_requested_.load()) {
+      // A daemon whose scheduler ended on an error moves no run: retire, so that the next one recovers. A scheduler
+      // may also be started after the server.
+      auto const scheduling = host_->running();
+      watches_scheduler_    = watches_scheduler_ || scheduling;
+      if (retire_requested_.load() || (watches_scheduler_ && !scheduling)) {
         retire_now();
       }
       if (!retiring_.load() && (polled[1].revents & POLLIN) != 0) {
@@ -3514,11 +3519,12 @@ auto server::start(runtime::runtime& host, daemon_lock const& lock, serve_option
     return std::unexpected(error{error_code::invalid,
                                  std::format("the daemon lock is for {}, not {}", lock.database().string(), database.string())});
   }
-  auto s       = std::make_unique<state>();
-  s->host_     = &host;
-  s->database_ = database;
-  s->socket_   = options.socket_.empty() ? socket_path(database) : options.socket_;
-  s->options_  = std::move(options);
+  auto s                = std::make_unique<state>();
+  s->host_              = &host;
+  s->watches_scheduler_ = host.running();
+  s->database_          = database;
+  s->socket_            = options.socket_.empty() ? socket_path(database) : options.socket_;
+  s->options_           = std::move(options);
   if (s->options_.workers_) {
     s->hub_ = s->options_.workers_->_hub;
   }

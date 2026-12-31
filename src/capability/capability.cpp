@@ -313,6 +313,13 @@ auto attempt_calls::call(std::string name, json::value input, call_options optio
     co_return std::unexpected(unclear());
   }
 
+  // An attempt that was told to stop starts nothing more. This says nothing of a call already under way.
+  if (_scope.cancellation_.stop_requested()) {
+    co_return std::unexpected(capability_failure{.code_      = "attempt_stopped",
+                                                 .message_   = std::format("the attempt was stopped: {} was not called", name),
+                                                 .retryable_ = true});
+  }
+
   // Rules 2 and 3, and a first call: call the capability.
   auto opened = co_await on_store(_scope.store_executor_, [this, &request] { return _effects->start(request); });
   if (!opened) {

@@ -704,8 +704,11 @@ its input:
 2. `fresh = true` calls the capability again.
 3. A call that was started and never settled, or that failed, runs again.
 4. Except a once call (`once = true`, or a capability whose default is
-   `once`; `again = true` overrides that default). If its outcome is
-   unclear, its `check` function, if given, is called with the input and
+   `once`; `again = true` overrides that default) that was started and never
+   settled. A once call recorded as failed runs again by rule 3, also one that
+   a stop of the daemon or an attempt timeout cut off: it may then be made
+   twice. A call that fails after its attempt lost the lease is not recorded
+   as failed, so it stays unsettled. If a once call's outcome is unclear, its `check` function, if given, is called with the input and
    returns `{happened = true, value = ...}`, recorded as the call's result,
    or `{happened = false}`, and the call runs. Without a check, the activity
    parks in `reconciliation_required`, or fails with
@@ -726,7 +729,8 @@ runtime whose scheduler runs on its thread (`start`, `run_until_settled`, a
 daemon): under `drain`, the effect log is written from the draining thread,
 so a call made after a drain returns waits for the next one. `drain` also renews
 no lease while a call's code runs: an attempt that outlives its lease under
-`drain` is claimed a second time, and the pass fails.
+`drain` is dropped, as after [a suspended host](#a-host-that-was-suspended),
+and the activity is recovered and may be claimed again.
 
 #### Activities of a bundle's own
 
@@ -957,6 +961,20 @@ Under `auto` (starting on demand):
 Read-only commands always read the file directly, as the same principal. A
 daemon started with `--socket` elsewhere isn't found: client mode uses the
 default socket.
+
+### A host that was suspended
+
+Leases are read on the wall clock, so a machine that sleeps, or a process that
+is stopped, for longer than a lease (30 seconds by default, renewed every 10)
+comes back with the leases of its running attempts over. Each such attempt is
+dropped: its handler is told to stop, it commits nothing, and recovery treats
+the activity as it treats any expired lease, by its effect class. A `once`
+call that was under way is not recorded as failed, so it is unclear, and is
+parked or failed as its run says. An attempt that lost its lease, or was told to stop, starts no further
+capability call. The daemon and its other work go on.
+
+A scheduler that ends on an error moves no run. The daemon then retires and
+exits with that error, so that the next one recovers.
 
 ### Updating under a running daemon
 

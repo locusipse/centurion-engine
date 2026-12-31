@@ -118,6 +118,30 @@ auto find_call(sqlite3* connection, std::int64_t id) -> std::expected<std::optio
   return calls->empty() ? std::nullopt : std::optional{std::move(calls->front())};
 }
 
+// Whether the attempt no longer holds its lease at @p now: recovery took it, or the lease ran out unrenewed.
+auto lease_lost(sqlite3* connection, std::string_view attempt_id, timestamp now) -> std::expected<bool, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT 1 FROM activity_attempts AS attempt JOIN activities AS activity ON activity.id = attempt.activity_id
+WHERE attempt.id = ?1
+  AND (attempt.error_class = 'lease_expired' OR (attempt.status = 'running' AND activity.lease_expires_at <= ?2))
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, attempt_id, "bind capability call lease"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(query.get(), 2, to_milliseconds(now)) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind capability call lease"));
+  }
+  auto const stepped = sqlite3_step(query.get());
+  if (stepped != SQLITE_ROW && stepped != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, "read capability call lease"));
+  }
+  return stepped == SQLITE_ROW;
+}
+
 // Adds @p bytes to the run's recorded payload bytes if they fit under its ceiling. A run without a settings row has
 // the defaults, and gets a row the first time it records.
 auto reserve_bytes(sqlite3* connection, std::string_view run_id, effect_settings const& settings, std::uint64_t bytes)
@@ -392,6 +416,14 @@ auto effect_repository::start(capability_call_start const& request) -> std::expe
   if (auto begun = transaction.begin("begin capability call"); !begun) {
     return std::unexpected(std::move(begun.error()));
   }
+  // An attempt that lost its lease starts no call: a retry may already be making it.
+  auto lost = lease_lost(connection, request.attempt_id_, request.started_at_);
+  if (!lost) {
+    return std::unexpected(std::move(lost.error()));
+  }
+  if (*lost) {
+    return std::unexpected(error(error_code::invalid_state, "the attempt lost its lease: it starts no capability call"));
+  }
   auto settings = this->settings(request.run_id_);
   if (!settings) {
     return std::unexpected(std::move(settings.error()));
@@ -494,6 +526,16 @@ auto effect_repository::fail(std::int64_t id, std::string_view failure_json, tim
   }
   if (!*started || (**started).state_ != call_state::started) {
     return std::unexpected(error(error_code::invalid_state, std::format("capability call {} isn't started", id)));
+  }
+  // A call whose attempt had lost its lease by then was cut off, not seen to fail: it stays started, so a retry finds
+  // its outcome unclear and does not repeat a once call.
+  auto lost = lease_lost(connection, (**started).attempt_id_, failed_at);
+  if (!lost) {
+    return std::unexpected(std::move(lost.error()));
+  }
+  if (*lost) {
+    return std::unexpected(
+        error(error_code::invalid_state, std::format("capability call {} stays started: its attempt lost its lease", id)));
   }
   statement update;
   if (auto prepared = update.prepare(
