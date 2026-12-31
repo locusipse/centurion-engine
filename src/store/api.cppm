@@ -2779,7 +2779,8 @@ public:
   /**
    * @brief Record a call as started, before the capability is called.
    * @param request The call. Its input is kept only when the run captures payloads and it fits under the ceiling.
-   * @return The row, or a store error (`conflict` when the attempt already recorded this position).
+   * @return The row, or a store error: `conflict` when the attempt already recorded this position, `invalid_state` when
+   *         the attempt had lost its lease by the call's start.
    */
   auto start(const capability_call_start& request) -> std::expected<capability_call, error>;
 

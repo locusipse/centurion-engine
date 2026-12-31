@@ -1794,7 +1794,7 @@ struct server::state {
   }
 
   runtime::runtime*                                             host_;
-  bool                                                          watches_scheduler_{false}; // it ran when the server started
+  bool                                                          watches_scheduler_{false}; // it was seen running
   std::filesystem::path                                         database_;
   std::filesystem::path                                         socket_;
   serve_options                                                 options_;
@@ -3393,8 +3393,11 @@ struct server::state {
       if ((polled[0].revents & POLLIN) != 0) {
         drain_inbox();
       }
-      // A daemon whose scheduler ended on an error moves no run: retire, so that the next one recovers.
-      if (retire_requested_.load() || (watches_scheduler_ && !host_->running())) {
+      // A daemon whose scheduler ended on an error moves no run: retire, so that the next one recovers. A scheduler
+      // may also be started after the server.
+      auto const scheduling = host_->running();
+      watches_scheduler_    = watches_scheduler_ || scheduling;
+      if (retire_requested_.load() || (watches_scheduler_ && !scheduling)) {
         retire_now();
       }
       if (!retiring_.load() && (polled[1].revents & POLLIN) != 0) {
