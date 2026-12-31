@@ -3499,6 +3499,10 @@ auto server::start(runtime::runtime& host, daemon_lock const& lock, serve_option
   if (options.read_only_ && options.workers_) {
     return std::unexpected(error{error_code::invalid, "a read-only server cannot serve remote workers"});
   }
+  // Each read thread opens a connection of its own, which may write.
+  if (host.read_only()) {
+    return std::unexpected(error{error_code::invalid, "a daemon cannot serve a database opened for reading only"});
+  }
   if (auto checked = check_operations(options.operations_); !checked) {
     return std::unexpected(std::move(checked.error()));
   }

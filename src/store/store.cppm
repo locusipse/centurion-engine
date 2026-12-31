@@ -65,8 +65,8 @@ export [[nodiscard]] auto schema_version() -> std::uint64_t;
 /// daemon lock (`<database>.serve.lock`), it applies nothing: stop that daemon first. A daemon takes its lock before
 /// it opens its database, and so migrates its own. Programs may call this at once; each migration is applied once.
 /// @param target The open database.
-/// @return How many migrations this call applied, `conflict` when another process's daemon serves the database, or
-///         another error.
+/// @return How many migrations this call applied, `conflict` when another process's daemon serves the database,
+///         `read_only` for a database opened for reading only, which takes and makes no lock, or another error.
 export auto migrate(database& target) -> std::expected<std::size_t, error>;
 
 /// Says whether @p target has the schema of this program, and changes nothing, so it suits a database opened for reading

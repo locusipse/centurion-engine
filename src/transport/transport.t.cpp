@@ -278,10 +278,10 @@ TEST_CASE("a server refuses a runtime that opened its database for reading only"
     auto stream = std::ifstream(database, std::ios::binary);
     return std::string{std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{}};
   };
-  auto const was      = bytes();
-  auto       reading  = options;
-  reading.read_only_  = true;
-  auto       host     = rt::runtime::open(std::move(reading));
+  auto const was     = bytes();
+  auto       reading = options;
+  reading.read_only_ = true;
+  auto host          = rt::runtime::open(std::move(reading));
   REQUIRE(host.has_value());
   auto locked = transport::daemon_lock::acquire(database);
   REQUIRE(locked.has_value());

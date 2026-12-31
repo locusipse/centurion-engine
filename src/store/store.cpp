@@ -179,6 +179,10 @@ auto schema_version() -> std::uint64_t {
 }
 
 auto migrate(database& target) -> std::expected<std::size_t, error> {
+  // Before the daemon lock, which holding daemons off makes and takes.
+  if (target.read_only()) {
+    return std::unexpected(error(error_code::read_only, "migrate: the database is open for reading only"));
+  }
   return engine_migrations().and_then([&target](migrator const& migrations) {
     auto const held = hold_off_daemons(target, migrations);
     return held ? migrations.run(target) : std::unexpected(held.error());

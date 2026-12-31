@@ -99,6 +99,10 @@ public:
   /// @return The path.
   [[nodiscard]] auto path() const noexcept -> std::filesystem::path const&;
 
+  /// Whether the connection was opened with `options::read_only_`.
+  /// @return Whether it was.
+  [[nodiscard]] auto read_only() const noexcept -> bool;
+
   /// Returns the raw connection, for repositories built on this layer. The
   /// handle keeps ownership; do not close it.
   /// @return The connection, or null when closed.

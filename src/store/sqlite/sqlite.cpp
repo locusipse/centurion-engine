@@ -867,6 +867,10 @@ auto database::path() const noexcept -> std::filesystem::path const& {
   return _impl == nullptr ? empty_path : _impl->path_;
 }
 
+auto database::read_only() const noexcept -> bool {
+  return is_open() && reading_only(_impl->connection_);
+}
+
 auto database::native_handle() const noexcept -> sqlite3* {
   return _impl == nullptr ? nullptr : _impl->connection_;
 }
@@ -973,6 +977,9 @@ auto migrator::run(database& target) const -> std::expected<std::size_t, error> 
     return std::unexpected(error(error_code::closed, "cannot migrate a closed database"));
   }
   auto* connection = target.native_handle();
+  if (reading_only(connection)) {
+    return std::unexpected(write_refused("migrate"));
+  }
   if (auto result = ensure_version_table(connection, _impl->table_); !result) {
     return std::unexpected(std::move(result.error()));
   }
@@ -1003,6 +1010,9 @@ auto migrator::revert(database& target) const -> std::expected<std::optional<std
     return std::unexpected(error(error_code::closed, "cannot migrate a closed database"));
   }
   auto* connection = target.native_handle();
+  if (reading_only(connection)) {
+    return std::unexpected(write_refused("revert a migration"));
+  }
   if (auto result = ensure_version_table(connection, _impl->table_); !result) {
     return std::unexpected(std::move(result.error()));
   }
