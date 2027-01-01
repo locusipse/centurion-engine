@@ -46,6 +46,10 @@ auto code_name(error_code code) noexcept -> std::string_view {
     return "read_only";
   case error_code::schema_older:
     return "schema_older";
+  case error_code::not_database:
+    return "not_database";
+  case error_code::not_engine_database:
+    return "not_engine_database";
   }
   return "unknown";
 }

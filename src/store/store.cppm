@@ -76,4 +76,42 @@ export auto migrate(database& target) -> std::expected<std::size_t, error>;
 ///         for a schema this program does not know.
 export auto check_schema(database& target) -> std::expected<void, error>;
 
+/// A run as a database file holds it, read by `runs_in_file`.
+export struct file_run {
+  std::string               id_;          ///< The run's id.
+  std::string               root_run_id_; ///< The root of its tree; its own id for a root run.
+  std::string               workflow_;    ///< The name of its workflow definition.
+  std::uint64_t             version_{};   ///< The version of that definition.
+  std::optional<run_status> status_;      ///< Its status; empty for one this engine does not know, which counts as not ended.
+  std::string               status_name_; ///< The status as the file holds it.
+  std::vector<std::string>  principals_;  ///< Its owners' principals, the first owner's first; empty for a run without one.
+};
+
+/// How the name of a folder begins that `runs_in_file` makes in the temporary directory for its copy.
+export inline constexpr std::string_view file_copy_prefix = "centurion-engine-runs-";
+
+/// Lists the runs in the database file @p database, of every principal: it checks no principal, and is for a caller that
+/// may read the file itself. It needs no runtime or daemon, reads every schema of this program and older without
+/// migrating, and writes and makes nothing beside the file: no log, shared memory or lock file, and it takes none of the
+/// engine's locks.
+///
+/// A file with no `-wal` or `-journal` beside it is read in place, as a file that does not change. One with either is
+/// read from a copy of the file and that log, so the caller passes the database itself and makes no copy of its own. A
+/// link is followed first: the log is the one beside the file it leads to. The copy is made in a new folder of the
+/// temporary directory (`TMPDIR`), open to its owner only and named `centurion-engine-runs-` and six characters, and is
+/// removed as soon as SQLite has it open, before a row is read. A process killed while it copies leaves that folder,
+/// which holds the whole database: remove it. A file that a writer changes during the read is not answered from: stop
+/// its writers, or call again.
+///
+/// A log is taken to be the file's own, as SQLite takes it: one that was left beside a database that was since replaced
+/// cannot be told from it, and the answer is then that of the pair. Replace a database together with its log.
+/// @param database The database file.
+/// @param filter Which runs: `live_only_` for those that haven't ended, `status_` for one status. Default: every run.
+/// @return The runs, oldest first, or the error: `not_found` when there is no file; `not_database` when it is not a
+///         SQLite database; `not_engine_database` when it is one without the engine's schema, an empty file too;
+///         `missing_migration` when its schema is newer than this program's; `conflict` when it changed while it was
+///         read; `io` when it cannot be read, a damaged one too, and when no copy can be made.
+export [[nodiscard]] auto runs_in_file(std::filesystem::path const& database, run_filter const& filter = {})
+    -> std::expected<std::vector<file_run>, error>;
+
 } // namespace centurion::engine::store
