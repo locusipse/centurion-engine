@@ -5,6 +5,7 @@
 #include <sqlite3.h>
 #include <stdlib.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 import std;
@@ -185,10 +186,12 @@ public:
   }
 };
 
-// What the temporary folder holds when a statement reads the runs, on any connection opened after `watch`.
+// What the temporary folder holds when a statement reads the runs, on any connection opened after `watch`, and what
+// happens to the files at that moment.
 struct watched {
   fs::path                              folder_;
   std::vector<std::vector<std::string>> seen_;
+  std::function<void()>                 during_;
 };
 
 auto& watch_state() {
@@ -199,17 +202,45 @@ auto& watch_state() {
 auto on_statement(unsigned /*kind*/, void* /*context*/, void* statement, void* /*text*/) -> int {
   auto const* sql = sqlite3_sql(static_cast<sqlite3_stmt*>(statement));
   if (sql != nullptr && std::string_view{sql}.contains("workflow_runs")) {
-    auto names = std::vector<std::string>{};
-    for (auto const& entry : fs::recursive_directory_iterator(watch_state().folder_)) {
-      names.push_back(entry.path().filename().string());
+    if (!watch_state().folder_.empty()) {
+      auto names = std::vector<std::string>{};
+      for (auto const& entry : fs::recursive_directory_iterator(watch_state().folder_)) {
+        names.push_back(entry.path().filename().string());
+      }
+      watch_state().seen_.push_back(std::move(names));
     }
-    watch_state().seen_.push_back(std::move(names));
+    if (watch_state().during_) {
+      std::exchange(watch_state().during_, {})();
+    }
   }
   return 0;
 }
 
 extern "C" auto watch_connection(sqlite3* opened, char** /*message*/, sqlite3_api_routines const* /*api*/) -> int {
   return sqlite3_trace_v2(opened, SQLITE_TRACE_STMT, on_statement, nullptr);
+}
+
+auto watch(watched state) -> void {
+  watch_state() = std::move(state);
+  REQUIRE(sqlite3_auto_extension(reinterpret_cast<void (*)()>(watch_connection)) == SQLITE_OK);
+}
+
+auto unwatch() -> void {
+  sqlite3_cancel_auto_extension(reinterpret_cast<void (*)()>(watch_connection));
+  watch_state() = {};
+}
+
+// Puts back the time a file was last written, as a tool that keeps times does.
+auto put_back_time(fs::path const& path, auto&& change) -> void {
+  struct ::stat was{};
+  REQUIRE(::stat(path.c_str(), &was) == 0);
+  change();
+#ifdef __APPLE__
+  auto const times = std::array{was.st_atimespec, was.st_mtimespec};
+#else
+  auto const times = std::array{was.st_atim, was.st_mtim};
+#endif
+  REQUIRE(::utimensat(AT_FDCWD, path.c_str(), times.data(), 0) == 0);
 }
 
 } // namespace
@@ -308,12 +339,12 @@ TEST_CASE("a database file with its log is read from a copy that is removed befo
     CHECK(listed(left.path() / "engine.db").size() == 5U);
   }
   SECTION("no row is read while the copy has a name") {
-    watch_state() = watched{.folder_ = temporary.path(), .seen_ = {}};
-    REQUIRE(sqlite3_auto_extension(reinterpret_cast<void (*)()>(watch_connection)) == SQLITE_OK);
+    watch({.folder_ = temporary.path(), .seen_ = {}, .during_ = {}});
     CHECK(listed(path).size() == 5U);
-    sqlite3_cancel_auto_extension(reinterpret_cast<void (*)()>(watch_connection));
-    REQUIRE_FALSE(watch_state().seen_.empty());
-    for (auto const& names : watch_state().seen_) {
+    auto const seen = watch_state().seen_;
+    unwatch();
+    REQUIRE_FALSE(seen.empty());
+    for (auto const& names : seen) {
       CHECK(names.empty());
     }
   }
@@ -356,6 +387,109 @@ TEST_CASE("a log that is empty leaves the file as it is, and one of another data
     CHECK(contents(space.path()) == was);
   }
   CHECK(temporary.empty());
+}
+
+TEST_CASE("a run without its definition is listed, with no workflow", "[store][offline]") {
+  auto const space = folder{};
+  auto const path  = space.path() / "engine.db";
+  make_schema(path, store::schema_version());
+  {
+    auto database = connection{path};
+    seed(database);
+    // Another program can leave such a row: the engine's own writes keep foreign keys on, and this connection does not.
+    auto       row   = run_row(6, 6, "running");
+    auto const where = row.find(definition);
+    row.replace(where, std::string_view{definition}.size(), id(99));
+    database.execute("pragma foreign_keys = off;" + row);
+  }
+  auto const live = listed(path, {.live_only_ = true});
+  REQUIRE(ids(live) == std::vector{id(1), id(5), id(6)});
+  CHECK(live[0].workflow_ == "build");
+  CHECK(live[2].workflow_.empty());
+  CHECK(live[2].version_ == 0U);
+  CHECK(live[2].status_ == store::run_status::running);
+  CHECK(listed(path).size() == 6U);
+}
+
+TEST_CASE("a log or journal that is there and cannot be read is not taken for none", "[store][offline]") {
+  auto const temporary = temporary_folder{};
+  auto const space     = folder{};
+  auto const path      = space.path() / "engine.db";
+  make_schema(path, store::schema_version());
+  {
+    auto database = connection{path};
+    seed(database);
+  }
+  for (auto const* suffix : {"-wal", "-journal"}) {
+    INFO(suffix);
+    auto const beside = fs::path{path.string() + suffix};
+
+    fs::create_symlink(space.path() / "not-copied", beside);
+    CHECK(refusal(path) == store::error_code::io);
+    fs::remove(beside);
+
+    fs::create_symlink(beside, beside);
+    CHECK(refusal(path) == store::error_code::io);
+    fs::remove(beside);
+
+    fs::create_directory(beside);
+    CHECK(refusal(path) == store::error_code::io);
+    fs::remove(beside);
+
+    REQUIRE(::mkfifo(beside.c_str(), 0600) == 0);
+    CHECK(refusal(path) == store::error_code::io);
+    fs::remove(beside);
+
+    std::ofstream{beside};
+    fs::permissions(beside, fs::perms::none, fs::perm_options::replace);
+    if (::access(beside.c_str(), R_OK) != 0) {
+      CHECK(refusal(path) == store::error_code::io);
+    }
+    fs::remove(beside);
+  }
+  // A link to a log that is there is read as the log.
+  std::ofstream{space.path() / "empty"};
+  fs::create_symlink(space.path() / "empty", path.string() + "-wal");
+  CHECK(listed(path).size() == 5U);
+  CHECK(temporary.empty());
+}
+
+TEST_CASE("a file changed during the read is seen although its size and time are the same", "[store][offline]") {
+  auto const space = folder{};
+  auto const path  = space.path() / "engine.db";
+  make_schema(path, store::schema_version());
+  {
+    auto database = connection{path};
+    seed(database);
+  }
+  auto during = std::function<void()>{};
+
+  SECTION("written in place") {
+    during = [&path] {
+      put_back_time(path, [&path] {
+        // The last byte, written again as it was.
+        auto file = std::fstream{path, std::ios::binary | std::ios::in | std::ios::out};
+        file.seekg(-1, std::ios::end);
+        auto const byte = static_cast<char>(file.get());
+        file.seekp(-1, std::ios::end);
+        file.put(byte);
+      });
+    };
+  }
+  SECTION("replaced by another file") {
+    during = [&path] {
+      put_back_time(path, [&path] {
+        auto const other = fs::path{path.string() + ".other"};
+        fs::copy_file(path, other);
+        fs::rename(other, path);
+      });
+    };
+  }
+
+  watch({.folder_ = {}, .seen_ = {}, .during_ = std::move(during)});
+  auto const code = refusal(path);
+  unwatch();
+  CHECK(code == store::error_code::conflict);
 }
 
 TEST_CASE("a database with a log needs a temporary folder, and says so", "[store][offline]") {
