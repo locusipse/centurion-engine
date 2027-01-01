@@ -40,6 +40,8 @@ export enum class error_code {
   invalid_data,          ///< Durable input violates a schema invariant.
   read_only,             ///< A write was asked of a database opened for reading only.
   schema_older,          ///< A database opened for reading only has a schema older than this program's.
+  not_database,          ///< A file read as a database is not a SQLite database.
+  not_engine_database,   ///< A SQLite database has no engine schema.
 };
 
 /// Classified error returned by the store.
