@@ -67,4 +67,45 @@ What changed from Centurion's core tables:
 - The read-only subset of this schema that consumers may query is not
   defined yet. Until it is, read engine state through the engine's
   operations or `centurion-workflow`: a direct query may break with any
-  migration.
+  migration. For a database file that no runtime opens, see [reading its runs](#reading-the-runs-of-a-database-file).
+
+## Reading the runs of a database file
+
+A database that was copied or moved holds the same unfinished runs as the one it came from, and both could act on
+them. A program that has to know, before it lets anything act, which runs a file holds calls
+`store::runs_in_file(database)` (module `centurion.engine.store`). It gives each run's id, root run, workflow name and
+version, status and owners' principals, oldest first; `{.live_only_ = true}` leaves out the runs that have ended
+(`completed`, `failed`, `cancelled` and `nondeterministic`). A status this program does not know counts as not ended.
+
+- **Every principal.** It checks no principal: it is for a caller that may read the file itself, who could read every
+  row of it anyway. It is a library operation only, not one of the daemon's.
+- **Every schema up to this program's**, and nothing is migrated.
+- **Nothing is written or made beside the file**: no `-wal`, no `-shm`, no lock file, and no lock of the engine is
+  taken, so a daemon that serves the database does not stop it.
+- **A file alone** is read in place, as a file that does not change. **A file with a `-wal` or `-journal`** is read
+  from a copy of both. The caller passes the database itself; a link to it is followed, and the log is the one beside
+  the file it leads to.
+- **A file in use** is read the same way. If a writer changes it during the read, the answer is `conflict` and no runs:
+  stop the writers, or call again.
+
+The copy is made in a new folder of the temporary directory (`TMPDIR`), open to its owner only and named
+`centurion-engine-runs-` and six characters, and needs room for the database and its log. It is removed as soon as
+SQLite has it open, before a row is read. A process stopped while it copies, by Ctrl-C, `SIGTERM` or otherwise, leaves
+the folder with the whole database in it; no signal is handled for the caller. Remove what is left with
+`rm -r "${TMPDIR:-/tmp}"/centurion-engine-runs-*` while no such call is running.
+
+A log is taken to be the file's own, as SQLite takes it. A log left beside a database that was since replaced cannot be
+told from its own: the answer is then that of the pair, and may be the other database's runs. Move, copy or replace a
+database together with its `-wal`.
+
+The errors tell one file from another:
+
+| `store::error_code` | The file |
+|---|---|
+| `not_found` | Is not there |
+| `not_database` | Is not a SQLite database |
+| `not_engine_database` | Is a SQLite database without the engine's schema, or empty |
+| `missing_migration` | Has a newer schema than this program's |
+| `conflict` | Changed while it was read |
+| `io` | Cannot be read or is damaged, or no copy of it could be made |
+
