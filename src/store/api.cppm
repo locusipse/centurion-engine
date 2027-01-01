@@ -626,7 +626,8 @@ export using event_hook = std::function<void(std::string_view run_id, std::uint6
 /** @brief Observation hook invoked whenever a workflow definition lookup is performed. */
 export using definition_lookup_hook = std::function<void()>;
 
-/** @brief Which of a principal's runs `workflow_repository::owned_runs_page` reads. Both conditions apply when both are set. */
+/** @brief Which runs to read: of a principal's in `workflow_repository::owned_runs_page`, of a file's in `runs_in_file`. Both
+ * apply when both are set. */
 export struct run_filter {
   bool live_only_{}; /**< Only runs that haven't ended: not `completed`, `failed`, `cancelled` or `nondeterministic`. */
   std::optional<run_status> status_{}; /**< Only runs in this status. */

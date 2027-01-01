@@ -94,9 +94,22 @@ SQLite has it open, before a row is read. A process stopped while it copies, by 
 the folder with the whole database in it; no signal is handled for the caller. Remove what is left with
 `rm -r "${TMPDIR:-/tmp}"/centurion-engine-runs-*` while no such call is running.
 
-A log is taken to be the file's own, as SQLite takes it. A log left beside a database that was since replaced cannot be
-told from its own: the answer is then that of the pair, and may be the other database's runs. Move, copy or replace a
-database together with its `-wal`.
+**A wrong, missing or cut log cannot be recognised**, and no error tells of it. Nothing in a database says that it had a
+log, and a log is taken to be the file's own, as SQLite takes it:
+
+- a database copied, or hard-linked under another name, without its `-wal` gives an older list;
+- a `-wal` that was cut short gives the runs up to the cut;
+- a `-wal` left beside a database that was since replaced may give the other database's runs.
+
+Move, copy or replace a database together with its `-wal`, and tell whoever does so. A `-wal` or `-journal` that is
+there but is not a readable file, such as a link that leads nowhere, is refused with `io`.
+
+**Do not call it in a process that has the same database open.** It opens and closes the file itself, and on Linux and
+macOS closing a file drops every lock the process holds on it, SQLite's among them, which SQLite names as a way to
+damage a database.
+
+A run whose workflow definition the file lacks, which the engine's own writes cannot leave, is listed with an empty
+name and version 0.
 
 The errors tell one file from another:
 

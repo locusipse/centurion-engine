@@ -80,8 +80,8 @@ export auto check_schema(database& target) -> std::expected<void, error>;
 export struct file_run {
   std::string               id_;          ///< The run's id.
   std::string               root_run_id_; ///< The root of its tree; its own id for a root run.
-  std::string               workflow_;    ///< The name of its workflow definition.
-  std::uint64_t             version_{};   ///< The version of that definition.
+  std::string               workflow_;    ///< The name of its workflow definition; empty when the file lacks it.
+  std::uint64_t             version_{};   ///< The version of that definition; 0 when the file lacks it.
   std::optional<run_status> status_;      ///< Its status; empty for one this engine does not know, which counts as not ended.
   std::string               status_name_; ///< The status as the file holds it.
   std::vector<std::string>  principals_;  ///< Its owners' principals, the first owner's first; empty for a run without one.
@@ -103,8 +103,14 @@ export inline constexpr std::string_view file_copy_prefix = "centurion-engine-ru
 /// which holds the whole database: remove it. A file that a writer changes during the read is not answered from: stop
 /// its writers, or call again.
 ///
-/// A log is taken to be the file's own, as SQLite takes it: one that was left beside a database that was since replaced
-/// cannot be told from it, and the answer is then that of the pair. Replace a database together with its log.
+/// A log or journal is absent only when there is no entry of its name: a link to nowhere, a folder, a pipe or a file that
+/// cannot be looked at is an error. A log that is there is taken to be the file's own, as SQLite takes it, and nothing in
+/// a database says that it had one. So a database copied or linked without its log, or with a log that was cut short,
+/// gives an older list, and one left beside a log that is not its own gives the list of the pair; neither can be told
+/// apart from a right answer. Move, copy or replace a database together with its log.
+///
+/// Do not call it in a process that has the same database open: it opens and closes the file itself, which drops the
+/// locks SQLite holds on it in that process.
 /// @param database The database file.
 /// @param filter Which runs: `live_only_` for those that haven't ended, `status_` for one status. Default: every run.
 /// @return The runs, oldest first, or the error: `not_found` when there is no file; `not_database` when it is not a

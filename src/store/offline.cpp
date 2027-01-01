@@ -7,6 +7,7 @@ module;
 
 #include <sqlite3.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -34,38 +35,76 @@ auto part(fs::path const& database, std::string_view suffix) -> fs::path {
   return out;
 }
 
-// What a file was at one moment; a write changes its size or its time.
-struct mark {
-  bool               there_{};
-  std::uintmax_t     size_{};
-  fs::file_time_type written_{};
-
-  auto operator==(mark const&) const -> bool = default;
-};
-
-auto marks(fs::path const& database) -> std::array<mark, parts.size()> {
-  auto out = std::array<mark, parts.size()>{};
-  for (auto at = std::size_t{0}; at < parts.size(); ++at) {
-    auto       error = std::error_code{};
-    auto const path  = part(database, parts[at]);
-    auto const size  = fs::file_size(path, error);
-    if (error) {
-      continue;
-    }
-    auto const written = fs::last_write_time(path, error);
-    if (!error) {
-      out[at] = mark{.there_ = true, .size_ = size, .written_ = written};
-    }
-  }
-  return out;
-}
-
 auto refuse(error_code code, fs::path const& database, std::string_view why) -> std::unexpected<error> {
   return std::unexpected(error(code, std::format("cannot list the runs of {}: {}", database.string(), why)));
 }
 
 auto changed(fs::path const& database) -> std::unexpected<error> {
   return refuse(error_code::conflict, database, "it changed while it was read; stop its writers, or try again");
+}
+
+// What a file was at one moment. A write changes its size or times, and another file in its place has another identity;
+// the change time is the one a tool cannot put back.
+struct mark {
+  bool         there_{};
+  std::int64_t device_{};
+  std::int64_t inode_{};
+  std::int64_t size_{};
+  std::int64_t written_{};
+  std::int64_t changed_{};
+
+  auto operator==(mark const&) const -> bool = default;
+};
+
+auto nanoseconds(struct ::timespec const& time) -> std::int64_t {
+  return (static_cast<std::int64_t>(time.tv_sec) * 1'000'000'000) + time.tv_nsec;
+}
+
+using all_marks = std::array<mark, parts.size()>;
+
+// The marks of the database and of what lies beside it. A part is absent only when there is no entry of its name:
+// a link to nowhere or anything but a file is something SQLite might have meant to read, and is refused.
+auto marks(fs::path const& database) -> std::expected<all_marks, std::string> {
+  auto out = all_marks{};
+  for (auto at = std::size_t{0}; at < parts.size(); ++at) {
+    auto const path  = part(database, parts[at]);
+    auto const cause = [&path](std::string_view why) {
+      return std::unexpected(std::format("{} cannot be read: {}", path.string(), why));
+    };
+    struct ::stat found{};
+    if (::lstat(path.c_str(), &found) != 0) {
+      if (errno == ENOENT) {
+        continue;
+      }
+      return cause(std::system_category().message(errno));
+    }
+    if (S_ISLNK(found.st_mode) && ::stat(path.c_str(), &found) != 0) {
+      return cause(std::system_category().message(errno));
+    }
+    if (!S_ISREG(found.st_mode)) {
+      return cause("it is not a file");
+    }
+#ifdef __APPLE__
+    auto const written = nanoseconds(found.st_mtimespec);
+    auto const altered = nanoseconds(found.st_ctimespec);
+#else
+    auto const written = nanoseconds(found.st_mtim);
+    auto const altered = nanoseconds(found.st_ctim);
+#endif
+    out[at] = mark{.there_   = true,
+                   .device_  = static_cast<std::int64_t>(found.st_dev),
+                   .inode_   = static_cast<std::int64_t>(found.st_ino),
+                   .size_    = static_cast<std::int64_t>(found.st_size),
+                   .written_ = written,
+                   .changed_ = altered};
+  }
+  return out;
+}
+
+// Whether the files are still what they were; one that can no longer be looked at has changed too.
+auto unchanged(fs::path const& database, all_marks const& before) -> bool {
+  auto const now = marks(database);
+  return now && *now == before;
 }
 
 // A folder only its owner may open, removed with this object or before.
@@ -161,7 +200,8 @@ auto rows(sqlite3* open, std::string_view sql, std::invocable<sqlite3_stmt*> aut
   return {};
 }
 
-// The runs of an open database. It reads only columns every released schema has.
+// The runs of an open database. It reads only columns every released schema has. A run whose definition is gone is still
+// a run: it is listed with no workflow.
 auto read_runs(sqlite3* open, fs::path const& database, run_filter const& filter) -> std::expected<std::vector<file_run>, error> {
   auto       tables = std::int64_t{0};
   auto const found  = rows(open, "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = '_engine_migrations'",
@@ -191,37 +231,38 @@ auto read_runs(sqlite3* open, fs::path const& database, run_filter const& filter
   auto       out  = std::vector<file_run>{};
   auto       last = std::string{};
   auto       kept = false;
-  auto const read = rows(open,
-                         "SELECT r.id, r.root_run_id, d.name, d.version, r.status, o.principal FROM workflow_runs AS r "
-                         "JOIN workflow_definitions AS d ON d.id = r.definition_id LEFT JOIN run_owners AS o ON o.run_id = r.id "
-                         "ORDER BY r.created_at, r.id, o.id",
-                         [&](sqlite3_stmt* row) {
-                           auto id = text_of(row, 0);
-                           if (id != last) {
-                             last              = id;
-                             auto       name   = text_of(row, 4);
-                             auto const parsed = parse_status(name);
-                             auto const status = parsed ? std::optional{*parsed} : std::nullopt;
-                             auto const ended  = status && is_terminal(*status);
-                             kept              = !(filter.live_only_ && ended) && (!filter.status_ || status == filter.status_);
-                             if (kept) {
-                               out.push_back(file_run{.id_          = std::move(id),
-                                                      .root_run_id_ = text_of(row, 1),
-                                                      .workflow_    = text_of(row, 2),
-                                                      .version_     = static_cast<std::uint64_t>(sqlite3_column_int64(row, 3)),
-                                                      .status_      = status,
-                                                      .status_name_ = std::move(name),
-                                                      .principals_  = {}});
-                             }
-                           }
-                           // A run with several owner rows for one principal names it once.
-                           if (kept && sqlite3_column_type(row, 5) != SQLITE_NULL) {
-                             auto principal = text_of(row, 5);
-                             if (!std::ranges::contains(out.back().principals_, principal)) {
-                               out.back().principals_.push_back(std::move(principal));
-                             }
-                           }
-                         });
+  auto const read =
+      rows(open,
+           "SELECT r.id, r.root_run_id, d.name, d.version, r.status, o.principal FROM workflow_runs AS r "
+           "LEFT JOIN workflow_definitions AS d ON d.id = r.definition_id LEFT JOIN run_owners AS o ON o.run_id = r.id "
+           "ORDER BY r.created_at, r.id, o.id",
+           [&](sqlite3_stmt* row) {
+             auto id = text_of(row, 0);
+             if (id != last) {
+               last              = id;
+               auto       name   = text_of(row, 4);
+               auto const parsed = parse_status(name);
+               auto const status = parsed ? std::optional{*parsed} : std::nullopt;
+               auto const ended  = status && is_terminal(*status);
+               kept              = !(filter.live_only_ && ended) && (!filter.status_ || status == filter.status_);
+               if (kept) {
+                 out.push_back(file_run{.id_          = std::move(id),
+                                        .root_run_id_ = text_of(row, 1),
+                                        .workflow_    = text_of(row, 2),
+                                        .version_     = static_cast<std::uint64_t>(sqlite3_column_int64(row, 3)),
+                                        .status_      = status,
+                                        .status_name_ = std::move(name),
+                                        .principals_  = {}});
+               }
+             }
+             // A run with several owner rows for one principal names it once.
+             if (kept && sqlite3_column_type(row, 5) != SQLITE_NULL) {
+               auto principal = text_of(row, 5);
+               if (!std::ranges::contains(out.back().principals_, principal)) {
+                 out.back().principals_.push_back(std::move(principal));
+               }
+             }
+           });
   if (!read) {
     return refuse(error_code::io, database, read.error());
   }
@@ -230,7 +271,7 @@ auto read_runs(sqlite3* open, fs::path const& database, run_filter const& filter
 
 // Reads a database that has a log or journal, from a copy of both. The copy is removed once SQLite holds it open, so
 // that it has no name while rows are read, and a process stopped then leaves nothing.
-auto read_from_copy(fs::path const& database, std::array<mark, parts.size()> const& before, run_filter const& filter)
+auto read_from_copy(fs::path const& database, all_marks const& before, run_filter const& filter)
     -> std::expected<std::vector<file_run>, error> {
   auto       folder = private_folder{};
   auto const made   = folder.make();
@@ -249,13 +290,13 @@ auto read_from_copy(fs::path const& database, std::array<mark, parts.size()> con
       fs::permissions(part(copy, parts[at]), fs::perms::owner_read | fs::perms::owner_write, error);
     }
     if (error) {
-      if (marks(database) != before) {
+      if (!unchanged(database, before)) {
         return changed(database);
       }
       return refuse(error_code::io, database, std::format("it cannot be copied to be read: {}", error.message()));
     }
   }
-  if (marks(database) != before) {
+  if (!unchanged(database, before)) {
     return changed(database);
   }
 
@@ -288,7 +329,11 @@ auto runs_in_file(std::filesystem::path const& database, run_filter const& filte
   if (!fs::is_regular_file(real, failure)) {
     return refuse(error_code::io, database, "it is not a file");
   }
-  auto const before = marks(real);
+  auto const found = marks(real);
+  if (!found) {
+    return refuse(error_code::io, database, found.error());
+  }
+  auto const& before = *found;
   {
     constexpr auto magic = std::string_view{"SQLite format 3\0", 16};
     auto           in    = std::ifstream{real, std::ios::binary};
@@ -318,7 +363,7 @@ auto runs_in_file(std::filesystem::path const& database, run_filter const& filte
   }
   auto out = read_runs(open->get(), database, filter);
   // Read without locks: a writer that came in the meantime makes what was read, or the failure to read it, worth nothing.
-  if (marks(real) != before) {
+  if (!unchanged(real, before)) {
     return changed(database);
   }
   return out;
